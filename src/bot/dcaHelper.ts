@@ -4453,6 +4453,11 @@ function createDCABotHelper<
      * The take-profit is sized from FILLED rows, so a close has to count them
      * too. Add-funds fills move `initialBalances` as well and are left to
      * `updateDeal`; a combo books from its own rebuilt ledger.
+     *
+     * Spec `311`. So does the part fill of a safety order this bot cancelled
+     * whose cancel answer was not promoted to FILLED: the take-profit counts a
+     * CANCELED safety order's executed part, and no `updateDeal` books it
+     * (spec 216 §1.3.3 leaves own cancels to the cancel path).
      */
     private queuedEntryFills(dealId: string) {
       const booked = this.dealUpdateOrders.get(dealId)
@@ -4464,7 +4469,9 @@ function createDCABotHelper<
           }).filter(
             (o) =>
               o.typeOrder === TypeOrderEnum.dealRegular &&
-              this.ordersInBetweenUpdates.has(o.clientOrderId) &&
+              (this.ordersInBetweenUpdates.has(o.clientOrderId) ||
+                (o.status === 'CANCELED' &&
+                  !!this.isOwnCancel?.(o.clientOrderId))) &&
               !booked?.has(o.clientOrderId) &&
               !isAddFundsOrder(o) &&
               executedFillQty(o) > 0,
