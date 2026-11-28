@@ -14836,9 +14836,14 @@ function createDCABotHelper<
         }
         if (!this.futures && short && settings.useTp && settings.tpPerc) {
           const tpPerc = +settings.tpPerc / 100
+          // Spec `309` §4.1. Measured at the same `notionalPrice` as the floor
+          // above, not the slippage-padded `price`: a SHORT's padded price sits
+          // ABOVE the market, so the take-profit it projects is above the one
+          // the deal really gets, and an entry that only clears the minimum at
+          // that fiction leaves a take-profit under it.
           if (
             this.math.round(qty / feeFactor, precision, true) *
-              price *
+              notionalPrice *
               (1 - tpPerc) <
             ed.quoteAsset.minAmount
           ) {
@@ -24482,6 +24487,30 @@ function createDCABotHelper<
             tpOrder.price = floorPrice
             tpOrder.qty = heldQty
           } else {
+            // Spec `309` §4.2. A spot SHORT closes by BUYING back, paid for out
+            // of what its sells raised. Raising that buy to the floor used to
+            // have no ceiling at all, so a deal that sold 0.10 could buy 0.11
+            // back and pay for the extra coin out of the user's own quote. The
+            // ceiling is the larger of what the deal sold (`heldQty`, the same
+            // measure the long branch caps at) and what its proceeds — net of
+            // the worst fee, as `qtyNew` above sizes them — buy at this price.
+            // Past it no close within the deal's own funds clears the venue
+            // minimum, so it is refused and reported like the long side's.
+            if (!this.isLong) {
+              const fundedQty = this.math.round(
+                (Math.max(heldQty, 0) * avgPrice * (1 - maxFee)) /
+                  tpOrder.price,
+                precision,
+                true,
+              )
+              const shortCap = Math.max(
+                heldQty,
+                Number.isFinite(fundedQty) ? fundedQty : 0,
+              )
+              if (qtyForFloor > shortCap) {
+                return await refuseBelowMinimum()
+              }
+            }
             tpOrder.qty = qtyForFloor
           }
         }
