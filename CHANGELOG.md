@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.136.28] - 2026-11-28
+
+### Fixed
+
+- Combo: a bot start or service restart now re-sizes resting grid exits that together exceed the deal's position, instead of keeping them as they were
+
 ## [1.136.27] - 2026-11-28
 
 ### Fixed
