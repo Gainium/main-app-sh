@@ -68,6 +68,7 @@ const buildBot = (snapshotLadder?: any[]) => {
   const notices: string[] = []
   const warns: string[] = []
   const restored: any[][] = []
+  const written: any[][] = []
   let snapshot: any[] = []
   class TestBot extends (Helper as any) {
     math = new MathHelper()
@@ -108,7 +109,10 @@ const buildBot = (snapshotLadder?: any[]) => {
       return this.orders.get(id)
     }
     setOrdersToRedis() {}
-    setDealToRedis() {}
+    setDealToRedis() {
+      // What the debounced snapshot write would store: every deal as held now.
+      written.push(JSON.parse(JSON.stringify([...this.deals.values()])))
+    }
     saveDeal() {}
     scheduleDcaIndicatorSync() {}
     async baseAssetPrecision() {
@@ -180,6 +184,10 @@ const buildBot = (snapshotLadder?: any[]) => {
     notices,
     warns,
     restored,
+    written,
+    setRawSnapshot: (raw: any[]) => {
+      snapshot = raw
+    },
     setSnapshot: (ladder: any[]) => {
       snapshot = [
         {
@@ -259,12 +267,14 @@ describe('DCA restored ladder with qty = price (spec 255)', () => {
     const healthy = opened.map((g, i) =>
       i === 0 ? { ...g, qty: +(g.qty * 50).toFixed(4) } : g,
     )
-    const { bot, notices, warns, restored, setSnapshot } = buildBot()
+    const { bot, notices, warns, restored, written, setSnapshot } = buildBot()
     setSnapshot(healthy)
     await bot.loadOrders()
     expect(restored[0]).to.deep.equal(healthy)
     expect(notices).to.deep.equal([])
     expect(warns.filter((w) => /safety order/.test(w))).to.deep.equal([])
+    // Nothing changed, so the restore does not rewrite the snapshot.
+    expect(written).to.deep.equal([])
   })
 
   it('§3.4 a level whose size cannot be re-derived is never guessed: no fresh ladder, stored ladder kept', async () => {
@@ -278,5 +288,33 @@ describe('DCA restored ladder with qty = price (spec 255)', () => {
     await bot.loadOrders()
     expect(restored[0]).to.deep.equal(corrupted)
     expect(notices).to.deep.equal([])
+  })
+
+  it('§1.3 the repaired ladder is written back, so the next cold restart restores it with no notice', async () => {
+    const opened = await openedLadder()
+    const corrupted = opened.map((g) =>
+      g.type === TypeOrderEnum.dealRegular ? { ...g, qty: g.price } : g,
+    )
+    const first = buildBot()
+    first.setSnapshot(corrupted)
+    await first.bot.loadOrders()
+    expect(first.notices).to.have.length(1)
+    expect(first.written).to.have.length.greaterThan(0)
+    const snap = first.written[first.written.length - 1]
+    const saved = snap.find((d: any) => `${d.deal._id}` === DEAL_ID)
+    expect(regular(saved.initialOrders).map((g: any) => g.qty)).to.deep.equal(
+      regular(opened).map((g) => g.qty),
+    )
+    // Second cold restart from what the first one saved.
+    const second = buildBot()
+    second.setRawSnapshot(snap)
+    await second.bot.loadOrders()
+    expect(second.notices).to.deep.equal([])
+    expect(
+      second.warns.filter((w: string) => /safety order/.test(w)),
+    ).to.deep.equal([])
+    expect(regular(second.restored[0]).map((g) => g.qty)).to.deep.equal(
+      regular(opened).map((g) => g.qty),
+    )
   })
 })

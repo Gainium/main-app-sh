@@ -3333,6 +3333,7 @@ function createDCABotHelper<
       // Now that the order book is populated, generate the orders for the deals
       // restored from Redis above. `getTPOrder` reads this deal's filled orders
       // and its base order out of that map; before, it ran against an empty one.
+      let ladderRepaired = false
       for (const d of restoredFromRedis) {
         const initialOrders: Grid[] = []
         for (const o of d.initialOrders) {
@@ -3351,6 +3352,8 @@ function createDCABotHelper<
           })
         }
         const repaired = await this.repairRestoredLadder(d, initialOrders)
+        // The repair hands back the same array when it changed nothing.
+        ladderRepaired ||= repaired !== initialOrders
         initialOrders.splice(0, initialOrders.length, ...repaired)
         const currentOrders = await this.createCurrentDealOrders(
           d.deal.symbol.symbol,
@@ -3373,6 +3376,12 @@ function createDCABotHelper<
           },
           false,
         )
+      }
+      // A restored deal is not saved, so a repaired ladder would stay corrupt
+      // in the snapshot and be repaired, and announced, on every cold restart.
+      // Spec 255 §1.3.
+      if (ladderRepaired) {
+        this.setDealToRedis(this.botId, false)
       }
       if (loadFromDb || deals.length) {
         deals.map((d) =>
