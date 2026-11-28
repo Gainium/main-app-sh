@@ -17,8 +17,16 @@
  * that) and `updateTime` is the cancel report's. Without both there is no
  * evidence it ever rested, so it is treated as a refusal — the behaviour before
  * spec 179.
+ *
+ * The window is the refusal's "same instant", with room for a placement whose
+ * answer arrives after the cancel (`transactTime` is then the write-ahead
+ * time). It is not a minimum time on the book: a venue cancel-all can land
+ * seconds after the engine re-placed a level, and each such level is still a
+ * sell for coins the minigrid holds. The 60 s window this replaced read those
+ * as refusals and pruned them, dropping the minigrid's base with no fill.
+ * Spec 310.
  */
-export const GRID_LEVEL_REST_MS = 60_000
+export const GRID_LEVEL_REST_MS = 3_000
 
 export const wasRestingWhenCanceled = (
   order: { transactTime?: number; updateTime?: number },

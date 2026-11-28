@@ -320,6 +320,41 @@ describe('a venue cancel-all empties a combo minigrid for good (spec 179)', () =
     expect(placed).to.have.length(0)
   })
 
+  it('keeps the sells of a cancel-all that lands seconds after a re-place', async () => {
+    // A venue cancel-all, the levels re-placed one by one, then a second
+    // cancel-all while the last of them had rested only seconds. Each such
+    // level is still a sell for coins the minigrid holds: none is a refusal,
+    // and pruning them dropped the minigrid's base with no fill. The offsets
+    // are the production shape (5 s to 59 s, about 1.4 s apart).
+    const { bot, minigrid, placed, savedMinigrid, report } = buildBot()
+    const offsets = [5_000, 21_000, 40_000, 59_000]
+    for (const [i, p] of SELL_PRICES.entries()) {
+      await report(
+        bot,
+        canceled(p, OrderSideEnum.sell, {
+          transactTime: CANCELED_AT - offsets[i],
+          updateTime: CANCELED_AT,
+        }),
+      )
+    }
+    expect(savedMinigrid).to.have.length(0)
+    expect(minigrid.schema.grids).to.deep.equal({
+      buy: BUY_PRICES.length,
+      sell: SELL_PRICES.length,
+    })
+    expect(
+      minigrid.currentOrders
+        .filter((g: any) => g.side === OrderSideEnum.sell)
+        .reduce((a: number, g: any) => a + g.qty, 0),
+    ).to.equal(SELL_PRICES.length * QTY)
+    expect(
+      placed
+        .flatMap((x) => x.orders.new)
+        .map((g: any) => `${g.side}@${g.price}`)
+        .sort(),
+    ).to.deep.equal(SELL_PRICES.map((p) => `${OrderSideEnum.sell}@${p}`).sort())
+  })
+
   it('treats an order with no placement time as refused', async () => {
     const { bot, minigrid, placed, report } = buildBot()
     await report(
