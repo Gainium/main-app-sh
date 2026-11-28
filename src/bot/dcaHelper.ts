@@ -2328,7 +2328,7 @@ function createDCABotHelper<
             [this.botId, dealId],
             'missing take profit',
           )
-          this.handleLog(
+          this.handleWarn(
             `Missing TP | deal ${dealId} (${live.deal.symbol.symbol}) still has no take profit after ${attempt} re-sends, not re-sending again`,
           )
           this.checkGivenUpTpShortfall(dealId)
@@ -17129,6 +17129,24 @@ function createDCABotHelper<
           continue
         }
         this.handleWarn(tpCoverageDriftWarn({ dealId, symbol, verdict }))
+        // The take profit is gone from the venue (cancelled or expired outside
+        // the bot, its cancel report never applied) and nothing rests that a
+        // correction would cancel. Placing one is the same re-send a refused
+        // take profit gets, not the cancel-and-re-arm the flag exists to hold
+        // back, so it does not wait for BOT_TP_COVERAGE_REPAIR: sized from the
+        // deal's own position, backed off, given up on with a warning. Spot
+        // only, like that re-send (a futures take profit is reduce-only).
+        if (
+          !this.futures &&
+          !verdict.staleTps.length &&
+          !confirmed.some(
+            (o) => o.status === 'NEW' || o.status === 'PARTIALLY_FILLED',
+          ) &&
+          !this.restingTakeProfits(dealId).length
+        ) {
+          await this.noteTpCoverageAfterPlacement(dealId)
+          continue
+        }
         if (!tpRepairAllows(tpCoverageRepairScope, dealId)) {
           // The whole point of the flag. Say so once, with what WOULD happen,
           // so the log is enough for an operator to decide on — and say WHICH

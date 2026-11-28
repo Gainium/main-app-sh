@@ -22,7 +22,8 @@ process.env.NODE_ENV = 'testing'
  *
  * Run: `npm test` (mocha).
  */
-import { describe, it, before, beforeEach } from 'mocha'
+import { describe, it, before, beforeEach, afterEach } from 'mocha'
+import sinon from 'sinon'
 import { expect } from 'chai'
 import { MathHelper } from '../../utils/math'
 import { ExchangeEnum } from '../../../types'
@@ -666,6 +667,104 @@ describe('checkTpCoverage (spec 013, issue #696)', () => {
       expect(bot.cancelled).to.deep.equal([])
       expect(bot.placed).to.deep.equal([])
       expect(bot.logs.join('\n')).to.contain('correction is not armed')
+    })
+  })
+
+  /**
+   * A spot SHORT deal's take profit was cancelled on the venue from outside
+   * the bot and the stream never delivered the cancel: the reconcile pass
+   * reads the row back as CANCELED, nothing rests, and nothing stale is left
+   * to cancel. With the correction unarmed, the deal used to be logged
+   * "left as is" and kept its position with no take profit until a reload.
+   */
+  describe('a take profit cancelled outside the bot is placed again, flag unset', () => {
+    const cancelledOutside = {
+      _id: '68e9785035217a75e550ae0d',
+      symbol: { symbol: 'NMRUSDT' },
+      status: 'open',
+      size: 2.07,
+      tpHistory: [] as any[],
+      lastPrice: 15,
+      avgPrice: 15,
+      initialPrice: 15,
+      reduceFunds: [] as any[],
+      tps: [
+        order('D-TP-853674412', 'CANCELED', '2.07', '0', '68e9785035217a75e550ae0d'),
+      ],
+    }
+    const withRearm = (deals: readonly any[], futures = false) => {
+      const bot: any = buildBot(false, deals)
+      bot.futures = futures
+      bot.data.status = 'open'
+      bot.recorded = [] as string[]
+      bot.getDeal = (id: string) => {
+        const d = deals.find((x) => x._id === id)
+        return d && { deal: d, initialOrders: [], currentOrders: [] }
+      }
+      bot.isDealForTPLevelCheck = async () => false
+      bot.shouldProceed = () => true
+      bot.holdForTokenRatioChange = async () => false
+      bot.holdForSpotShortfall = async () => false
+      bot.missingTpGiveUpLedger = () => ({
+        peek: async () => false,
+        record: async (k: string[]) => void bot.recorded.push(k.join(':')),
+        clear: async () => undefined,
+      })
+      return bot
+    }
+    let clock: sinon.SinonFakeTimers
+    beforeEach(() => {
+      clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    })
+    afterEach(() => clock.restore())
+
+    it('schedules a re-send and places a take profit sized by getTPOrder', async () => {
+      const bot = withRearm([cancelledOutside])
+      await run(bot, [cancelledOutside])
+      expect(bot.cancelled).to.deep.equal([])
+      expect(bot.logs.join('\n')).to.not.contain('left as is')
+      expect(bot.logs.join('\n')).to.contain('re-send 1 in 30s')
+      await clock.tickAsync(30_000)
+      expect(bot.placed).to.have.length(1)
+      expect(bot.placed[0].dealId).to.equal(cancelledOutside._id)
+      expect(bot.placed[0].orders).to.deep.equal({
+        new: [{ qty: bot.rearmQty, price: 1 }],
+        cancel: [],
+      })
+    })
+
+    it('gives up with a warning once the re-sends run out', async () => {
+      const bot = withRearm([cancelledOutside])
+      // Every re-send is refused: placeOrders comes back through the
+      // coverage pass, exactly as the real one does on a spot deal.
+      bot.placeOrders = async (_b: string, _s: string, dealId: string, o: any) => {
+        bot.placed.push({ dealId, orders: o })
+        await bot.noteTpCoverageAfterPlacement(dealId)
+      }
+      await run(bot, [cancelledOutside])
+      await clock.tickAsync(24 * 60 * 60 * 1000)
+      const placedOnce = bot.placed.length
+      expect(placedOnce).to.be.greaterThan(1)
+      expect(bot.warns.join('\n')).to.contain('not re-sending again')
+      expect(bot.recorded).to.deep.equal([`bot:${cancelledOutside._id}`])
+      await clock.tickAsync(24 * 60 * 60 * 1000)
+      expect(bot.placed.length).to.equal(placedOnce)
+    })
+
+    it('leaves a futures deal to the armed correction', async () => {
+      const bot = withRearm([cancelledOutside], true)
+      await run(bot, [cancelledOutside])
+      await clock.tickAsync(30_000)
+      expect(bot.placed).to.deep.equal([])
+      expect(bot.logs.join('\n')).to.contain('correction is not armed')
+    })
+
+    it('still cancels nothing on an unarmed drift with a stale order resting', async () => {
+      const bot = withRearm([DEALS.b3])
+      await run(bot, [DEALS.b3])
+      await clock.tickAsync(30_000)
+      expect(bot.cancelled).to.deep.equal([])
+      expect(bot.placed).to.deep.equal([])
     })
   })
 })

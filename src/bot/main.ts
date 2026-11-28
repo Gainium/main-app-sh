@@ -8931,7 +8931,7 @@ class MainBot<T extends IMainBot> {
             : null
         let order = await this.convertExecutionReportToOrder(msg, true)
         if (!order) {
-          this.handleDebug(`${orderId} not found in orders and in DB`)
+          this.handleLog(`${orderId} not found in orders and in DB`)
           return next()
         }
         this.handleLog(
