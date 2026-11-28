@@ -3898,6 +3898,10 @@ export const registerIndexes = () => {
 
   comboDealSchema.index({ userId: 1 })
   comboDealSchema.index({ botId: 1 })
+  // profitToday (src/bot/profitToday.ts, #2043): a bot list sums each listed
+  // bot's deals closed since midnight. Without this the read walked every
+  // deal the bot ever had (botId alone), on every list load.
+  comboDealSchema.index({ botId: 1, status: 1, updateTime: -1 })
   // `GET /api/v2/deals/combo` pages with sort {createTime:-1, _id:-1} — see the
   // matching dcaDealSchema pair (spec 228).
   comboDealSchema.index({ userId: 1, status: 1, createTime: -1, _id: -1 })
@@ -3969,6 +3973,10 @@ export const registerIndexes = () => {
 
   dcaDealSchema.index({ userId: 1 })
   dcaDealSchema.index({ botId: 1 })
+  // profitToday (src/bot/profitToday.ts, #2043): a bot list sums each listed
+  // bot's deals closed since midnight. Without this the read walked every
+  // deal the bot ever had (botId alone), on every list load.
+  dcaDealSchema.index({ botId: 1, status: 1, updateTime: -1 })
   // Deals list (find({userId,status:'open',...}).sort({createTime:-1})): partial
   // index on open deals only serves the sort directly and stays tiny. createTime
   // is write-once (static); membership churns only on the open->closed transition.
@@ -4119,6 +4127,9 @@ export const registerIndexes = () => {
   transactionSchema.index({ userId: 1 })
   // Bot-engine per-bot transaction load (botId far more selective than userId).
   transactionSchema.index({ botId: 1, userId: 1 })
+  // profitToday for grid bots (src/bot/profitToday.ts, #2043): today's
+  // transactions of the listed bots, not their whole history.
+  transactionSchema.index({ botId: 1, updateTime: -1 })
 
   // API-key lookup: every signed API request finds its user by the key id.
   // Sparse: a user with no API key is not in it.

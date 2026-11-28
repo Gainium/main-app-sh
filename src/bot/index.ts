@@ -8,6 +8,11 @@ import { v4 } from 'uuid'
 import { Worker, isMainThread, threadId } from 'worker_threads'
 import logger from '../utils/logger'
 import {
+  fillProfitToday,
+  sumLegsProfitToday,
+  type ProfitTodayDoc,
+} from './profitToday'
+import {
   malformedWebhookFields,
   malformedWebhookFieldsReason,
   missingWebhookFields,
@@ -342,7 +347,8 @@ const webhookIntakeCheckTtlMs = 2000
 
 /** Items coming back through a replay queue run exactly as they always did. */
 const markReplayed = (data: WebhookData[] | WebhookData) => {
-  for (const d of [data].flat()) if (d && typeof d === 'object') d.replayed = true
+  for (const d of [data].flat())
+    if (d && typeof d === 'object') d.replayed = true
   return data
 }
 
@@ -408,6 +414,31 @@ const bosServiceType = BotServiceType
  * used to sit on when a reply never came.
  */
 const stopByExchangeReplyBudget = 60 * 1000
+
+/**
+ * #2043 — set each listed bot's `profitToday` to what it realised since
+ * midnight (./profitToday). Hedge wrappers: each leg, then their sum.
+ */
+async function withProfitToday(
+  type: BotType,
+  userId: string,
+  result: { status: StatusEnum; data?: unknown },
+) {
+  if (result?.status !== StatusEnum.ok || !Array.isArray(result.data)) return
+  const docs = result.data as (ProfitTodayDoc & {
+    bots?: ProfitTodayDoc[]
+  })[]
+  if (type === BotType.hedgeCombo || type === BotType.hedgeDca) {
+    const legs = docs.flatMap((d) => (Array.isArray(d.bots) ? d.bots : []))
+    await fillProfitToday(userId, legs, 'deal')
+    for (const d of docs) {
+      const sum = Array.isArray(d.bots) ? sumLegsProfitToday(d.bots) : null
+      if (sum) d.profitToday = sum
+    }
+    return
+  }
+  await fillProfitToday(userId, docs, type === BotType.grid ? 'grid' : 'deal')
+}
 
 class Bot<T extends UserSchema = UserSchema> {
   protected ec = ExchangeChooser
@@ -3016,6 +3047,8 @@ class Bot<T extends UserSchema = UserSchema> {
       all,
       dataGridInput,
     )
+    // `profitToday` is never maintained by the engine: compute it (#2043).
+    await withProfitToday(type, userId, result)
     // The demo session lists the demo account's bots as that account.
     return token === 'demo' ? redactBotListResult(result) : result
   }
@@ -3080,10 +3113,7 @@ class Bot<T extends UserSchema = UserSchema> {
     const bot = await this.dcaBotDb.readData({
       $and: [
         {
-          $or: [
-            { userId },
-            { shareId, share: { $eq: true } },
-          ],
+          $or: [{ userId }, { shareId, share: { $eq: true } }],
         },
         { _id: botId as any, 'settings.type': { $ne: DCATypeEnum.terminal } },
         { isDeleted: { $ne: true } },
@@ -3127,10 +3157,7 @@ class Bot<T extends UserSchema = UserSchema> {
     const bot = await this.comboBotDb.readData({
       $and: [
         {
-          $or: [
-            { userId },
-            { shareId, share: { $eq: true } },
-          ],
+          $or: [{ userId }, { shareId, share: { $eq: true } }],
         },
         { _id: botId as any },
         { isDeleted: { $ne: true } },
@@ -3175,10 +3202,7 @@ class Bot<T extends UserSchema = UserSchema> {
       {
         $and: [
           {
-            $or: [
-              { userId },
-              { shareId, share: { $eq: true } },
-            ],
+            $or: [{ userId }, { shareId, share: { $eq: true } }],
           },
           { _id: botId as any },
           { isDeleted: { $ne: true } },
@@ -3261,10 +3285,7 @@ class Bot<T extends UserSchema = UserSchema> {
       {
         $and: [
           {
-            $or: [
-              { userId },
-              { shareId, share: { $eq: true } },
-            ],
+            $or: [{ userId }, { shareId, share: { $eq: true } }],
           },
           { _id: botId as any },
           { isDeleted: { $ne: true } },
@@ -3344,10 +3365,7 @@ class Bot<T extends UserSchema = UserSchema> {
     const bot = await this.botDb.readData({
       $and: [
         {
-          $or: [
-            { userId },
-            { shareId, share: { $eq: true } },
-          ],
+          $or: [{ userId }, { shareId, share: { $eq: true } }],
         },
         { _id: botId as any },
         { isDeleted: { $ne: true } },
@@ -8386,7 +8404,8 @@ class Bot<T extends UserSchema = UserSchema> {
   /** Bot type holding a webhook uuid, looked up in the order the API always used. */
   protected async webhookBotType(uuid?: string): Promise<BotType | undefined> {
     if (!uuid || typeof uuid !== 'string') return undefined
-    if ((await this.dcaBotDb.readData({ uuid }))?.data?.result) return BotType.dca
+    if ((await this.dcaBotDb.readData({ uuid }))?.data?.result)
+      return BotType.dca
     if ((await this.comboBotDb.readData({ uuid }))?.data?.result)
       return BotType.combo
     if ((await hedgeComboBotDb.readData({ uuid }))?.data?.result)
@@ -8420,7 +8439,9 @@ class Bot<T extends UserSchema = UserSchema> {
       (await this.webhookServiceDownWithIntake(type))
     ) {
       const receivedAt = items[0]?.receivedAt ?? Date.now()
-      const cap = Math.max(...items.map((d) => webhookSignalMaxAgeMs(d?.action)))
+      const cap = Math.max(
+        ...items.map((d) => webhookSignalMaxAgeMs(d?.action)),
+      )
       const result = await this.rabbit.sendWithCallback<
         BotServicePayload,
         unknown
@@ -8479,7 +8500,8 @@ class Bot<T extends UserSchema = UserSchema> {
     if (claimed !== undefined) return claimed
     const now = Date.now()
     for (const [id, at] of this.webhookSignalSeen) {
-      if (now - at > webhookSignalSeenTtlSec * 1000) this.webhookSignalSeen.delete(id)
+      if (now - at > webhookSignalSeenTtlSec * 1000)
+        this.webhookSignalSeen.delete(id)
       else break
     }
     if (this.webhookSignalSeen.has(signalId)) return false
@@ -8747,7 +8769,10 @@ class Bot<T extends UserSchema = UserSchema> {
       // A plain timer, not utils.sleep: this loop must yield to the event
       // loop even where sleep is stubbed, or it spins until the deadline.
       await new Promise((r) =>
-        setTimeout(r, Math.max(1, Math.min(restartWaitPollMs, deadline - Date.now()))),
+        setTimeout(
+          r,
+          Math.max(1, Math.min(restartWaitPollMs, deadline - Date.now())),
+        ),
       )
     }
     return 'ready'
@@ -10930,7 +10955,9 @@ class Bot<T extends UserSchema = UserSchema> {
               data.receivedAt,
               Date.now(),
             )
-            logger.warn(`${loggerPrefix} Webhook ${action} for ${uuid}: ${reason}`)
+            logger.warn(
+              `${loggerPrefix} Webhook ${action} for ${uuid}: ${reason}`,
+            )
             this.noticeWebhookSignal({
               uuid,
               action,

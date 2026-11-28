@@ -12,6 +12,7 @@
 
 import type { Request, Response } from 'express'
 import type { ChangeTrailActor } from '../../../types'
+import { fillProfitToday } from '../../bot/profitToday'
 import { openSyncStream, syncStreamMode } from './syncStream'
 import { parseSignalFundsPrice } from '../../bot/signalFundsPrice'
 import { Types, isValidObjectId } from 'mongoose'
@@ -339,6 +340,14 @@ const v2API = <R extends UserSchema = UserSchema>(
           res.status(500).send(result)
           return
         }
+        // #2043: the stored profitToday is never maintained — compute it
+        await fillProfitToday(
+          user.id,
+          (result.data.result as { profitToday?: unknown }[]).filter(
+            (d) => d && 'profitToday' in d,
+          ),
+          'deal',
+        )
 
         const meta: ResponseMeta = {
           page,
@@ -436,6 +445,14 @@ const v2API = <R extends UserSchema = UserSchema>(
           res.status(500).send(result)
           return
         }
+        // #2043: the stored profitToday is never maintained — compute it
+        await fillProfitToday(
+          user.id,
+          (result.data.result as { profitToday?: unknown }[]).filter(
+            (d) => d && 'profitToday' in d,
+          ),
+          'deal',
+        )
 
         const meta: ResponseMeta = {
           page,
@@ -1117,6 +1134,14 @@ const v2API = <R extends UserSchema = UserSchema>(
           res.status(500).send(result)
           return
         }
+        // #2043: the stored profitToday is never maintained — compute it
+        await fillProfitToday(
+          user.id,
+          (result.data.result as { profitToday?: unknown }[]).filter(
+            (d) => d && 'profitToday' in d,
+          ),
+          'grid',
+        )
 
         const meta: ResponseMeta = {
           page,
