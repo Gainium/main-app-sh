@@ -194,3 +194,11 @@ export const positionEntriesReached = 'positionEntriesReached'
  * per-cycle repeats are gone.
  */
 export const STANDING_CONDITION_REARM_MS = 24 * 60 * 60 * 1000
+
+/**
+ * A combo deal's minigrid lines are below the venue's current per-order minimum
+ * and the deal cannot pay to raise them, so they are not sent (spec `312`).
+ * Standing until the lines are resized, the deal gets funds, or the venue's
+ * minimum falls. Keyed by PAIR like {@link baseGridBelowMinimumBudget}.
+ */
+export const gridLevelBelowExchangeMin = 'gridLevelBelowExchangeMin'

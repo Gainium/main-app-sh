@@ -94,6 +94,7 @@ import { hasCollapsedLevels, maxDistinctLevels } from './combo/subTickLadder'
 import { planRestingExitTrim } from './combo/restingExitTrim'
 import {
   baseGridBelowMinimumBudget,
+  gridLevelBelowExchangeMin,
   notEnoughBalanceNewDeal,
   standingConditionKey,
 } from './conditionLatch'
@@ -132,6 +133,11 @@ import {
   venueShortfallMessage,
   type GridShortfallHold,
 } from './combo/gridShortfallHold'
+import {
+  dealFreeFunds,
+  fitLevelsToVenueMinimum,
+  venueMinimumRefusalMessage,
+} from './combo/gridVenueMinimum'
 import { RetryBackoff } from './retryBackoff'
 
 /**
@@ -4242,6 +4248,7 @@ function createComboBotHelper<
           }
         }
       }
+      orders = await this.fitGridLevelsToVenueMinimum(symbol, dealId, orders)
       return super.placeOrdersHoldingDealLock(
         botId,
         symbol,
@@ -4249,6 +4256,167 @@ function createComboBotHelper<
         orders,
         opts,
       )
+    }
+
+    /**
+     * Spec `312`. A minigrid line keeps the size it was given when the minigrid
+     * was built, and a restart sends it at that size again. When the venue's
+     * minimum has risen since, the line is checked here, before it is sent:
+     *
+     * - spot: raised to the minimum when the deal's free funds pay for the
+     *   difference (the minigrid line is resized with it, as the grid
+     *   generator would have sized it);
+     * - otherwise (futures, or not enough free funds): not sent, and the user
+     *   is told once per pair until the condition clears.
+     *
+     * Fail-open (send as before) when the venue's minimum is unknown or the
+     * check throws.
+     */
+    private async fitGridLevelsToVenueMinimum(
+      symbol: string,
+      dealId: string,
+      orders: { new: Grid[]; cancel: Grid[] },
+    ): Promise<{ new: Grid[]; cancel: Grid[] }> {
+      // Coin-margined lines are whole contracts, not base: not checked here.
+      if (this.coinm) {
+        return orders
+      }
+      const levels = orders.new.filter(
+        (g) => g.type === TypeOrderEnum.dealGrid && g.qty > 0,
+      )
+      if (!levels.length) {
+        return orders
+      }
+      const key = standingConditionKey(gridLevelBelowExchangeMin, symbol)
+      try {
+        const ed = await this.getExchangeInfo(symbol)
+        if (!ed) {
+          return orders
+        }
+        const minQty = +(ed.baseAsset?.minAmount ?? 0) || 0
+        const minNotional = +(ed.quoteAsset?.minAmount ?? 0) || 0
+        if (!(minQty > 0) && !(minNotional > 0)) {
+          return orders
+        }
+        const step = (await this.comboExitLotStep(symbol)) ?? 0
+        const minimum = { minQty, minNotional, step }
+        const deal = this.getDeal(dealId)
+        const live = this.comboLiveMinigrids(dealId)
+        const free = dealFreeFunds({
+          currentBalances: deal?.deal.currentBalances ?? { base: 0, quote: 0 },
+          committed: [
+            ...live.flatMap((m) => m.currentOrders),
+            ...this.getOrdersByStatusAndDealId({
+              status: ['NEW', 'PARTIALLY_FILLED'],
+              dealId,
+            })
+              .filter((o) => o.typeOrder !== TypeOrderEnum.dealGrid)
+              .map((o) => ({
+                side: o.side,
+                price: +o.price,
+                qty: +o.origQty - (+o.executedQty || 0),
+              })),
+            ...orders.new.filter((g) => g.type !== TypeOrderEnum.dealGrid),
+          ],
+        })
+        const fit = fitLevelsToVenueMinimum({
+          levels: levels.map((g) => ({
+            id: g.newClientOrderId,
+            side: g.side,
+            price: g.price,
+            qty: g.qty,
+          })),
+          minimum,
+          free,
+          canRaise: !this.futures,
+        })
+        if (!fit.refused.length) {
+          this.standingConditionLatch.clear(key)
+        }
+        if (!fit.raised.length && !fit.refused.length) {
+          return orders
+        }
+        const byId = new Map(levels.map((g) => [g.newClientOrderId, g]))
+        const touched = new Set<FullMinigrid>()
+        for (const r of fit.raised) {
+          const g = byId.get(r.id)
+          if (!g) {
+            continue
+          }
+          const levelKey = gridLevelKey(g)
+          g.qty = r.to
+          const m = live.find((l) => `${l.schema._id}` === `${g.minigridId}`)
+          const line = m?.currentOrders.find((l) => gridLevelKey(l) === levelKey)
+          if (m && line) {
+            line.qty = r.to
+            touched.add(m)
+          }
+          for (const p of this.pendingOrdersList.get(`${g.minigridId}`) ?? []) {
+            if (p.newClientOrderId === g.newClientOrderId) {
+              p.qty = r.to
+            }
+          }
+          this.handleDebug(
+            `Deal ${dealId}: grid level ${g.side} @${g.price} raised from ${r.from} to ${r.to}, the exchange minimum`,
+          )
+        }
+        for (const m of touched) {
+          const currentBalances = this.calculateMinigridBalances(
+            m.currentOrders,
+          )
+          m.schema.currentBalances = currentBalances
+          m.schema.assets = { used: currentBalances, required: currentBalances }
+          this.setMinigrid(m)
+          await this.saveMinigrid(m, {
+            currentBalances: m.schema.currentBalances,
+            assets: m.schema.assets,
+          })
+        }
+        if (!fit.refused.length) {
+          return orders
+        }
+        const refusedIds = new Set(fit.refused.map((r) => r.id))
+        for (const g of levels) {
+          if (refusedIds.has(g.newClientOrderId) && g.minigridId) {
+            this.pendingOrdersList.set(
+              `${g.minigridId}`,
+              (this.pendingOrdersList.get(`${g.minigridId}`) ?? []).filter(
+                (o) => o.newClientOrderId !== g.newClientOrderId,
+              ),
+            )
+          }
+        }
+        this.handleDebug(
+          `Deal ${dealId}: ${fit.refused.length} grid level(s) not sent, below the exchange minimum ${minQty} / ${minNotional}`,
+        )
+        if (this.standingConditionLatch.shouldReport(key, +new Date())) {
+          this.handleErrors(
+            venueMinimumRefusalMessage({
+              pair: symbol,
+              dealId,
+              refused: fit.refused,
+              minimum,
+              futures: this.futures,
+            }),
+            'placeOrders',
+            '',
+            false,
+            true,
+            true,
+            false,
+            symbol,
+          )
+        }
+        return {
+          ...orders,
+          new: orders.new.filter((g) => !refusedIds.has(g.newClientOrderId)),
+        }
+      } catch (e) {
+        this.handleWarn(
+          `Deal ${dealId}: exchange minimum check of grid levels skipped: ${(e as Error)?.message ?? e}`,
+        )
+        return orders
+      }
     }
     override clearClassProperties(clearRedis = false, start = false) {
       super.clearClassProperties(clearRedis, start)
