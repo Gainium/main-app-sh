@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.136.32] - 2026-11-28
+
+### Fixed
+
+- Bot lists and API v2 bot lists show each bot's realised profit for today (computed from deals closed and grid trades since midnight in the user's timezone) instead of $0
+- A spot hedge bot's short side no longer sizes its take-profit from everything it sold when it starts: a reduce-funds cross with the long side that its in-memory size had not yet lost was being added back on top, so the close bought the full sold amount instead of the open short
+
 ## [1.136.31] - 2026-11-28
 
 ### Fixed
