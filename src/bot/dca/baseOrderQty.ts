@@ -82,6 +82,50 @@ export function grossEntryVolume(
   return Math.abs(dealSize) + reduceFundsBase
 }
 
+/**
+ * Whether `|deal.size|` still includes the executed reduce-funds it is about
+ * to have added back by {@link grossEntryVolume}.
+ *
+ * That add-back assumes a reduce-funds fill already left `deal.size`. A spot
+ * hedge leg's cross with its other leg is booked in `reduceFunds` too, and on
+ * start the in-memory size can still be the full amount the leg entered — the
+ * base-order row plus the counted entry fills, to the unit. Adding the
+ * reduce-funds onto that counts them twice: `resolveBaseOrderQty` reads the
+ * surplus as a missing entry and the take-profit closes everything ever
+ * entered, not what is still held. Spec `314`.
+ *
+ * True only when the size matches the rows within `tolerance` of the size
+ * (0.5%, the agreement spec `017` measured on complete order maps) AND matches
+ * them more closely than `size + reduceFunds` does. So a size that WAS reduced
+ * (short of the rows by the reduce-funds) and a size above rows that are
+ * missing (spec `017`) both keep the add-back.
+ */
+export function sizeStillHoldsReduceFunds({
+  boFromOrder,
+  filledQty,
+  dealSize,
+  reduceFundsBase,
+  tolerance = 0.005,
+}: {
+  boFromOrder: number
+  filledQty: number
+  dealSize: number
+  reduceFundsBase: number
+  tolerance?: number
+}): boolean {
+  if (!(boFromOrder > 0) || !(reduceFundsBase > 0)) {
+    return false
+  }
+  const size = Math.abs(dealSize)
+  const rows = boFromOrder + filledQty
+  if (!isFinite(size) || !isFinite(rows) || size <= 0) {
+    return false
+  }
+  const unreduced = Math.abs(size - rows)
+  const reduced = Math.abs(size + reduceFundsBase - rows)
+  return unreduced <= size * tolerance && unreduced < reduced
+}
+
 export function resolveBaseOrderQty({
   boFromOrder,
   filledQty,

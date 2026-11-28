@@ -18,7 +18,11 @@ process.env.NODE_ENV = 'testing'
  */
 import { describe, it } from 'mocha'
 import { expect } from 'chai'
-import { grossEntryVolume, resolveBaseOrderQty } from './baseOrderQty'
+import {
+  grossEntryVolume,
+  resolveBaseOrderQty,
+  sizeStillHoldsReduceFunds,
+} from './baseOrderQty'
 
 /** Flooring to 1 decimal, the base precision of the Coinbase AIOZ-USDC pair. */
 const floor1 = (n: number) => Math.floor(n * 10) / 10
@@ -307,6 +311,68 @@ describe('baseOrderQty', () => {
           floor: (n) => Math.floor(n),
         }),
       ).to.deep.equal({ qty: 125, source: 'deal' })
+    })
+  })
+
+  describe('sizeStillHoldsReduceFunds (spec 314)', () => {
+    it('a hedge short whose size is still the rows sum: true', () => {
+      // 758 base order + 7232 safety fills = 7990, 5300.516 crossed.
+      expect(
+        sizeStillHoldsReduceFunds({
+          boFromOrder: 758,
+          filledQty: 7232,
+          dealSize: -7990,
+          reduceFundsBase: 5300.516,
+        }),
+      ).to.equal(true)
+    })
+    it('DOGE-style: the size already lost the withdrawal: false', () => {
+      expect(
+        sizeStillHoldsReduceFunds({
+          boFromOrder: 1000,
+          filledQty: 8073,
+          dealSize: 4141,
+          reduceFundsBase: 4932,
+        }),
+      ).to.equal(false)
+    })
+    it('spec 017: rows missing, size above them: false', () => {
+      expect(
+        sizeStillHoldsReduceFunds({
+          boFromOrder: 250,
+          filledQty: 0,
+          dealSize: 410,
+          reduceFundsBase: 100,
+        }),
+      ).to.equal(false)
+    })
+    it('a small reduce-funds that did leave the size: false', () => {
+      expect(
+        sizeStillHoldsReduceFunds({
+          boFromOrder: 1000,
+          filledQty: 9000,
+          dealSize: 9990,
+          reduceFundsBase: 10,
+        }),
+      ).to.equal(false)
+    })
+    it('no base-order row, or no reduce-funds: false', () => {
+      expect(
+        sizeStillHoldsReduceFunds({
+          boFromOrder: 0,
+          filledQty: 7990,
+          dealSize: 7990,
+          reduceFundsBase: 5300,
+        }),
+      ).to.equal(false)
+      expect(
+        sizeStillHoldsReduceFunds({
+          boFromOrder: 758,
+          filledQty: 7232,
+          dealSize: 7990,
+          reduceFundsBase: 0,
+        }),
+      ).to.equal(false)
     })
   })
 })

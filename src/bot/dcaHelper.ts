@@ -248,7 +248,11 @@ import {
   shapePairGross,
   type PairGross,
 } from './pairStats'
-import { grossEntryVolume, resolveBaseOrderQty } from './dca/baseOrderQty'
+import {
+  grossEntryVolume,
+  resolveBaseOrderQty,
+  sizeStillHoldsReduceFunds,
+} from './dca/baseOrderQty'
 import { bookReduceFundsFill } from './dca/reduceFundsFill'
 import { sweepBaseFeesPaid } from './dca/sweepBaseFee'
 import { executedFillQty } from './dca/executedFill'
@@ -23805,7 +23809,17 @@ function createDCABotHelper<
             Number.isFinite(heldEntry) &&
             +(findDeal?.deal.currentBalances.base ?? 0) > 0
               ? heldEntry
-              : grossEntryVolume(dealSize, reduceFundsBase),
+              : // Spec `314`: a size that is still the rows' sum has not
+                // lost the reduce-funds yet (a hedge leg's cross, on start),
+                // so adding them back would count them twice.
+                sizeStillHoldsReduceFunds({
+                    boFromOrder,
+                    filledQty,
+                    dealSize,
+                    reduceFundsBase,
+                  })
+                ? dealSize
+                : grossEntryVolume(dealSize, reduceFundsBase),
           heldEntry,
           floor: (n) => this.math.round(n, precision, !this.futures),
         })
