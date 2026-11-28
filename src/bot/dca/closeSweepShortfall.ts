@@ -125,3 +125,36 @@ export const unsoldBaseProfit = (
   const v = q * (+price - +avgPrice)
   return q > 0 && Number.isFinite(v) ? v : 0
 }
+
+/**
+ * Spec `316`. What the partial take-profit fills in `tpHistory` realised
+ * against the deal's average cost: `qty × (price − avgPrice)` for a LONG,
+ * mirrored for a SHORT, or the ratio form for a base-profit deal. It is the
+ * same formula the multi-TP / reduce booking uses for one fill. Fees are not
+ * included. Entries with no finite positive qty or price are skipped.
+ */
+export const tpHistoryRealized = (
+  tpHistory: { qty: number; price: number }[] | undefined,
+  avgPrice: number,
+  isLong: boolean,
+  profitBase: boolean,
+): { qty: number; gross: number } => {
+  const avg = +avgPrice
+  if (!(avg > 0)) return { qty: 0, gross: 0 }
+  return (tpHistory ?? []).reduce(
+    (acc, h) => {
+      const qty = +h.qty
+      const price = +h.price
+      if (!(qty > 0) || !(price > 0)) return acc
+      const gross = !profitBase
+        ? isLong
+          ? qty * price - qty * avg
+          : avg * qty - qty * price
+        : isLong
+          ? qty * (price / avg - 1)
+          : qty * (avg / price - 1)
+      return { qty: acc.qty + qty, gross: acc.gross + gross }
+    },
+    { qty: 0, gross: 0 },
+  )
+}

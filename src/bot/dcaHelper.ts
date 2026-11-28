@@ -566,6 +566,7 @@ import {
   classifyCloseSweepShortfall,
   filledTpAlreadyBookedAsPartial,
   lockedRemainderMessage,
+  tpHistoryRealized,
   unsoldBaseProfit,
   unsoldRemainderMessage,
 } from './dca/closeSweepShortfall'
@@ -1253,6 +1254,12 @@ function createDCABotHelper<
     entryTriggerPrice?: Map<string, number>
     /** Spec 242 — resting take-profit expiry timers, per deal. */
     restingTpTimers?: Map<string, NodeJS.Timeout>
+    /**
+     * Spec 316 §4.4 — what a cancel credited for a deal's partial take-profit,
+     * held only while the cancel's close runs. `closeDeal` reverses it if a
+     * take-profit fills in that window and books the whole deal.
+     */
+    cancelTpCredited?: Map<string, { total: number; totalUsd: number }>
     /** Spec 242 §4.5 — split closes in progress, per deal. */
     splitCloses?: Map<
       string,
@@ -4286,6 +4293,58 @@ function createDCABotHelper<
     }
 
     /**
+     * Spec 316. The profit a deal's `tpHistory` fills realised, for a cancel:
+     * gross from `tpHistoryRealized`, and the fee of the sold part. That fee
+     * is the full fee of the take-profit rows that made the fills plus the sold
+     * share of the entry rows' fees. It is read by `getCommDeal` from the same
+     * executed FILLED/CANCELED rows `closeDeal` books from. Nothing when the
+     * history is empty.
+     */
+    async cancelledTpBooking(deal: ExcludeDoc<Deal>) {
+      if (!(deal.tpHistory ?? []).some((h) => +h.qty > 0 && +h.price > 0)) {
+        return
+      }
+      const profitBase = !!(await this.profitBase(deal))
+      const { qty, gross } = tpHistoryRealized(
+        deal.tpHistory,
+        deal.avgPrice,
+        !!this.isLong,
+        profitBase,
+      )
+      if (!(qty > 0) || !Number.isFinite(gross)) return
+      const tpIds = new Set((deal.tpHistory ?? []).map((h) => h.id))
+      const rows = this.getOrdersByStatusAndDealId({
+        dealId: `${deal._id}`,
+        status: ['FILLED', 'CANCELED'],
+      }).filter(
+        (o) =>
+          +o.executedQty > 0 &&
+          ![
+            TypeOrderEnum.br,
+            TypeOrderEnum.rebalance,
+            TypeOrderEnum.funding,
+          ].includes(o.typeOrder),
+      )
+      const entrySide = this.isLong ? OrderSideEnum.buy : OrderSideEnum.sell
+      const tpRows = rows.filter((o) => tpIds.has(o.clientOrderId))
+      const entryRows = rows.filter(
+        (o) => !tpIds.has(o.clientOrderId) && o.side === entrySide,
+      )
+      const entryQty = entryRows.reduce((a, o) => a + +o.executedQty, 0)
+      const soldShare = entryQty > 0 ? Math.min(1, qty / entryQty) : 0
+      const fee =
+        (tpRows.length ? await this.getCommDeal(deal, tpRows) : 0) +
+        (entryRows.length
+          ? (await this.getCommDeal(deal, entryRows)) * soldShare
+          : 0)
+      const rate = await this.getUsdRate(deal.symbol.symbol)
+      return {
+        gross,
+        grossUsd: gross * (!profitBase ? 1 : deal.lastPrice) * rate,
+        fee: Number.isFinite(fee) ? fee : 0,
+      }
+    }
+    /**
      * The deal's total fee, in the deal's profit currency.
      *
      * Per order this prefers the fee the VENUE reported over the
@@ -4547,7 +4606,9 @@ function createDCABotHelper<
         findDeal &&
         (findDeal.deal.status === DCADealStatusEnum.open ||
           (findDeal.deal.status === DCADealStatusEnum.canceled &&
-            !findDeal.deal.profit.total &&
+            (!findDeal.deal.profit.total ||
+              // Spec 316 §4.4: the cancel's own tpHistory credit, reversed below.
+              !!this.cancelTpCredited?.has(dealId)) &&
             tpOrder)) &&
         this.data &&
         this.orders &&
@@ -5071,6 +5132,23 @@ function createDCABotHelper<
           const usdUpdate = this.combo
             ? findDeal.deal.profit.totalUsd
             : totalUsd
+          // Spec 316 §4.4: this close books the whole deal, `tpHistory`
+          // included, so take back what the cancel already credited for it.
+          const cancelCredit = this.cancelTpCredited?.get(dealId)
+          if (cancelCredit) {
+            this.cancelTpCredited?.delete(dealId)
+            this.data.profit.total -= cancelCredit.total
+            this.data.profit.totalUsd -= cancelCredit.totalUsd
+            this.saveProfitToDb(
+              -cancelCredit.totalUsd,
+              findDeal.deal.closeTime ?? +new Date(),
+              fiatPartFromUsd(
+                findDeal.deal.symbol.quoteAsset,
+                -cancelCredit.totalUsd,
+                rate,
+              ),
+            )
+          }
           this.saveProfitToDb(
             usdUpdate,
             findDeal.deal.closeTime ?? +new Date(),
@@ -9914,10 +9992,28 @@ function createDCABotHelper<
         // stays visible on the deal but is counted nowhere. A deal that never
         // traded has zero here, so the ordinary cancel is unaffected.
         const realized = findDeal.deal.profit
+        const carried = !!(realized.total || realized.totalUsd)
+        // Spec 316: a DCA deal keeps its partial take-profit fills in
+        // `tpHistory` (spec 212), and only `closeDeal` books them. A cancel
+        // never gets there, so book the sold part here. Nothing is sold or
+        // placed: the unsold rest stays at cost, outside the profit.
+        const tpBooking =
+          this.data && !this.combo
+            ? await this.cancelledTpBooking(findDeal.deal)
+            : undefined
+        if (tpBooking) {
+          realized.total += tpBooking.gross
+          realized.totalUsd += tpBooking.grossUsd
+        }
         if (this.data && (realized.total || realized.totalUsd)) {
           const profitBase = await this.profitBase(findDeal.deal)
           const rate = await this.getUsdRate(findDeal.deal.symbol.symbol)
-          const commDeal = await this.getCommDeal(findDeal.deal)
+          // A deal that carried no profit before books only its sold part's
+          // fee; one that did keeps the fee it has always been charged.
+          const commDeal =
+            !carried && tpBooking
+              ? tpBooking.fee
+              : await this.getCommDeal(findDeal.deal)
           const commUsd =
             commDeal * (!profitBase ? 1 : findDeal.deal.lastPrice) * rate
           realized.total -= commDeal
@@ -9941,6 +10037,12 @@ function createDCABotHelper<
           )
           this.updateData({ profit: this.data.profit })
           this.emit('bot settings update', { profit: this.data.profit })
+          if (!carried && tpBooking) {
+            ;(this.cancelTpCredited ??= new Map()).set(dealId, {
+              total: realized.total,
+              totalUsd: realized.totalUsd,
+            })
+          }
         }
         this.saveDeal(findDeal, {
           status,
@@ -9962,6 +10064,8 @@ function createDCABotHelper<
           reopen,
           closeType !== CloseDCATypeEnum.leave,
         )
+        // The deal has left memory; no `closeDeal` can reach it now.
+        this.cancelTpCredited?.delete(dealId)
         if (stop) {
           this.endMethod(_id)
           return this.stop()
