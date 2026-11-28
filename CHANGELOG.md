@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.136.27] - 2026-11-28
+
+### Fixed
+
+- DCA close now books the executed part of a safety order the bot cancelled at close when the cancel answer still read CANCELED, so the deal no longer closes with a negative base balance and understated profit
+
 ## [1.136.26] - 2026-11-28
 
 ### Fixed
