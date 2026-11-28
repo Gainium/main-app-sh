@@ -5298,6 +5298,20 @@ class MainBot<T extends IMainBot> {
   }
 
   /**
+   * Spec 313. Called for a refused order before it is reported. A bot that
+   * answers `true` takes the refusal as "the position this close was meant
+   * to reduce is already flat" and ends the close itself, so the refusal is
+   * not reported to the user and does not put the bot into error. Default:
+   * every refusal is reported, as before.
+   */
+  protected async closeRefusedOnFlatPosition(
+    _order: Order,
+    _reason: string,
+  ): Promise<boolean> {
+    return false
+  }
+
+  /**
    * Prepare order message
    *
    * Send it via socket to subscribers
@@ -12017,6 +12031,12 @@ class MainBot<T extends IMainBot> {
               : request.reason
           }
           const setError = this.needToSendOrder(order)
+          // Spec 313: a reduce-only close refused because the position is
+          // already flat is the close finishing, not an error.
+          const flatCloseShortCircuit = await this.closeRefusedOnFlatPosition(
+            order,
+            `${request.reason ?? ''}`,
+          )
           // A rejection this process served from its own cooldown is not news:
           // the venue never saw the order. Reporting it per order is what made
           // the symptom a LOG storm as well as a venue storm — `processError`
@@ -12032,6 +12052,7 @@ class MainBot<T extends IMainBot> {
             !riskTierShortCircuit &&
             !gridReduceOnlyShortCircuit &&
             !outOfBandShortCircuit &&
+            !flatCloseShortCircuit &&
             heldPastLadderAt === undefined
           ) {
             this.handleOrderErrors(

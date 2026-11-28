@@ -6,6 +6,8 @@ import {
   startFailedMessage,
 } from './userNotice'
 import { isKeyPermissionRefusal } from './authGuard'
+import { isPositionAlreadyClosedReason } from './positionAlreadyClosed'
+import { heldAgainst } from './dca/opposingNetPosition'
 import {
   OrderSideEnum,
   StatusEnum,
@@ -104,6 +106,14 @@ const FLUSH_STATS_TIMEOUT_MS = 5000
 
 const { sleep } = utils
 
+/**
+ * Spec 313 §4.3. Per bot id, the bot object whose close chase
+ * (`processSellAtStop`) is the live one in this process. A reposition timer
+ * of any other object for the same bot ends its chain instead of placing a
+ * second close beside the live one.
+ */
+const sellAtStopChase = new Map<string, object>()
+
 function createBotHelper<
   Schema extends BotSchema = BotSchema,
   TBaseClass extends new (...args: any[]) => MainBot<Schema> = new (
@@ -161,6 +171,15 @@ function createBotHelper<
     protected swapOrderQty = 0
     /** Close order timer */
     private closeOrderTimer: NodeJS.Timeout | null = null
+    /** Spec 313 §4.3: a `processSellAtStop` pass is running. */
+    private sellAtStopRunning = false
+    /** Spec 313 §4.3: the close type the chase uses, latest request wins. */
+    private sellAtStopType:
+      | CloseGRIDTypeEnum.closeByLimit
+      | CloseGRIDTypeEnum.closeByMarket
+      | null = null
+    /** Spec 313 §4.2: the close refused because the position is already flat. */
+    private closeFoundFlat: string | null = null
     /** Limit repostion timeout */
     private limitRepositionTimeout = 10000
     /** Stop filled. Latched until the next `start()` (spec 189 §6). */
@@ -3457,6 +3476,47 @@ function createBotHelper<
     }
     private async processSellAtStop(
       type: CloseGRIDTypeEnum.closeByLimit | CloseGRIDTypeEnum.closeByMarket,
+      fromTimer = false,
+    ) {
+      // Spec 313 §4.3: one close chase per bot. A fresh request takes the
+      // chase over (and its type); a timer of a chase that was taken over
+      // ends, and a request that arrives while a pass runs is left to that
+      // pass, which re-arms with the latest type.
+      const chaseKey = `${this.botId}`
+      if (fromTimer) {
+        if (sellAtStopChase.get(chaseKey) !== this) {
+          this.handleLog(
+            'Close order chase is run by another pass. Not repositioning',
+          )
+          return
+        }
+      } else {
+        sellAtStopChase.set(chaseKey, this)
+        this.sellAtStopType = type
+      }
+      if (this.sellAtStopRunning) {
+        return
+      }
+      if (!fromTimer && this.closeOrderTimer) {
+        clearTimeout(this.closeOrderTimer)
+        this.closeOrderTimer = null
+      }
+      this.sellAtStopRunning = true
+      const timerBefore = this.closeOrderTimer
+      try {
+        return await this.sellAtStopPass(this.sellAtStopType ?? type)
+      } finally {
+        this.sellAtStopRunning = false
+        if (
+          this.closeOrderTimer === timerBefore &&
+          sellAtStopChase.get(chaseKey) === this
+        ) {
+          sellAtStopChase.delete(chaseKey)
+        }
+      }
+    }
+    private async sellAtStopPass(
+      type: CloseGRIDTypeEnum.closeByLimit | CloseGRIDTypeEnum.closeByMarket,
     ) {
       if (this.data) {
         const { pair } = this.data.settings
@@ -3486,6 +3546,11 @@ function createBotHelper<
           await this.reportCloseCancelRefused(
             await this.cancelAllOrder(true, true, true),
           )
+          // Spec 313 §4.1: the sweep can find the previous close FILLED. Its
+          // fill finishes the close; a new one would only be refused.
+          if (this.stopFilled) {
+            return
+          }
           const progress = {
             text: BotProgressCodeEnum.placeStop,
             stage: 0,
@@ -3502,6 +3567,7 @@ function createBotHelper<
             this.handleLog('Position already closed. Executing stop method')
             return await this.stop(true)
           }
+          const closeId = this.getOrderId(`GRID-TP`)
           if (this.futures) {
             result = await this.sendGridToExchange(
               {
@@ -3511,7 +3577,7 @@ function createBotHelper<
                     : OrderSideEnum.buy,
                 qty: this.data.position.qty,
                 price: this.math.round(price, ed.priceAssetPrecision),
-                newClientOrderId: this.getOrderId(`GRID-TP`),
+                newClientOrderId: closeId,
                 number: 0,
                 type: TypeOrderEnum.stop,
               },
@@ -3546,7 +3612,7 @@ function createBotHelper<
                 side: !this.isShort ? OrderSideEnum.sell : OrderSideEnum.buy,
                 qty: qtyToSell,
                 price: this.math.round(price, ed.priceAssetPrecision),
-                newClientOrderId: this.getOrderId(`GRID-TP`),
+                newClientOrderId: closeId,
                 number: 0,
                 type: TypeOrderEnum.stop,
               },
@@ -3563,6 +3629,16 @@ function createBotHelper<
           if (result && result.status === 'FILLED') {
             this.processFilledStop(result)
           }
+          if (!result && (this.stopFilled || this.blockedByFlatClose(closeId))) {
+            // Spec 313 §4.1: the previous close filled while this one was on
+            // its way; its fill finishes the close.
+            if (this.stopFilled) {
+              return
+            }
+            // Spec 313 §4.2: the venue says there is no position left to
+            // close. That is the close done, not an error.
+            return await this.endCloseOnFlatPosition(closeId)
+          }
           // Spec 240 §4.3: a refused close (no order back) is retried like a
           // CANCELED one instead of leaving the grid open with nothing resting.
           if (!result || result.status !== 'FILLED') {
@@ -3578,9 +3654,83 @@ function createBotHelper<
         clearTimeout(this.closeOrderTimer)
       }
       this.closeOrderTimer = setTimeout(() => {
+        this.closeOrderTimer = null
         this.handleLog('Reposition limit stop order')
-        this.processSellAtStop(type)
+        this.processSellAtStop(type, true)
       }, this.limitRepositionTimeout)
+    }
+    /**
+     * Spec 313 §4.2. A reduce-only futures close refused because the venue
+     * has no position left to reduce. Claimed here (so `sendOrderToExchange`
+     * does not report it or put the bot into error) unless the venue holds
+     * the position on the OTHER side, which is a real restriction (spec 262).
+     */
+    protected async closeRefusedOnFlatPosition(
+      order: Order,
+      reason: string,
+    ): Promise<boolean> {
+      if (
+        !this.data ||
+        !this.futures ||
+        order.typeOrder !== TypeOrderEnum.stop ||
+        !order.reduceOnly ||
+        !isPositionAlreadyClosedReason(reason)
+      ) {
+        return false
+      }
+      if (
+        !this.hedge &&
+        typeof this.exchange?.futures_getPositions === 'function'
+      ) {
+        try {
+          const positions = await this.exchange.futures_getPositions(
+            this.data.settings.pair,
+          )
+          const held =
+            positions?.status === StatusEnum.ok && positions.data
+              ? heldAgainst(
+                  { kind: 'positions', positions: positions.data },
+                  this.data.settings.pair,
+                  this.data.position.side === PositionSide.SHORT
+                    ? 'SHORT'
+                    : 'LONG',
+                )
+              : null
+          if (held) {
+            return false
+          }
+        } catch {
+          // An unreadable venue keeps the venue's word: nothing to reduce.
+        }
+      }
+      this.closeFoundFlat = order.clientOrderId
+      this.handleLog(
+        `Close order ${order.clientOrderId} refused because the position is already closed (${reason})`,
+      )
+      return true
+    }
+    private blockedByFlatClose(clientOrderId: string) {
+      return this.futures && this.closeFoundFlat === clientOrderId
+    }
+    /** Spec 313 §4.2: end a close whose position the venue reports flat. */
+    private async endCloseOnFlatPosition(clientOrderId: string) {
+      this.closeFoundFlat = null
+      if (this.closeOrderTimer) {
+        clearTimeout(this.closeOrderTimer)
+        this.closeOrderTimer = null
+      }
+      if (this.limitTimer) {
+        clearTimeout(this.limitTimer)
+      }
+      if (this.enterMarketTimer) {
+        clearTimeout(this.enterMarketTimer)
+      }
+      this.updateProgress()
+      this.handleLog(
+        `Close order ${clientOrderId} found the position already closed. Executing stop method`,
+      )
+      this.resetPosition()
+      return await this.stop(true)
     }
     /** Spec 274: re-run a take-profit / stop-loss close whose resting close could not be cancelled yet. */
     protected retryCloseByTp(
@@ -5597,6 +5747,19 @@ function createBotHelper<
             // answer lost, the retry finds the position flat (and stops) or the
             // venue refuses it — it can never close more than the position.
             const noOrderBack = !resultOrder && this.futures
+            // Spec 313 §4.2, as in `processSellAtStop`.
+            if (
+              noOrderBack &&
+              (this.stopFilled ||
+                this.blockedByFlatClose(payload.grid.newClientOrderId))
+            ) {
+              if (this.stopFilled) {
+                return
+              }
+              return await this.endCloseOnFlatPosition(
+                payload.grid.newClientOrderId,
+              )
+            }
             if (noOrderBack) {
               this.handleLog(
                 'Close order not placed while the position is open. Retrying',
