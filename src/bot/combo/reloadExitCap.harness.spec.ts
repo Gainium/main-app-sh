@@ -47,6 +47,7 @@ const buildBot = (opts: {
   position: number
   lines: any[]
   resting?: any[]
+  restart?: boolean
 }) => {
   const isLong = opts.isLong ?? true
   const futures = opts.futures ?? true
@@ -95,6 +96,44 @@ const buildBot = (opts: {
     orders = new Map<string, any>(
       (opts.resting ?? []).map((r) => [r.clientOrderId, r]),
     )
+    placed: any[] = []
+    cancelled: any[] = []
+    /** The venue's answer per order id on a restart probe (default: as held). */
+    venue = new Map<string, any>()
+    loadingComplete = true
+    serviceRestart = !!opts.restart
+    secondRestart = true
+    blockCheck = false
+    ids = 0
+    shouldProceed() {
+      return true
+    }
+    async isDealForTPLevelCheck() {
+      return false
+    }
+    isOrderQuarantined() {
+      return false
+    }
+    clearOrderStrikes() {}
+    async getOrderForReconcile(o: any) {
+      return { status: 'OK', data: { ...o, ...(this.venue.get(o.clientOrderId) ?? {}) } }
+    }
+    async mergeCommonOrderWithOrder(d: any) {
+      return d
+    }
+    updateOrderOnDb() {}
+    processFilledOrder() {}
+    getOrderId(prefix: string) {
+      return `${prefix}-fresh-${++this.ids}`
+    }
+    async placeOrders(_b: string, _s: string, _d: string, orders: any) {
+      this.placed.push(...orders.new)
+      this.cancelled.push(...orders.cancel)
+    }
+    startMethod() {
+      return '1'
+    }
+    endMethod() {}
     get futures() {
       return futures
     }
@@ -132,6 +171,60 @@ const buildBot = (opts: {
   // `isLong` is an instance field on the DCA base, so a getter cannot shadow it.
   bot.isLong = isLong
   return { bot, deal, minigrid }
+}
+
+const restingOrder = (
+  side: 'BUY' | 'SELL',
+  price: string,
+  qty: string,
+  n: number,
+  extra: Record<string, any> = {},
+) =>
+  ({
+    symbol: SYMBOL,
+    clientOrderId: `CMB-GR-0000000000${n}`,
+    orderId: `${n}`,
+    botId: BOT_ID,
+    dealId: DEAL_ID,
+    minigridId: MG_ID,
+    typeOrder: TypeOrderEnum.dealGrid,
+    side,
+    price,
+    origPrice: price,
+    origQty: qty,
+    executedQty: '0',
+    status: 'NEW',
+    updateTime: 1790171253829,
+    ...extra,
+  }) as any
+
+/** Exit base resting once the check ran: held, minus cancelled, plus placed. */
+const restingExitsAfter = (bot: any, side: 'BUY' | 'SELL') => {
+  const cancelledQty = new Map<string, number>()
+  for (const c of bot.cancelled) {
+    const k = `${c.side}@${c.price}@${c.qty}`
+    cancelledQty.set(k, (cancelledQty.get(k) ?? 0) + 1)
+  }
+  let total = 0
+  for (const o of bot.orders.values()) {
+    if (
+      o.typeOrder !== TypeOrderEnum.dealGrid ||
+      o.side !== side ||
+      !['NEW', 'PARTIALLY_FILLED'].includes(o.status)
+    ) {
+      continue
+    }
+    const k = `${o.side}@${+o.price}@${+o.origQty}`
+    if (cancelledQty.get(k)) {
+      cancelledQty.set(k, cancelledQty.get(k)! - 1)
+      continue
+    }
+    total += +o.origQty - +o.executedQty
+  }
+  for (const g of bot.placed) {
+    if (g.type === TypeOrderEnum.dealGrid && g.side === side) total += g.qty
+  }
+  return +total.toFixed(8)
 }
 
 const exitSum = (grids: any[], side: OrderSideEnum) =>
@@ -209,5 +302,153 @@ describe('a Combo reload places no more exit base than the position (spec 048 §
     })
     const diff = await bot.getDiffForCheckOrders(deal, [])
     expect(exitSum(diff.new, OrderSideEnum.buy)).to.equal(0.35)
+  })
+
+  // §3.6: a SERVICE restart does not sweep the book, and the reconcile pairs
+  // a line with the order resting at its price whatever that order's size.
+  // Drives the real restart branch of `checkOrders` (dcaHelper).
+  const overBook = () => [
+    restingOrder('SELL', '36.26', '0.18', 2),
+    restingOrder('SELL', '41.7', '0.17', 3),
+  ]
+  const overLines = () => [
+    line(OrderSideEnum.sell, 36.26, 0.18, 2),
+    line(OrderSideEnum.sell, 41.7, 0.17, 3),
+  ]
+
+  it('§3.6.1 a restart re-sizes a resting book over the position: 0.18 + 0.17 against 0.34 ends at 0.34', async () => {
+    const { bot } = buildBot({
+      position: 0.34,
+      lines: overLines(),
+      resting: overBook(),
+      restart: true,
+    })
+    await bot.checkOrders(BOT_ID)
+    expect(restingExitsAfter(bot, 'SELL')).to.be.at.most(0.34)
+    expect(
+      bot.cancelled.map((g: any) => [g.price, g.qty, g.newClientOrderId]),
+    ).to.deep.equal([[36.26, 0.18, 'CMB-GR-00000000002']])
+    expect(
+      bot.placed.map((g: any) => [g.side, g.price, g.qty]),
+    ).to.deep.equal([[OrderSideEnum.sell, 36.26, 0.17]])
+    // The cancelled order's id is spent; the replacement takes a fresh one.
+    expect(bot.placed[0].newClientOrderId).to.match(/^CMB-GR-fresh-/)
+    // The 41.7 sell, already the size of its line, is not touched.
+    expect(bot.cancelled.map((g: any) => g.price)).to.not.include(41.7)
+  })
+
+  it('§3.6.2 a restart leaves a resting book within the position exactly as it is', async () => {
+    const { bot } = buildBot({
+      position: 0.35,
+      lines: overLines(),
+      resting: overBook(),
+      restart: true,
+    })
+    await bot.checkOrders(BOT_ID)
+    expect(bot.cancelled).to.deep.equal([])
+    expect(bot.placed).to.deep.equal([])
+  })
+
+  it('§3.6.3 a futures short: resting buy-backs over the position are re-sized', async () => {
+    const { bot } = buildBot({
+      isLong: false,
+      position: 0.34,
+      lines: [
+        line(OrderSideEnum.buy, 34.12, 0.18, 1),
+        line(OrderSideEnum.buy, 33.01, 0.17, 2),
+      ],
+      resting: [
+        restingOrder('BUY', '34.12', '0.18', 1),
+        restingOrder('BUY', '33.01', '0.17', 2),
+      ],
+      restart: true,
+    })
+    await bot.checkOrders(BOT_ID)
+    expect(restingExitsAfter(bot, 'BUY')).to.be.at.most(0.34)
+    expect(bot.cancelled.map((g: any) => g.price)).to.deep.equal([34.12])
+  })
+
+  it('§3.6.4 a spot short is not trimmed (its buy-backs are its profit)', async () => {
+    const { bot } = buildBot({
+      isLong: false,
+      futures: false,
+      position: 0.34,
+      lines: [
+        line(OrderSideEnum.buy, 34.12, 0.18, 1),
+        line(OrderSideEnum.buy, 33.01, 0.17, 2),
+      ],
+      resting: [
+        restingOrder('BUY', '34.12', '0.18', 1),
+        restingOrder('BUY', '33.01', '0.17', 2),
+      ],
+      restart: true,
+    })
+    await bot.checkOrders(BOT_ID)
+    expect(bot.cancelled).to.deep.equal([])
+  })
+
+  it('§3.6.5 a part-filled exit is counted but never pulled', async () => {
+    const { bot } = buildBot({
+      position: 0.34,
+      lines: overLines(),
+      resting: [
+        restingOrder('SELL', '36.26', '0.18', 2, {
+          status: 'PARTIALLY_FILLED',
+          executedQty: '0.05',
+        }),
+        restingOrder('SELL', '41.7', '0.17', 3),
+      ],
+      restart: true,
+    })
+    // 0.13 + 0.17 = 0.30 rests: within the position, so nothing to do.
+    await bot.checkOrders(BOT_ID)
+    expect(bot.cancelled).to.deep.equal([])
+  })
+
+  it('§3.6.6 a restart that finds an exit filled leaves the trim to the fill', async () => {
+    const { bot } = buildBot({
+      position: 0.34,
+      lines: overLines(),
+      resting: overBook(),
+      restart: true,
+    })
+    bot.venue.set('CMB-GR-00000000003', {
+      status: 'FILLED',
+      executedQty: '0.17',
+    })
+    await bot.checkOrders(BOT_ID)
+    expect(bot.cancelled).to.deep.equal([])
+  })
+
+  // The user start (`restoreWork`, `!serviceRestart`) calls the same check
+  // with the lines it is about to place for the deal.
+  it('§3.6.7 the start check counts the exits about to be placed', async () => {
+    const { bot } = buildBot({
+      position: 0.34,
+      lines: overLines(),
+      resting: [restingOrder('SELL', '36.26', '0.18', 2)],
+    })
+    const missing = bot.getMinigridByDealId({ dealId: DEAL_ID })[0]
+      .currentOrders.filter((g: any) => g.price === 41.7)
+    await bot.trimRestingExitsOverPosition(DEAL_ID, missing)
+    expect(bot.cancelled.map((g: any) => [g.price, g.qty])).to.deep.equal([
+      [36.26, 0.18],
+    ])
+    expect(bot.placed.map((g: any) => [g.price, g.qty])).to.deep.equal([
+      [36.26, 0.17],
+    ])
+  })
+
+  it('§3.6.8 the start check leaves a book within the position alone', async () => {
+    const { bot } = buildBot({
+      position: 0.35,
+      lines: overLines(),
+      resting: [restingOrder('SELL', '36.26', '0.18', 2)],
+    })
+    const missing = bot.getMinigridByDealId({ dealId: DEAL_ID })[0]
+      .currentOrders.filter((g: any) => g.price === 41.7)
+    await bot.trimRestingExitsOverPosition(DEAL_ID, missing)
+    expect(bot.cancelled).to.deep.equal([])
+    expect(bot.placed).to.deep.equal([])
   })
 })

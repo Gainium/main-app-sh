@@ -17247,6 +17247,8 @@ function createDCABotHelper<
       this.blockCheck = true
       this.beginRestartProbeBudget()
       this.beginOrderCheckRun()
+      // Read once: a cancelled take-profit below clears `serviceRestart`.
+      const restartCheck = this.serviceRestart && !partiallyFilled
       if (this.serviceRestart || partiallyFilled) {
         const dealOrders: Map<string, Order[]> = new Map()
         const all = this.allOrders.filter((o) =>
@@ -17607,6 +17609,13 @@ function createDCABotHelper<
                   new: [this.mapOrderToGrid(o)],
                   cancel: [],
                 })
+              }
+              // The diff above keeps a resting order paired with its line by
+              // price whatever its size, so a book over the position before
+              // the restart would stay over it. Not after a fill this pass:
+              // the fill rebuilds the deal's lines. Main-app spec 048 §3.6.
+              if (restartCheck && !filledOrders.length) {
+                await this.trimRestingExitsOverPosition(dealId, newOrders)
               }
               filledOrders = []
               for (const g of newOrders) {
@@ -35622,6 +35631,16 @@ function createDCABotHelper<
     protected dealBookRebuildInFlight(_dealId: string): boolean {
       return false
     }
+
+    /**
+     * Before the restart check places `pending` for the deal: re-size resting
+     * exits that, with `pending`, sum to more than the position. None on a
+     * DCA deal (its exit is the take-profit); Combo — main-app spec 048 §3.6.
+     */
+    protected async trimRestingExitsOverPosition(
+      _dealId: string,
+      _pending: Grid[],
+    ): Promise<void> {}
 
     /**
      * Extra Mongo conditions (ORed) for the restored deals whose stored copy

@@ -91,6 +91,7 @@ import type { ComboTpSolveInput } from './combo/tpSolve'
 import { levelOf, reanchorLevelAfterFill } from './combo/reanchorAfterFill'
 import { wasRestingWhenCanceled } from './combo/gridCancelRested'
 import { hasCollapsedLevels, maxDistinctLevels } from './combo/subTickLadder'
+import { planRestingExitTrim } from './combo/restingExitTrim'
 import {
   baseGridBelowMinimumBudget,
   notEnoughBalanceNewDeal,
@@ -5445,6 +5446,107 @@ function createComboBotHelper<
     }
 
     /**
+     * Spec 048 §3.6: the restart and start reconciles pair a line with a
+     * resting order on price alone, so an exit resting at more than its capped
+     * line is kept, and a book that was over the position stays over it.
+     * When the resting exits plus `pending` (the exits about to be placed)
+     * sum to more than the position, cancel the most oversized resting exits
+     * and place their capped lines. A book within the position is not
+     * touched. A cancel that finds the order FILLED places nothing in its
+     * place (`placeOrdersHoldingDealLock`, spec 048 §3.2).
+     */
+    protected override async trimRestingExitsOverPosition(
+      dealId: string,
+      pending: Grid[],
+    ) {
+      // Never let the trim abort the restart or start pass around it.
+      try {
+        const d = this.getDeal(dealId)
+        if (
+          !d ||
+          this.coinm ||
+          this.dealBookRebuildInFlight(dealId) ||
+          !(
+            this.comboExitsHeldInBase() ||
+            (d.deal.fundsScale ?? []).length ||
+            d.deal.comboFundsRebuild
+          )
+        ) {
+          return
+        }
+        const step = await this.comboExitLotStep(d.deal.symbol.symbol)
+        if (!step) {
+          return
+        }
+        const position = comboPositionBase({
+          isLong: this.isLong,
+          initialBalances: d.deal.initialBalances,
+          currentBalances: d.deal.currentBalances,
+        })
+        const minigrids = this.getMinigridByDealId({ dealId }).filter(
+          (m) => m.schema.status !== ComboMinigridStatusEnum.closed,
+        )
+        await this.capComboExitLines(dealId, minigrids, position)
+        const exit = this.isLong ? OrderSideEnum.sell : OrderSideEnum.buy
+        const pendingExits = pending.filter(
+          (g) => g.type === TypeOrderEnum.dealGrid && g.side === exit,
+        )
+        const resting = this.getOrdersByStatusAndDealId({
+          status: ['NEW', 'PARTIALLY_FILLED'],
+          dealId,
+        }).filter(
+          (o) =>
+            o.dealId === dealId &&
+            o.typeOrder === TypeOrderEnum.dealGrid &&
+            o.side === exit,
+        )
+        const plan = planRestingExitTrim({
+          resting: resting.map((o) => ({
+            id: o.clientOrderId,
+            minigridId: o.minigridId,
+            // The price the reconcile pairs on (`mapOrderToGrid`).
+            price: +o.price,
+            remaining: +o.origQty - (+o.executedQty || 0),
+            cancellable: o.status === 'NEW',
+          })),
+          lines: minigrids
+            .flatMap((m) => this.comboExitLines(m))
+            .filter((g) => !g.hide && !pendingExits.includes(g)),
+          pendingQty: pendingExits.reduce((a, g) => a + g.qty, 0),
+          position,
+          tolerance: step * 1e-6,
+        })
+        if (!plan.cancel.length) {
+          return
+        }
+        const byId = new Map(resting.map((o) => [o.clientOrderId, o]))
+        const cancel = plan.cancel.map((c) =>
+          this.mapOrderToGrid(byId.get(c.id)!, false),
+        )
+        const replace = plan.cancel
+          .filter((c) => c.line && c.line.qty > 0)
+          .map((c) => ({
+            ...c.line!,
+            // The cancelled order's id is spent; a venue refuses it again.
+            newClientOrderId: this.getOrderId('CMB-GR'),
+          }))
+        this.handleLog(
+          `Deal ${dealId}: resting exits ${plan.before} over the position ${position}, re-sizing ${cancel
+            .map((g) => `${g.qty} @ ${g.price}`)
+            .join(', ')} to ${plan.after}`,
+        )
+        await this.placeOrders(this.botId, d.deal.symbol.symbol, dealId, {
+          new: replace,
+          cancel,
+        })
+      } catch (e) {
+        this.handleWarn(
+          `Deal ${dealId}: resting exits not held to the position: ${(e as Error)?.message ?? e}`,
+        )
+      }
+    }
+
+    /**
      * Write the deal and minigrid snapshots a restart loads from, now — and
      * the order snapshot with `orders`, the same content (and the same 500
      * order cap) as the delayed `setOrdersToRedis`.
@@ -9615,6 +9717,13 @@ function createComboBotHelper<
                       (+o.origPrice === g.price || +o.price === g.price),
                   ),
               )
+              // The one exception to "a start never pulls a resting order": an
+              // exit book over the position. Spec 048 §3.6. A fill found at
+              // start rebuilds the deal's lines itself, so not then. The
+              // explicit Restart swept the book first: nothing rests to trim.
+              if (!filledAtStart.length) {
+                await this.trimRestingExitsOverPosition(dealId, missing)
+              }
               await this.placeOrders(
                 this.botId,
                 d.deal.symbol.symbol,
