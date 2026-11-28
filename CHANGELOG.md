@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.136.29] - 2026-11-28
+
+### Fixed
+
+- Combo grid levels below the exchange minimum are raised within the deal's free funds or not sent, with a warning
+
 ## [1.136.28] - 2026-11-28
 
 ### Fixed
