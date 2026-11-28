@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.136.26] - 2026-11-28
+
+### Fixed
+
+- Combo bot: grid levels the exchange cancels seconds after they were placed again are kept and placed back, instead of being treated as refused and dropped from the minigrid's holdings with no sell left for those coins
+
 ## [1.136.25] - 2026-11-28
 
 ### Fixed
