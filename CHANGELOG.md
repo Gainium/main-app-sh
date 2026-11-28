@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.136.30] - 2026-11-28
+
+### Fixed
+
+- A futures grid close refused because the position was already closed no longer puts the bot into error: the close ends, the position is reset and the bot stops. A grid bot now runs a single close chase at a time.
+
 ## [1.136.29] - 2026-11-28
 
 ### Fixed
