@@ -71,8 +71,10 @@ const makeBot = (
     tp?: any
   } = { cancelFills: false },
 ) => {
-  const deal = makeDeal()
+  const deal: any = makeDeal()
   const sent: any[] = []
+  /** Every `saveDeal` field set, in order (spec 322). */
+  const saves: any[] = []
   const handedOff: any[] = []
   const settings = opts.settings ?? {}
   class TestBot extends Helper {
@@ -116,8 +118,12 @@ const makeBot = (
       return settings
     }
     async clearDealTimer() {}
-    saveDeal() {
+    saveDeal(_d: any, fields: any) {
+      saves.push(fields)
       return Promise.resolve()
+    }
+    async chasePrice(_s: string, _side: string, price: number) {
+      return price
     }
     async primeCancelBatch() {}
     clearCancelBatch() {}
@@ -180,7 +186,7 @@ const makeBot = (
     endMethod() {}
   }
   const bot = new (TestBot as any)()
-  return { bot, deal, sent, handedOff }
+  return { bot, deal, sent, handedOff, saves }
 }
 
 const close = (bot: any) =>
@@ -253,5 +259,80 @@ describe('a close request whose sweep finds the take-profit FILLED (spec 188)', 
     expect(sent.map((g) => [g.side, g.qty, g.orderType])).to.deep.equal([
       ['SELL', QTY, 'MARKET'],
     ])
+  })
+})
+
+/**
+ * Spec `322`: the same superseded close, as a limit / chase close. Its limit
+ * block creates and persists the close state before the spec 188 check stops
+ * it; nothing used to clear it, and the closed deal kept `closeExecution`.
+ */
+describe('a limit / chase close superseded by its filled take-profit (spec 322)', () => {
+  const closeByLimit = (bot: any) =>
+    bot.closeDealById(
+      BOT_ID,
+      DEAL_ID,
+      CloseDCATypeEnum.closeByLimit,
+      true,
+      false,
+      false,
+      false,
+      '',
+      undefined,
+      false,
+    )
+  const chase = {
+    mode: 'chase',
+    repriceSec: 10,
+    timeoutSec: 60,
+    maxChasePerc: 0,
+  }
+
+  for (const onFill of ['closed', 'nothing'] as const) {
+    it(`§4.1 manual chase close, fill ${onFill === 'closed' ? 'closed the deal during the request' : 'not booked yet'}: no state is left`, async () => {
+      const { bot, deal, sent } = makeBot({ cancelFills: true, onFill })
+      bot.requestedCloseExecution = new Map([[DEAL_ID, chase]])
+      await closeByLimit(bot)
+      expect(sent).to.have.length(0)
+      expect(bot.closeExecutionContext?.has(DEAL_ID) ?? false).to.equal(false)
+      expect(deal.closeExecution ?? null).to.equal(null)
+    })
+  }
+
+  it('§4.1 legacy close-by-limit, fill closed the deal: no state is left', async () => {
+    const { bot, deal, sent } = makeBot({ cancelFills: true, onFill: 'closed' })
+    await closeByLimit(bot)
+    expect(sent).to.have.length(0)
+    expect(bot.closeExecutionContext?.has(DEAL_ID) ?? false).to.equal(false)
+    expect(deal.closeExecution ?? null).to.equal(null)
+  })
+
+  it('§4.2 a running close state is never written onto a deal being closed', async () => {
+    for (const closing of ['pendingClose', 'closed'] as const) {
+      const { bot, deal, saves } = makeBot({ cancelFills: false })
+      if (closing === 'pendingClose') bot.pendingClose.add(DEAL_ID)
+      else deal.status = 'closed'
+      bot.closeExecutionContext = new Map([
+        [DEAL_ID, { execution: chase, triggerPrice: 1, startedAt: 1, book: true }],
+      ])
+      bot.persistExecutionState(DEAL_ID)
+      expect(deal.closeExecution ?? null, closing).to.equal(null)
+      expect(
+        saves.every((f: any) => (f.closeExecution ?? null) === null),
+        closing,
+      ).to.equal(true)
+    }
+  })
+
+  it('§4.4 unchanged: a chase close on an open deal persists its state and sends', async () => {
+    const { bot, deal, sent, saves } = makeBot({ cancelFills: false })
+    bot.requestedCloseExecution = new Map([[DEAL_ID, chase]])
+    await closeByLimit(bot)
+    expect(sent.map((g) => [g.side, g.qty, g.orderType])).to.deep.equal([
+      ['SELL', QTY, 'LIMIT'],
+    ])
+    expect(deal.closeExecution?.mode).to.equal('chase')
+    expect(saves.some((f: any) => f.closeExecution?.mode === 'chase')).to.equal(true)
+    expect(bot.closeExecutionContext.has(DEAL_ID)).to.equal(true)
   })
 })

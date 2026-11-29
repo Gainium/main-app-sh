@@ -6733,12 +6733,20 @@ function createDCABotHelper<
             this.saveDeal(deal, {
               closeTime: +new Date(),
               stats: deal.deal.stats,
+              // Spec 322 — the close is over; clear any state written after
+              // closeDeal's own cleanup.
+              closeExecution: null,
+              executionSplit: null,
             })
           } else {
             this.saveDeal(deal, {
               closeTime: +new Date(),
+              closeExecution: null,
+              executionSplit: null,
             })
           }
+          deal.deal.closeExecution = null
+          deal.deal.executionSplit = null
 
           if (this.shouldProceed()) {
             this.botEventDb.createData({
@@ -10373,6 +10381,12 @@ function createDCABotHelper<
               // the end of the terminal-refusal branch.
               let realFeeFateUnconfirmed = false
               if (await this.closeSupersededByFill(dealId, sweptFilledTp)) {
+                // Spec 322 — this close is over before it started: drop the
+                // state its limit block just created, or the closed deal
+                // keeps it.
+                if (this.closeExecutionContext?.delete(dealId)) {
+                  this.persistExecutionState(dealId)
+                }
                 if (fastClose) {
                   await closeBuy()
                 }
@@ -29104,8 +29118,14 @@ function createDCABotHelper<
       if (!deal) {
         return
       }
-      const exit = this.splitCloses?.get(dealId)
-      const entry = this.entrySplits?.get(dealId)
+      // Spec 322 — a deal that is closed, cancelled or being closed has no
+      // running close: never write one onto it, whatever is still in memory.
+      const over =
+        deal.deal.status === DCADealStatusEnum.closed ||
+        deal.deal.status === DCADealStatusEnum.canceled ||
+        !!this.pendingClose?.has(dealId)
+      const exit = over ? undefined : this.splitCloses?.get(dealId)
+      const entry = over ? undefined : this.entrySplits?.get(dealId)
       const st = exit ?? entry
       const now = Date.now()
       const executionSplit = st
@@ -29119,7 +29139,7 @@ function createDCABotHelper<
             updatedAt: now,
           }
         : null
-      const ctx = this.closeExecutionContext?.get(dealId)
+      const ctx = over ? undefined : this.closeExecutionContext?.get(dealId)
       const closeExecution =
         ctx &&
         (ctx.execution.mode === 'limit' || ctx.execution.mode === 'chase')

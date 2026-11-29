@@ -413,6 +413,20 @@ describe('spec 182 — a close sweep a restart interrupted is resumed', () => {
       expect(b.closeSweepsInFlight.has(DEAL_ID)).to.be.false
     })
 
+    it('spec 322 §4.3 the final save clears a close state written during the close', async () => {
+      const { b } = closingCombo(false)
+      const live = b.deals.get(DEAL_ID).deal
+      live.closeExecution = { mode: 'chase', triggerPrice: 0.12, startedAt: 1 }
+      live.executionSplit = { stage: 'tp', sizes: [1], index: 0 }
+      const saves: any[] = []
+      b.saveDeal = (_d: any, fields: any) => saves.push(fields)
+      await b.processDealClose(BOT_ID, DEAL_ID, { total: 0, totalUsd: 0 })
+      const final = saves.find((f) => f && 'closeTime' in f)
+      expect(final).to.include({ closeExecution: null, executionSplit: null })
+      expect(live.closeExecution).to.equal(null)
+      expect(live.executionSplit).to.equal(null)
+    })
+
     it('keeps the record while an order of the deal is still live', async () => {
       const { b, events } = closingCombo(true)
       await b.processDealClose(BOT_ID, DEAL_ID, { total: 0, totalUsd: 0 })
