@@ -11,7 +11,7 @@ process.env.NODE_ENV = 'testing'
  *
  * Run: `npm test` (mocha) from core/.
  */
-import { describe, it, before, beforeEach } from 'mocha'
+import { describe, it, before, beforeEach, after } from 'mocha'
 import { expect } from 'chai'
 import { createRequire } from 'module'
 import {
@@ -402,6 +402,16 @@ const wire = (bot: any, market: { price: number }, venue: { fn: Venue }) => {
 }
 
 describe('Binance percent-price refusals are held and placed in range (spec 283)', () => {
+  // `RedisClient.getInstance` is one static shared by every spec file in
+  // this mocha process: borrow it for this file's cases and hand it back, or
+  // the stub leaks into whichever file mocha runs next.
+  let previousGetInstance: unknown
+  before(() => {
+    previousGetInstance = (RedisClient as any).getInstance
+  })
+  after(() => {
+    ;(RedisClient as any).getInstance = previousGetInstance
+  })
   beforeEach(() => {
     store.clear()
     VenuePriceBand.resetCache()

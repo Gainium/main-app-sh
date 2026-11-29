@@ -24,7 +24,7 @@ process.env.NODE_ENV = 'testing'
  *
  * Run: `npm test` (mocha).
  */
-import { describe, it, before } from 'mocha'
+import { describe, it, before, after } from 'mocha'
 import { expect } from 'chai'
 import { createRequire } from 'module'
 import { MathHelper } from '../../utils/math'
@@ -38,15 +38,28 @@ import {
 import RedisClient from '../../db/redis'
 
 const backoffStore = new Map<string, string>()
-;(RedisClient as any).getInstance = async () => ({
-  get: async (k: string) => backoffStore.get(k) ?? null,
-  set: async (k: string, v: string) => {
-    backoffStore.set(k, v)
-  },
-  del: async (k: string) => {
-    backoffStore.delete(k)
-  },
-})
+/**
+ * Installed in each suite's `before` and handed back in its `after`, not at
+ * module load: `RedisClient.getInstance` is one static, so a stub put there at
+ * load time is undone by any sibling file that restores the value it captured,
+ * and one never restored leaks into every file mocha runs after this one.
+ */
+let previousGetInstance: unknown
+const useBackoffStore = () => {
+  previousGetInstance = (RedisClient as any).getInstance
+  ;(RedisClient as any).getInstance = async () => ({
+    get: async (k: string) => backoffStore.get(k) ?? null,
+    set: async (k: string, v: string) => {
+      backoffStore.set(k, v)
+    },
+    del: async (k: string) => {
+      backoffStore.delete(k)
+    },
+  })
+}
+const releaseBackoffStore = () => {
+  ;(RedisClient as any).getInstance = previousGetInstance
+}
 
 const PAIR_NAME = 'XYZUSDT'
 const DEAL_ID = '000000000000000000000309'
@@ -260,6 +273,8 @@ const closeFor = async (step: number, sold: number) => {
 }
 
 describe('a spot SHORT close never buys back more than its proceeds (spec 309)', () => {
+  before(useBackoffStore)
+  after(releaseBackoffStore)
   before(function () {
     this.timeout(180000)
     Helper = loadModule('../dcaHelper').default(FakeBase as any)
@@ -297,6 +312,8 @@ describe('a spot SHORT close never buys back more than its proceeds (spec 309)',
 })
 
 describe('a spot SHORT entry is sized so its take-profit clears the minimum (spec 309)', () => {
+  before(useBackoffStore)
+  after(releaseBackoffStore)
   before(function () {
     this.timeout(180000)
     if (!Helper) Helper = loadModule('../dcaHelper').default(FakeBase as any)

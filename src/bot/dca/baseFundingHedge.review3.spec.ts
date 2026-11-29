@@ -117,6 +117,12 @@ class FakeBase {
   orders = new Map()
   ordersDb = { createData: () => undefined }
   data: any = {}
+  /**
+   * MainBot's spec 308 finished-deal unconfirmed-order sweep, fired from
+   * restoreWork. A no-op here: this harness does not test the sweep (its own
+   * spec, finishedDealUnplacedOrderSweep.spec.ts, drives the real one).
+   */
+  async retireFinishedDealUnplacedOrders() {}
   constructor(..._a: any[]) {}
 }
 

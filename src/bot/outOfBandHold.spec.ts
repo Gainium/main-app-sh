@@ -15,7 +15,7 @@ process.env.NODE_ENV = 'testing'
  *
  * Run: NODE_ENV=testing npx mocha -r ts-node/register src/bot/outOfBandHold.spec.ts
  */
-import { describe, it, beforeEach } from 'mocha'
+import { describe, it, beforeEach, before, after } from 'mocha'
 import { expect } from 'chai'
 import {
   StatusEnum,
@@ -222,6 +222,16 @@ const makeBot = (venue: Venue, market: { price: number }) => {
 const settle = () => new Promise((r) => setTimeout(r, 0))
 
 describe('spec 264: orders outside a known price band are held, not re-sent', () => {
+  // `RedisClient.getInstance` is one static shared by every spec file in
+  // this mocha process: borrow it for this file's cases and hand it back, or
+  // the stub leaks into whichever file mocha runs next.
+  let previousGetInstance: unknown
+  before(() => {
+    previousGetInstance = (RedisClient as any).getInstance
+  })
+  after(() => {
+    ;(RedisClient as any).getInstance = previousGetInstance
+  })
   beforeEach(() => {
     store.clear()
     VenuePriceBand.resetCache()

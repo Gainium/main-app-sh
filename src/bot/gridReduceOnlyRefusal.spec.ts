@@ -17,7 +17,7 @@ process.env.NODE_ENV = 'testing'
  * Run: `npm test` (mocha) from core/, or just this file:
  *   NODE_ENV=testing npx mocha -r ts-node/register src/bot/gridReduceOnlyRefusal.spec.ts
  */
-import { describe, it, beforeEach } from 'mocha'
+import { describe, it, beforeEach, before, after } from 'mocha'
 import { expect } from 'chai'
 import {
   StatusEnum,
@@ -230,6 +230,16 @@ const makeBot = (venue: Venue, opts: { futures?: boolean } = {}) => {
 }
 
 describe('spec 186: a grid level refused as un-reducible is not re-sent per rebuild', () => {
+  // `RedisClient.getInstance` is one static shared by every spec file in
+  // this mocha process: borrow it for this file's cases and hand it back, or
+  // the stub leaks into whichever file mocha runs next.
+  let previousGetInstance: unknown
+  before(() => {
+    previousGetInstance = (RedisClient as any).getInstance
+  })
+  after(() => {
+    ;(RedisClient as any).getInstance = previousGetInstance
+  })
   beforeEach(() => {
     store.clear()
     ;(RedisClient as any).getInstance = async () => fakeRedis

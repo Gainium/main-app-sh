@@ -326,6 +326,13 @@ const buildBot = (o: Opts = {}) => {
       return m
     }
     handleDebug() {}
+    /**
+     * No price stream in this harness: the spec 296 token-ratio guard falls
+     * back to `deal.lastPrice`, as it does in the engine before a first tick.
+     */
+    getLastStreamData() {
+      return undefined
+    }
     stop() {}
   }
   return new TestBot()
@@ -452,12 +459,13 @@ describe('a refused deal close leaves nothing on the book (spec 053)', () => {
 
     it('names the deal in a greppable line an operator can act on', async () => {
       const bot = await closeRefused({ restorePlaces: false })
-      const line = bot.warns.find((w: string) => w.includes(DEAL_ID))
+      const line = bot.warns.find(
+        (w: string) => w.includes(DEAL_ID) && w.includes(PAIR),
+      )
       expect(
         line,
         `no warn names the deal; saw ${JSON.stringify(bot.warns)}`,
       ).to.be.a('string')
-      expect(line).to.include(PAIR)
     })
 
     it('says nothing extra when the restore worked', async () => {

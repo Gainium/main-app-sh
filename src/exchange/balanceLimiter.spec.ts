@@ -10,6 +10,7 @@ process.env.NODE_ENV = 'testing'
  */
 import { describe, it, beforeEach, afterEach } from 'mocha'
 import { expect } from 'chai'
+import sinon from 'sinon'
 import RedisClient from '../db/redis'
 import BalanceLimiter from './balanceLimiter'
 import Exchange from './exchange'
@@ -197,12 +198,33 @@ describe('BalanceLimiter', () => {
   })
 
   describe('an order racing a balance read (each Redis op takes 1 ms)', () => {
-    const settle = () => new Promise((r) => setTimeout(r, 30))
+    // Fake timers: the interleavings below are a few ms apart, which a loaded
+    // test host overruns on real timers. `drive` advances the clock 1 ms at a
+    // time until a step settles, so the order of events is fixed.
+    let clock: sinon.SinonFakeTimers
+    const settle = () => clock.tickAsync(30)
+    const sleep = (ms: number) => clock.tickAsync(ms)
+    const drive = async <T>(p: Promise<T>): Promise<T> => {
+      let done = false
+      p.then(
+        () => (done = true),
+        () => (done = true),
+      )
+      while (!done) {
+        await clock.tickAsync(1)
+      }
+      return p
+    }
     const storedResult = () =>
       [...redis.kv.keys()].filter((k) => k.endsWith(':result'))
 
     beforeEach(() => {
       redis = memoryRedis(1)
+      clock = sinon.useFakeTimers()
+    })
+
+    afterEach(() => {
+      clock.restore()
     })
 
     it('does not keep an answer whose store an invalidation slipped in front of', async () => {
@@ -210,14 +232,12 @@ describe('BalanceLimiter', () => {
       // that lands late (a busy worker). The order goes out at once, so its
       // whole invalidation (incr, expire, del) lands between the two.
       redis = memoryRedis({ set: 8 })
-      await limiter.read('acct', 'bot.checkAssets.direct', live(7.16))
+      await drive(limiter.read('acct', 'bot.checkAssets.direct', live(7.16)))
       limiter.invalidate('acct')
       await settle()
       expect(storedResult()).to.deep.equal([])
-      const next = await limiter.read(
-        'acct',
-        'bot.checkAssets.direct',
-        live(6.64),
+      const next = await drive(
+        limiter.read('acct', 'bot.checkAssets.direct', live(6.64)),
       )
       expect(next.served).to.equal(false)
       expect(next.verdict).to.equal('live')
@@ -225,18 +245,18 @@ describe('BalanceLimiter', () => {
 
     it('does not merge a check into a read an order overtook', async () => {
       const first = limiter.read('acct', 'bot.checkAssets.direct', live(7.16, 40))
-      await new Promise((r) => setTimeout(r, 15))
+      await sleep(15)
       // Joins the first read in-process.
       const second = limiter.read(
         'acct',
         'bot.checkAssets.direct',
         live(6.64),
       )
-      await new Promise((r) => setTimeout(r, 5))
+      await sleep(5)
       limiter.invalidate('acct')
-      await first
+      await drive(first)
       // It reads the venue itself instead of taking the pre-order answer.
-      const merged = await second
+      const merged = await drive(second)
       expect(merged.served).to.equal(false)
       expect(merged.verdict).to.equal('live')
       expect((merged as any).result.data.data[0].free).to.equal(6.64)
@@ -276,17 +296,15 @@ describe('BalanceLimiter', () => {
           { endpoint: 'orders/cancelBatch', method: 'post', body: {} },
           {},
         )
-        await new Promise((r) => setTimeout(r, 15))
+        await sleep(15)
         // The venue has not applied the order yet: this read sees the old
         // balance, under the generation the request's start already bumped.
-        await limiter.read('acct', 'bot.checkAssets.direct', live(7.16))
-        await order
+        await drive(limiter.read('acct', 'bot.checkAssets.direct', live(7.16)))
+        await drive(order)
         await settle()
         expect(storedResult()).to.deep.equal([])
-        const next = await limiter.read(
-          'acct',
-          'bot.checkAssets.direct',
-          live(6.64),
+        const next = await drive(
+          limiter.read('acct', 'bot.checkAssets.direct', live(6.64)),
         )
         expect(next.served).to.equal(false)
         expect(next.verdict).to.equal('live')

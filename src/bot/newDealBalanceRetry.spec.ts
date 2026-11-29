@@ -16,11 +16,12 @@ process.env.NODE_ENV = 'testing'
  *
  * Run: `npm test` (mocha).
  */
-import { describe, it, before, afterEach } from 'mocha'
+import { describe, it, before, after, afterEach } from 'mocha'
 import { expect } from 'chai'
 import { createRequire } from 'module'
 import sinon from 'sinon'
 import { MathHelper } from '../utils/math'
+import RedisClient from '../db/redis'
 import { ConditionLatch, STANDING_CONDITION_REARM_MS } from './conditionLatch'
 import { ExchangeEnum, StartConditionEnum } from '../../types'
 
@@ -200,6 +201,28 @@ const open = async (
 describe('ASAP new deal re-checks after a balance refusal (spec 152)', () => {
   let clock: sinon.SinonFakeTimers | undefined
 
+  // No Redis in this harness: the engine's Redis-backed state (retry
+  // cooldowns and the like) runs on an in-memory store borrowed for this
+  // file's cases and handed back, so it neither reaches a real server nor
+  // depends on a store another spec file left behind.
+  let previousGetInstance: unknown
+  const store = new Map<string, string>()
+  before(() => {
+    previousGetInstance = (RedisClient as any).getInstance
+    ;(RedisClient as any).getInstance = async () => ({
+      get: async (k: string) => store.get(k) ?? null,
+      set: async (k: string, v: string) => {
+        store.set(k, v)
+      },
+      del: async (k: string) => {
+        store.delete(k)
+      },
+    })
+  })
+  after(() => {
+    ;(RedisClient as any).getInstance = previousGetInstance
+  })
+
   before(function () {
     this.timeout(180000)
     DcaHelper = loadModule('./dcaHelper').default(FakeBase as any)
@@ -212,6 +235,7 @@ describe('ASAP new deal re-checks after a balance refusal (spec 152)', () => {
   afterEach(() => {
     clock?.restore()
     clock = undefined
+    store.clear()
   })
 
   const fake = () => {

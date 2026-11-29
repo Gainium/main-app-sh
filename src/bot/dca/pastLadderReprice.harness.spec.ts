@@ -17,7 +17,7 @@ process.env.NODE_ENV = 'testing'
  *
  * Run: `npm test` (mocha) from core/.
  */
-import { describe, it, before, beforeEach } from 'mocha'
+import { describe, it, before, beforeEach, after } from 'mocha'
 import { expect } from 'chai'
 import { createRequire } from 'module'
 import {
@@ -245,6 +245,16 @@ const botErrors = (bot: any) =>
   bot.processErrors.filter((a: any[]) => a[3] === true)
 
 describe('spec 294: DCA safety orders past the deal ladder', () => {
+  // `RedisClient.getInstance` is one static shared by every spec file in
+  // this mocha process: borrow it for this file's cases and hand it back, or
+  // the stub leaks into whichever file mocha runs next.
+  let previousGetInstance: unknown
+  before(() => {
+    previousGetInstance = (RedisClient as any).getInstance
+  })
+  after(() => {
+    ;(RedisClient as any).getInstance = previousGetInstance
+  })
   let DCA: any
   before(function () {
     this.timeout(180000)

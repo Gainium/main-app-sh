@@ -8,6 +8,7 @@ process.env.NODE_ENV = 'testing'
  */
 import { describe, it, beforeEach } from 'mocha'
 import { expect } from 'chai'
+import sinon from 'sinon'
 import { FundingLock, MemoryFundingLockStore } from './fundingLock'
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -86,16 +87,25 @@ describe('FundingLock (main-app spec 044 §8)', () => {
     }
   })
 
+  // The TTL cases run on fake timers: at a 30 ms TTL a loaded test host can
+  // stall the 10 ms heartbeat past expiry and fail the case for no defect.
   it('a live holder renews the lock past its TTL', async () => {
-    lock.ttlMs = 30
-    lock.maxHoldMs = 5_000
-    let tookIt: boolean | undefined
-    await lock.run('acc', async () => {
-      await sleep(100)
-      tookIt = await store.setNxPx(lock.key('acc'), 'intruder', 5_000)
-    })
-    expect(tookIt).to.equal(false)
-    expect(store.held(lock.key('acc'))).to.equal(false)
+    const clock = sinon.useFakeTimers()
+    try {
+      lock.ttlMs = 30
+      lock.maxHoldMs = 5_000
+      let tookIt: boolean | undefined
+      const held = lock.run('acc', async () => {
+        await sleep(100)
+        tookIt = await store.setNxPx(lock.key('acc'), 'intruder', 5_000)
+      })
+      await clock.tickAsync(200)
+      await held
+      expect(tookIt).to.equal(false)
+      expect(store.held(lock.key('acc'))).to.equal(false)
+    } finally {
+      clock.restore()
+    }
   })
 
   it('a holder that lost the key sees it, and does not release the new holder', async () => {
@@ -115,20 +125,28 @@ describe('FundingLock (main-app spec 044 §8)', () => {
   })
 
   it('a section that never returns stops being renewed after the max hold', async () => {
-    lock.ttlMs = 30
-    lock.maxHoldMs = 60
-    let release: () => void = () => undefined
-    let ownedLate: boolean | undefined
-    const hung = lock.run('acc', async (lease) => {
-      await new Promise<void>((r) => (release = r))
-      ownedLate = await lease.owned()
-    })
-    await sleep(150)
-    const next = await lock.run('acc', async () => 'ran')
-    expect(next).to.deep.equal({ acquired: true, value: 'ran' })
-    release()
-    await hung
-    expect(ownedLate).to.equal(false)
+    const clock = sinon.useFakeTimers()
+    try {
+      lock.ttlMs = 30
+      lock.maxHoldMs = 60
+      let release: () => void = () => undefined
+      let ownedLate: boolean | undefined
+      const hung = lock.run('acc', async (lease) => {
+        await new Promise<void>((r) => (release = r))
+        ownedLate = await lease.owned()
+      })
+      await clock.tickAsync(150)
+      const pending = lock.run('acc', async () => 'ran')
+      await clock.tickAsync(1_000)
+      const next = await pending
+      expect(next).to.deep.equal({ acquired: true, value: 'ran' })
+      release()
+      await clock.tickAsync(0)
+      await hung
+      expect(ownedLate).to.equal(false)
+    } finally {
+      clock.restore()
+    }
   })
 
   it('refuses when the store is unavailable', async () => {

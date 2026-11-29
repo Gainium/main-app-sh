@@ -23,7 +23,7 @@ process.env.NODE_ENV = 'testing'
  *   npx mocha --timeout 200000 --exit -r ts-node/register \
  *   src/bot/gridCloseFoundFlat.spec.ts
  */
-import { describe, it, before, beforeEach } from 'mocha'
+import { describe, it, before, beforeEach, after } from 'mocha'
 import { expect } from 'chai'
 import {
   BotMarginTypeEnum,
@@ -568,6 +568,16 @@ const closeOrder = () => ({
 })
 
 describe('spec 313 §4.4: sendOrderToExchange and the flat-close hook', () => {
+  // `RedisClient.getInstance` is one static shared by every spec file in
+  // this mocha process: borrow it for this file's cases and hand it back, or
+  // the stub leaks into whichever file mocha runs next.
+  let previousGetInstance: unknown
+  before(() => {
+    previousGetInstance = (RedisClient as any).getInstance
+  })
+  after(() => {
+    ;(RedisClient as any).getInstance = previousGetInstance
+  })
   beforeEach(() => {
     store.clear()
     ;(RedisClient as any).getInstance = async () => fakeRedis

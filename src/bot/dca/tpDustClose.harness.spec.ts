@@ -29,7 +29,7 @@ process.env.NODE_ENV = 'testing'
  *
  * Run: `npm test` (mocha).
  */
-import { describe, it, before } from 'mocha'
+import { describe, it, before, after } from 'mocha'
 import { expect } from 'chai'
 import { MathHelper } from '../../utils/math'
 import { ExchangeEnum, StatusEnum } from '../../../types'
@@ -45,15 +45,25 @@ import RedisClient from '../../db/redis'
  * stored windows (see `passProbeWindow`).
  */
 const backoffStore = new Map<string, string>()
-;(RedisClient as any).getInstance = async () => ({
-  get: async (k: string) => backoffStore.get(k) ?? null,
-  set: async (k: string, v: string) => {
-    backoffStore.set(k, v)
-  },
-  del: async (k: string) => {
-    backoffStore.delete(k)
-  },
-})
+/**
+ * Installed in `before` and handed back in `after`, not at module load:
+ * `RedisClient.getInstance` is one static, so a stub put there at load time is
+ * undone by any sibling file that restores the value it captured, and one that
+ * is never restored leaks into every file mocha runs after this one.
+ */
+let previousGetInstance: unknown
+const useBackoffStore = () => {
+  previousGetInstance = (RedisClient as any).getInstance
+  ;(RedisClient as any).getInstance = async () => ({
+    get: async (k: string) => backoffStore.get(k) ?? null,
+    set: async (k: string, v: string) => {
+      backoffStore.set(k, v)
+    },
+    del: async (k: string) => {
+      backoffStore.delete(k)
+    },
+  })
+}
 
 /** Five minutes pass: every open cooldown window falls into the past. */
 const passProbeWindow = () => {
@@ -416,6 +426,11 @@ describe('getTPOrder dust-close refusal (spec 043, issue #755)', () => {
     // One ts-node compile of a 21k-line module.
     this.timeout(180000)
     Helper = loadModule('../dcaHelper').default(FakeBase as any)
+    useBackoffStore()
+  })
+
+  after(() => {
+    ;(RedisClient as any).getInstance = previousGetInstance
   })
 
   it('§2.1 the close is sized a whole base step under the position', async () => {

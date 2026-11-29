@@ -4,6 +4,7 @@
  */
 import { describe, it } from 'mocha'
 import { expect } from 'chai'
+import sinon from 'sinon'
 import {
   HedgeLegFundingDecision,
   planHedgeFundingJointly,
@@ -144,22 +145,32 @@ describe('Spec 044 phase 3 — adversarial review (planner)', () => {
 })
 
 describe('Spec 044 phase 3 — adversarial review (lock)', () => {
+  // Fake timers: at a 30 ms TTL a loaded test host can stall the 10 ms
+  // heartbeat past expiry and let the second section in for no defect.
   it('a section that outlives the TTL stays exclusive (renewed while it runs)', async () => {
-    const lock = new FundingLock()
-    lock.setStore(new MemoryFundingLockStore())
-    lock.ttlMs = 30
-    lock.waitMs = 2000
-    let inside = 0
-    let maxInside = 0
-    const section = async () => {
-      inside++
-      maxInside = Math.max(maxInside, inside)
-      // A market funding order acknowledged slowly (paper ≈ 40 s vs 60 s TTL).
-      await new Promise((r) => setTimeout(r, 120))
-      inside--
+    const clock = sinon.useFakeTimers()
+    try {
+      const lock = new FundingLock()
+      lock.setStore(new MemoryFundingLockStore())
+      lock.ttlMs = 30
+      lock.waitMs = 2000
+      let inside = 0
+      let maxInside = 0
+      const section = async () => {
+        inside++
+        maxInside = Math.max(maxInside, inside)
+        // A market funding order acknowledged slowly (paper ≈ 40 s vs 60 s TTL).
+        await new Promise((r) => setTimeout(r, 120))
+        inside--
+      }
+      const both = Promise.all([lock.run('acc', section), lock.run('acc', section)])
+      await clock.tickAsync(1_000)
+      const [a, b] = await both
+      expect(a.acquired && b.acquired).to.equal(true)
+      expect(maxInside).to.equal(1)
+    } finally {
+      clock.restore()
     }
-    await Promise.all([lock.run('acc', section), lock.run('acc', section)])
-    expect(maxInside).to.equal(1)
   })
 })
 
@@ -213,39 +224,48 @@ describe('Spec 044 phase 3 — adversarial review pass 2 (lock)', () => {
 
 describe('Spec 044 phase 3 — adversarial review pass 3 (max hold)', () => {
   it('a hung holder past the max hold frees the account, and its late release never deletes the next holder', async () => {
-    const lock = new FundingLock()
-    const store = new MemoryFundingLockStore()
-    lock.setStore(store)
-    lock.ttlMs = 30
-    lock.waitMs = 2000
-    let release: () => void = () => undefined
-    const hung = lock.run('acc-max', () => new Promise<void>((r) => (release = r)), 'hung')
-    await new Promise((r) => setTimeout(r, 5))
-    const t0 = Date.now()
-    let inside = 0
-    let max = 0
-    const section = async () => {
-      inside++
-      max = Math.max(max, inside)
-      if (inside === 1) {
-        // While the next holder runs, the hung one finally returns.
-        release()
-        await hung
+    // Fake timers: the max hold is 120 ms of wall clock, which a loaded test
+    // host overruns; the clock below advances only when the test says so.
+    const clock = sinon.useFakeTimers()
+    try {
+      const lock = new FundingLock()
+      const store = new MemoryFundingLockStore()
+      lock.setStore(store)
+      lock.ttlMs = 30
+      lock.waitMs = 2000
+      let release: () => void = () => undefined
+      const hung = lock.run('acc-max', () => new Promise<void>((r) => (release = r)), 'hung')
+      await clock.tickAsync(5)
+      const t0 = Date.now()
+      let inside = 0
+      let max = 0
+      const section = async () => {
+        inside++
+        max = Math.max(max, inside)
+        if (inside === 1) {
+          // While the next holder runs, the hung one finally returns.
+          release()
+          await hung
+        }
+        await new Promise((r) => setTimeout(r, 120))
+        inside--
       }
-      await new Promise((r) => setTimeout(r, 120))
-      inside--
+      const both = Promise.all([
+        lock.run('acc-max', section, 'next'),
+        (async () => {
+          await new Promise((r) => setTimeout(r, 220))
+          return lock.run('acc-max', section, 'third')
+        })(),
+      ])
+      await clock.tickAsync(1_400)
+      const [a, b] = await both
+      expect(a.acquired && b.acquired).to.equal(true)
+      // Freed within max hold (4 × 30) + one TTL + polling slack.
+      expect(Date.now() - t0).to.be.lessThan(1500)
+      expect(max).to.equal(1)
+      expect(store.held(lock.key('acc-max'))).to.equal(false)
+    } finally {
+      clock.restore()
     }
-    const [a, b] = await Promise.all([
-      lock.run('acc-max', section, 'next'),
-      (async () => {
-        await new Promise((r) => setTimeout(r, 220))
-        return lock.run('acc-max', section, 'third')
-      })(),
-    ])
-    expect(a.acquired && b.acquired).to.equal(true)
-    // Freed within max hold (4 × 30) + one TTL + polling slack.
-    expect(Date.now() - t0).to.be.lessThan(1500)
-    expect(max).to.equal(1)
-    expect(store.held(lock.key('acc-max'))).to.equal(false)
   })
 })
