@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.136.48] - 2026-11-29
+
+### Fixed
+
+- Test harnesses missed two new engine hooks and leaked a shar
+
 ## [1.136.47] - 2026-11-29
 
 ### Fixed
