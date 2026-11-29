@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.136.41] - 2026-11-29
+
+### Fixed
+
+- A limit or chasing close that its own filled take-profit overtook no longer leaves the close marked as running on the closed deal
+
 ## [1.136.40] - 2026-11-29
 
 ### Fixed
