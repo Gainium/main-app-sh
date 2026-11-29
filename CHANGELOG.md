@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.136.43] - 2026-11-29
+
+### Fixed
+
+- Webhook add/reduce funds raised to one lot now says the size the webhook asked for instead of 0
+
 ## [1.136.42] - 2026-11-29
 
 ### Fixed
