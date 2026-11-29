@@ -4623,7 +4623,10 @@ function createDCABotHelper<
         if (tpOrder) {
           this.handleLog('TP order FILLED')
           this.pendingClose.add(dealId)
-          const fee = await this.getUserFee(tpOrder.symbol)
+          // Spec `260` §4.3: the row's symbol can be the venue spelling.
+          const fee = await this.getUserFee(
+            findDeal.deal.symbol?.symbol || tpOrder.symbol,
+          )
           const orderPrice = parseFloat(tpOrder.price)
           const orderQty = parseFloat(tpOrder.executedQty)
           const filledTp = (findDeal.deal.tpHistory ?? []).filter(
@@ -4943,6 +4946,27 @@ function createDCABotHelper<
           }
           findDeal.deal.updateTime = tpOrder.updateTime
           this.settleShortCloseCarry(findDeal, tpOrder)
+          // Spec `260` §4.3: rates are looked up by the deal's pair. The
+          // take-profit row carries whatever symbol the venue's stream wrote
+          // onto it, which `getExchangeInfo` may not know — and a miss there
+          // is a silent rate of 1.
+          const dealPair = findDeal.deal.symbol?.symbol || tpOrder.symbol
+          // Spec `260` §4.1/§4.2: a remainder sweep sent above and already
+          // filled is booked by `sellRemainder` below, against
+          // `deal.avgPrice`. So the coins it sold are valued here at that same
+          // price, not at the take-profit's, and its fee is not taken a second
+          // time there when the rows read here already carry it.
+          const sweptOrder =
+            sweep && sweep.result && typeof sweep.result === 'object'
+              ? sweep.result
+              : undefined
+          const sweepFeeInClose =
+            !!sweptOrder &&
+            dealOrders.some((o) => o.clientOrderId === sweptOrder.clientOrderId)
+          const heldBaseMark =
+            sweptOrder && this.isLong
+              ? findDeal.deal.avgPrice
+              : findDeal.deal.lastPrice
           // A DCA deal's commission covers the same orders as `feePaid`
           // below: `total` is measured from balances that include a
           // part-filled, then cancelled order's fill, so its fee is charged
@@ -4984,10 +5008,10 @@ function createDCABotHelper<
             }
             const { baseAsset, quoteAsset } = findDeal.deal.symbol ?? {}
             if (asset === baseAsset) {
-              return this.getUsdRate(tpOrder.symbol, 'base')
+              return this.getUsdRate(dealPair, 'base')
             }
             if (asset === quoteAsset) {
-              return this.getUsdRate(tpOrder.symbol, 'quote')
+              return this.getUsdRate(dealPair, 'quote')
             }
             if (!cachedPrices) {
               const pricesResult = await this.exchange?.getAllPrices(true)
@@ -5092,7 +5116,7 @@ function createDCABotHelper<
                   (this.combo ? findDeal.deal.profit.total : 0)) +
                 (findDeal.deal.currentBalances.base -
                   findDeal.deal.initialBalances.base) *
-                  findDeal.deal.lastPrice
+                  heldBaseMark
               : findDeal.deal.currentBalances.base -
                 (findDeal.deal.initialBalances.base +
                   (this.combo ? findDeal.deal.profit.total : 0)) +
@@ -5112,7 +5136,7 @@ function createDCABotHelper<
                   findDeal.deal.avgPrice,
                 )
               : 0)
-          const rate = await this.getUsdRate(tpOrder.symbol)
+          const rate = await this.getUsdRate(dealPair)
           // Spec 014 §2.2: an off-pair fee's USD value moves totalUsd only —
           // total/pureBase/pureQuote above are unaffected (native currencies,
           // and the fee was never booked to base/quote for these legs).
@@ -5309,7 +5333,9 @@ function createDCABotHelper<
               undefined,
               true,
               false,
-              sweep ? { result: sweep.result } : undefined,
+              sweep
+                ? { result: sweep.result, feeBooked: sweepFeeInClose }
+                : undefined,
             )
           }
           stop = await this.processDealClose(
@@ -11581,7 +11607,16 @@ function createDCABotHelper<
        * - `{ result }`: the sweep was already sent; book this answer instead
        *   of sending a second one.
        */
-      sweep?: 'send' | { result: Order | string | void },
+      sweep?:
+        | 'send'
+        | {
+            result: Order | string | void
+            /**
+             * Spec `260` §4.2: the caller already booked this order's fee
+             * from its row; book none here.
+             */
+            feeBooked?: boolean
+          },
     ): Promise<{ result: Order | string | void; qty: number } | void> {
       if (
         this.data?.settings.type === DCATypeEnum.terminal &&
@@ -11827,6 +11862,11 @@ function createDCABotHelper<
                 ? 0
                 : 1
               : 0
+            // Spec `260` §4.4: this sale's own share of pureBase/pureQuote is
+            // what it moved the ledger by. Measuring the whole ledger against
+            // what earlier bookings already counted re-adds every fee they
+            // subtracted.
+            const ledgerBefore = { ...dealData.currentBalances }
             dealData.currentBalances = updateBalances
               ? {
                   base:
@@ -11843,31 +11883,37 @@ function createDCABotHelper<
                       (sellNotByOrder ? 0 : long ? 1 : -1),
                 }
               : dealData.currentBalances
-            const fee = (await this.profitBase(dealData))
-              ? (qty * _fee.maker * (sellNotByOrder ? 0 : 1) +
-                  srQty * _fee.taker) *
-                _fee.maker
-              : qty * orderPrice * _fee.maker * (sellNotByOrder ? 0 : 1) +
-                srQty * srPrice * _fee.taker
+            const feeInBaseUnits = await this.profitBase(dealData)
+            const fee =
+              typeof sweep === 'object' && sweep.feeBooked
+                ? 0
+                : feeInBaseUnits
+                  ? (qty * _fee.maker * (sellNotByOrder ? 0 : 1) +
+                      srQty * _fee.taker) *
+                    _fee.maker
+                  : qty * orderPrice * _fee.maker * (sellNotByOrder ? 0 : 1) +
+                    srQty * srPrice * _fee.taker
+            // Spec `260` §4.4: `fee` is an amount (in base when profit is
+            // kept in base, else in quote), not a rate.
+            const feeAsBase = feeInBaseUnits
+              ? fee
+              : srPrice > 0
+                ? fee / srPrice
+                : 0
+            const feeAsQuote = feeInBaseUnits ? fee * srPrice : fee
             const feeBase =
               result.side === OrderSideEnum.buy || (this.futures && this.coinm)
-                ? +result.executedQty * (fee ?? 0)
+                ? feeAsBase
                 : 0
             const feeQuote =
               result.side === OrderSideEnum.sell ||
               (this.futures && !this.coinm)
-                ? +result.executedQty * +result.price * (fee ?? 0)
+                ? feeAsQuote
                 : 0
             const pureQuote =
-              dealData.currentBalances.quote -
-              (dealData.initialBalances.quote +
-                (dealData.profit.pureQuote ?? 0)) -
-              feeQuote
+              dealData.currentBalances.quote - ledgerBefore.quote - feeQuote
             const pureBase =
-              dealData.currentBalances.base -
-              (dealData.initialBalances.base +
-                (dealData.profit.pureBase ?? 0)) -
-              feeBase
+              dealData.currentBalances.base - ledgerBefore.base - feeBase
             const total =
               (!(await this.profitBase(findDeal?.deal))
                 ? srQty * srPrice -
