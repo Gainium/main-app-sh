@@ -22080,13 +22080,32 @@ function createDCABotHelper<
             this.handleDebug(
               `Cannot read balance, wont open new deal ${symbol}`,
             )
-            await refuseManual(
-              'the account balance could not be read from the exchange, please try again',
-            )
+            // Spec 318: a terminal trade is a one-shot with no next cycle — a
+            // re-arm leaves it `open` with no deal, holding its credits and
+            // listed nowhere. Tell the user why and stop it, as the shortfall
+            // and exchange-minimum refusals below do. Still not "not enough
+            // balance": the balance was not read.
+            const terminal = settings.type === DCATypeEnum.terminal
+            if (terminal) {
+              await this.reportUserRefusal(
+                manualNewDealNotOpenedMessage(
+                  symbol,
+                  'the account balance could not be read from the exchange, so the trade was stopped. Check the exchange connection and API key, then start the trade again',
+                ),
+                symbol,
+              )
+            } else {
+              await refuseManual(
+                'the account balance could not be read from the exchange, please try again',
+              )
+            }
             this.endMethod(_id)
             this.resetPending(this.botId, symbol)
             if (cbIfNotOpened) {
               cbIfNotOpened()
+            }
+            if (terminal) {
+              this.stop()
             }
             return
           }
