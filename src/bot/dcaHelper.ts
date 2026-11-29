@@ -38650,8 +38650,16 @@ function createDCABotHelper<
         requiredQty === 0 &&
         settings.type !== AddFundsTypeEnum.perc
       ) {
+        // requiredQty is rounded to the lot step, so below one lot it is 0;
+        // name the size the webhook asked for instead.
+        const requestedQty = this.math.round(
+          settings.asset === OrderSizeTypeEnum.base
+            ? +settings.qty
+            : +settings.qty / price,
+          8,
+        )
         this.handleErrors(
-          `Order qty was increased from ${requiredQty} ${deal.deal.symbol.baseAsset} to ${origQty} ${deal.deal.symbol.baseAsset} due to exchange minimum requirements`,
+          `Order qty was increased from ${requestedQty} ${deal.deal.symbol.baseAsset} to ${origQty} ${deal.deal.symbol.baseAsset} due to exchange minimum requirements`,
           'addDealFunds',
           '',
           false,
@@ -38897,8 +38905,16 @@ function createDCABotHelper<
         requiredQty === 0 &&
         settings.type !== AddFundsTypeEnum.perc
       ) {
+        // requiredQty is rounded to the lot step, so below one lot it is 0;
+        // name the size the webhook asked for instead.
+        const requestedQty = this.math.round(
+          settings.asset === OrderSizeTypeEnum.base
+            ? +settings.qty
+            : +settings.qty / price,
+          8,
+        )
         this.handleErrors(
-          `Order qty was increased from ${requiredQty} ${deal.deal.symbol.baseAsset} to ${origQty} ${deal.deal.symbol.baseAsset} due to exchange minimum requirements`,
+          `Order qty was increased from ${requestedQty} ${deal.deal.symbol.baseAsset} to ${origQty} ${deal.deal.symbol.baseAsset} due to exchange minimum requirements`,
           'reduceDealFunds',
           '',
           false,
