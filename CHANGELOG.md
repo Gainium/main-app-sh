@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.136.40] - 2026-11-29
+
+### Fixed
+
+- Profit and portfolio charts no longer fail when the account time zone is in the wrong case, an older alias name, or not a zone at all; they use an equivalent zone the database can read, or UTC
+
 ## [1.136.39] - 2026-11-29
 
 ### Fixed
