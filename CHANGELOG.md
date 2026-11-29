@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.136.42] - 2026-11-29
+
+### Fixed
+
+- restoreWork now starts retireFinishedDealUnplacedOrders in t
+
 ## [1.136.41] - 2026-11-29
 
 ### Fixed
