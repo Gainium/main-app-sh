@@ -32,7 +32,7 @@ import type { BaseReturn, FreeAsset } from '../../types'
  * telemetry row.
  *
  * Never enforced for {@link EXEMPT_CALLERS}: reads that size a deal from the
- * balance always go to the venue.
+ * balance, or decide whether a sell fits it, always go to the venue.
  *
  * Staleness is bounded by `windowMs` and broken early by the account's own
  * order activity: placing or cancelling through us bumps a generation counter
@@ -45,6 +45,8 @@ export type BalanceLimiterVerdict = 'merge' | 'reuse' | 'budget' | 'live' | ''
 export const EXEMPT_CALLERS: ReadonlySet<string> = new Set([
   'bot.dealSizing',
   'bot.balanceStart',
+  // A spot hedge short leg's check that a sell leaves the long leg's coins.
+  'bot.hedgeShortSell',
 ])
 
 /** Callers whose reads may be served a reused or merged answer. */

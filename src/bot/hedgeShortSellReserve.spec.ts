@@ -21,6 +21,11 @@ import MainBot from './main'
 import createDCABotHelper from './dcaHelper'
 import { ExchangeEnum, StatusEnum } from '../../types'
 import { matchesNotEnoughBalance } from './main'
+import {
+  withExchangeCaller,
+  currentExchangeCaller,
+} from '../exchange/requestContext'
+import { isEnforcedCaller } from '../exchange/balanceLimiter'
 
 const load = createRequire(__filename)
 const dbInit = load('../db/dbInit')
@@ -503,6 +508,103 @@ describe('spot hedge short leg keeps the long leg coins (core spec 261)', () => 
         order({ clientOrderId: 'X-2', origQty: '50' }),
       )
       expect(rec.open).to.deep.equal(['X-2'])
+    })
+  })
+
+  // The prod case: a short deal of MUUB with 1.68 spare beyond the 5.48 the
+  // long holds. Its base and three safety sells went out one after another and
+  // all four were accepted (2.02); hours later two re-placed safety sells were
+  // accepted again while the account had nothing spare.
+  describe('§3.8 the check decides on a balance read from the venue', () => {
+    const HELD = 5.48
+    const START = 7.16 // 1.68 spare
+    const cut = (x: number) => +x.toFixed(8)
+    /**
+     * A venue whose balance drops by each sell it accepts. `checkAssets`
+     * tags its venue read as the real one does; a read the per-account
+     * balance limiter may serve from its stored answer gets `cached` (the
+     * balance before the latest sells), the way prod's guard read did. The
+     * stored balance row never moves.
+     */
+    const venueLeg = (stored = START) => {
+      db.longDeals = [{ _id: 'long-deal', currentBalances: { base: HELD } }]
+      const r = shortLeg({ free: stored })
+      const venue = { free: START, cached: START }
+      const callers: string[] = []
+      const openOrder = r.bot.exchange.openOrder
+      r.bot.exchange.openOrder = async (req: any) => {
+        venue.free = cut(venue.free - +req.quantity)
+        return openOrder(req)
+      }
+      r.bot.checkAssets = async (_rd: boolean, direct: boolean) => {
+        let free = stored
+        if (direct) {
+          const caller = withExchangeCaller('bot.checkAssets.direct', () =>
+            currentExchangeCaller(),
+          )
+          callers.push(caller)
+          free = isEnforcedCaller(caller) ? venue.cached : venue.free
+        }
+        return new Map([
+          ['SOXS', { asset: 'SOXS', free, locked: 0 }],
+          ['USDT', { asset: 'USDT', free: 1000, locked: 0 }],
+        ])
+      }
+      return { ...r, venue, callers }
+    }
+    const burst = () => [
+      order({ typeOrder: 'dealStart', clientOrderId: 'BO', origQty: '0.52' }),
+      ...['0.51', '0.50', '0.49', '0.48'].map((q, i) =>
+        order({ clientOrderId: `SO-${i + 1}`, origQty: q }),
+      ),
+    ]
+
+    it('one after another, a burst never spends more than the spare even if the limiter would serve a stored answer', async () => {
+      const { bot, rec, venue, callers } = venueLeg()
+      for (const o of burst()) await bot.sendOrderToExchange(o)
+      expect(rec.open).to.deep.equal(['BO', 'SO-1', 'SO-2'])
+      expect(cut(START - venue.free)).to.be.at.most(START - HELD)
+      expect(callers.length).to.be.greaterThan(0)
+      for (const c of callers) expect(isEnforcedCaller(c)).to.equal(false)
+    })
+
+    it('a sell with no recent sell is decided on the venue, not on a stale stored row', async () => {
+      // Nothing spare on the venue (the burst above was sold), the stored row
+      // still shows the balance before it, and no sell is recent.
+      const { bot, rec, venue } = venueLeg(START)
+      venue.free = venue.cached = 5.14
+      await bot.sendOrderToExchange(
+        order({ clientOrderId: 'RE-1', origQty: '0.48' }),
+      )
+      expect(rec.open).to.deep.equal([])
+      expect(rec.orderErrors[0]).to.contain(
+        'held by the long side of this hedge bot',
+      )
+    })
+
+    it('once the recent window has passed, a re-placed sell is still refused', async () => {
+      const { bot, rec, venue } = venueLeg(START)
+      for (const o of burst()) await bot.sendOrderToExchange(o)
+      const now = Date.now
+      try {
+        const later = now() + 10 * 60_000
+        Date.now = () => later
+        venue.cached = venue.free
+        await bot.sendOrderToExchange(
+          order({ clientOrderId: 'RE-2', origQty: '0.47' }),
+        )
+      } finally {
+        Date.now = now
+      }
+      expect(rec.open).to.not.include('RE-2')
+    })
+
+    it('a sell the venue has room for is still sent', async () => {
+      const { bot, rec } = venueLeg(START)
+      await bot.sendOrderToExchange(
+        order({ clientOrderId: 'OK-1', origQty: '1.5' }),
+      )
+      expect(rec.open).to.deep.equal(['OK-1'])
     })
   })
 

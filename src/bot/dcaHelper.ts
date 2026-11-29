@@ -26155,7 +26155,7 @@ function createDCABotHelper<
     /**
      * Core spec 261 §3.3. A short leg's base or safety SELL that only the
      * long leg's coins would cover is refused as not enough balance. Decided
-     * on stored balances, confirmed against a live read before refusing; an
+     * on a live balance read (§3.8), never on the stored row; an
      * unreadable balance or long-leg read sends the order (the venue decides,
      * as before). Spec 044 deals (stamped or carrying an action) are skipped.
      */
@@ -26189,26 +26189,19 @@ function createDCABotHelper<
         return null
       }
       const qty = +order.origQty
-      // §3.7: sells this check passed that a balance may not show yet. The
-      // stored balance can lag a sell by as long as the user stream takes, so
-      // while any short sell is recent it is not trusted to pass one: the
-      // live read decides. Decide and reserve with no await after the read,
-      // so sells checked together (a deal's base + safety burst) share one
-      // spare.
-      const stored = await this.checkAssets(true, false, true)
-      const storedFree = stored?.get(asset)?.free
-      if (storedFree === undefined) {
-        return null
-      }
-      if (
-        !this.hedgeShortRecent(asset) &&
-        hedgeShortSellFits({ freeBase: storedFree, heldByLong: held, qty }).fits
-      ) {
-        this.reserveHedgeShortSell(order, asset, qty)
-        return null
-      }
+      // §3.7: sells this check passed that a balance may not show yet are
+      // reserved; decide and reserve with no await after the read, so sells
+      // checked together (a deal's base + safety burst) share one spare.
+      // §3.8: decided on a balance read from the venue every time. The stored
+      // row can lag a sell for far longer than any window (it showed none of a
+      // burst's sells 15 minutes on), and the per-account balance limiter may
+      // serve a bot's balance check an answer read before this bot's last
+      // sell, so the read is tagged as one the limiter always sends live.
+      this.pruneHedgeShortSells()
       const readStart = this.hedgeShortTick()
-      const live = await this.checkAssets(true, true)
+      const live = await withExchangeCaller(HEDGE_SHORT_SELL_CALLER, () =>
+        this.checkAssets(true, true),
+      )
       const liveFree = live?.get(asset)?.free
       if (liveFree === undefined) {
         return null
@@ -26234,8 +26227,8 @@ function createDCABotHelper<
      * Core spec 261 §3.7. Short-leg sells {@link refuseSpendingHeldFunds}
      * accepted, by client order id. `settledTick` is set when the send ends:
      * a live read that began after it reflects the sell. `settledAt` (clock)
-     * keeps the entry for {@link HEDGE_SHORT_RECENT_MS}, the window in which
-     * the stored balance is not trusted to show it. Ticks, not clock time,
+     * keeps the entry for {@link HEDGE_SHORT_RECENT_MS}, after which it is
+     * pruned (a live read begun after `settledTick` already shows it). Ticks, not clock time,
      * order a send against a read: the two can share a millisecond.
      */
     private hedgeShortInFlight?: Map<
@@ -26255,21 +26248,17 @@ function createDCABotHelper<
       this.hedgeShortInFlight.set(order.clientOrderId, { asset, qty })
     }
 
-    /** Whether a short sell of `asset` is still being placed or is recent. */
-    private hedgeShortRecent(asset: string) {
+    /** Drops settled sells older than {@link HEDGE_SHORT_RECENT_MS}. */
+    private pruneHedgeShortSells() {
       const now = Date.now()
-      let recent = false
       for (const [id, r] of this.hedgeShortInFlight ?? []) {
         if (
           r.settledAt !== undefined &&
           now - r.settledAt > HEDGE_SHORT_RECENT_MS
         ) {
           this.hedgeShortInFlight?.delete(id)
-        } else if (r.asset === asset) {
-          recent = true
         }
       }
-      return recent
     }
 
     /** Base of `asset` accepted and not reflected in a live read begun at `readStart`. */
@@ -40522,5 +40511,7 @@ function createDCABotHelper<
  * checked against a live read instead).
  */
 const HEDGE_SHORT_RECENT_MS = 5 * 60_000
+/** Core spec 261 §3.8: the balance limiter never serves this read from a stored answer. */
+const HEDGE_SHORT_SELL_CALLER = 'bot.hedgeShortSell'
 
 export default createDCABotHelper
