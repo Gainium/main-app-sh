@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.136.45] - 2026-11-29
+
+### Fixed
+
+- A take profit that covers only part of a deal's position, with nothing filled on it, is now resized to the whole position on the next reload instead of waiting for the coverage repair to be enabled for that deal
+
 ## [1.136.44] - 2026-11-29
 
 ### Fixed
