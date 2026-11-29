@@ -17327,13 +17327,45 @@ function createDCABotHelper<
           await this.noteTpCoverageAfterPlacement(dealId)
           continue
         }
-        if (!tpRepairAllows(tpCoverageRepairScope, dealId)) {
+        // Spec 325. ONE healthy `NEW` take profit, nothing filled on it, too
+        // small for the position: the re-arm below is the upward re-size
+        // `placeOrders` already makes on every safety-order fill (it cancels
+        // that one order with `promotePartialToFilled: false`, then sends the
+        // bigger one), so it does not wait for BOT_TP_COVERAGE_REPAIR either.
+        // The flag still holds back what it was written for: cancelling a
+        // PARTIALLY_FILLED take profit (`staleTps`) and touching an `over`
+        // deal. Exactly one order, on the venue AND in the bot's own book,
+        // because `placeOrders` resizes only the first one it finds — with two
+        // resting, or one the bot does not know about, it would stack.
+        const restingLocal = this.restingTakeProfits(dealId)
+        const liveConfirmed = confirmed.filter(
+          (o) => o.status === 'NEW' || o.status === 'PARTIALLY_FILLED',
+        )
+        const undersizedNewOnly =
+          verdict.state === 'under' &&
+          verdict.rearm &&
+          !verdict.staleTps.length &&
+          liveConfirmed.length === 1 &&
+          liveConfirmed[0].status === 'NEW' &&
+          !(parseFloat(`${liveConfirmed[0].executedQty}`) > 0) &&
+          restingLocal.length === 1 &&
+          restingLocal[0].status === 'NEW' &&
+          restingLocal[0].clientOrderId === liveConfirmed[0].clientOrderId
+        if (
+          !undersizedNewOnly &&
+          !tpRepairAllows(tpCoverageRepairScope, dealId)
+        ) {
           // The whole point of the flag. Say so once, with what WOULD happen,
           // so the log is enough for an operator to decide on — and say WHICH
           // reason applies (spec 016 §4.4): a fleet that is not armed at all
           // and a deal deliberately left out of a scoped run are different
           // operational situations.
-          const would = `cancel ${verdict.staleTps.length} stale take-profit(s) and re-arm`
+          // Only a partly filled take profit or an over-covered deal reaches
+          // here (spec 325): an undersized NEW one re-arms without the flag.
+          const would =
+            verdict.state === 'over'
+              ? `correct an over-covered deal (${verdict.staleTps.length} partly filled take-profit(s) to cancel)`
+              : `cancel ${verdict.staleTps.length} partly filled take-profit(s) and re-arm`
           this.handleLog(
             tpCoverageRepairScope.kind === 'deals'
               ? `tp-coverage drift | deal ${dealId} left as is — outside the armed scope ` +

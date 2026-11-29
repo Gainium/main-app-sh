@@ -281,9 +281,24 @@ const buildBot = (armed: Arming, deals: readonly any[]) => {
     async getUserFee() {
       return this.userFee
     }
-    getOrdersByStatusAndDealId() {
-      // No FILLED close orders on any of these deals.
-      return []
+    /**
+     * The bot's own order book. By default it holds exactly what the venue
+     * confirmed — the normal state of a deal — and a test empties or edits it
+     * to model a book that disagrees with the venue (spec 325 §4.3).
+     */
+    public localBook: any[] = deals.flatMap((d) => [...d.tps])
+    getOrdersByStatusAndDealId({
+      dealId,
+      status,
+    }: {
+      dealId: string
+      status: string[] | string
+    }) {
+      // No FILLED close orders on any of these deals: no fixture carries one.
+      const wanted = Array.isArray(status) ? status : [status]
+      return this.localBook.filter(
+        (o) => o.dealId === dealId && wanted.includes(o.status),
+      )
     }
     getPendingReduceFunds() {
       return { base: 0, quote: 0 }
@@ -553,11 +568,97 @@ describe('checkTpCoverage (spec 013, issue #696)', () => {
       expect(bot.placed).to.have.length(1)
     })
 
-    it('stays out of it when the correction is not armed', async () => {
+    // Spec 325 §4.1 replaces what this block used to assert here ("stays out
+    // of it when the correction is not armed"): one undersized NEW take
+    // profit is the upward re-size every safety-order fill already makes, so
+    // it no longer waits for BOT_TP_COVERAGE_REPAIR.
+    it('spec 325 §4.1 re-arms it with the correction NOT armed', async () => {
       const bot = buildBot(false, [deal])
+      bot.rearmQty = 510
+      await run(bot, [deal])
+      // placeOrders does the cancel of the 250 itself; the pass cancels nothing.
+      expect(bot.cancelled).to.deep.equal([])
+      expect(bot.placed).to.have.length(1)
+      expect(bot.placed[0].dealId).to.equal(deal._id)
+      expect(bot.placed[0].orders.new[0].qty).to.equal(510)
+      expect(bot.logs.join('\n')).to.contain(
+        `deal ${deal._id} re-arming take-profit 510`,
+      )
+      expect(bot.logs.join('\n')).to.not.contain('left as is')
+    })
+
+    it('spec 325 §4.1 re-arms a futures deal the same way, unarmed', async () => {
+      const bot = buildBot(false, [deal])
+      bot.futures = true
+      bot.rearmQty = 510
+      await run(bot, [deal])
+      expect(bot.cancelled).to.deep.equal([])
+      expect(bot.placed).to.have.length(1)
+      expect(bot.placed[0].orders.new[0].qty).to.equal(510)
+    })
+
+    it('spec 325 §4.1 does not re-place on every pass, unarmed', async () => {
+      const bot = buildBot(false, [deal])
+      for (let i = 0; i < 4; i++) await run(bot, [deal])
+      expect(bot.placed).to.have.length(1)
+    })
+
+    it('spec 325 §4.3 leaves it when the bot does not know the venue order', async () => {
+      // `placeOrders` re-sizes the order in its OWN book; with none there it
+      // would send a second take profit next to the venue's.
+      const bot = buildBot(false, [deal])
+      bot.localBook = []
       await run(bot, [deal])
       expect(bot.placed).to.deep.equal([])
+      expect(bot.logs.join('\n')).to.contain('correction is not armed')
+    })
+
+    it('spec 325 §4.3 leaves it when the bot holds a different order', async () => {
+      const bot = buildBot(false, [deal])
+      bot.localBook = [order('D-TP-other', 'NEW', '250', '0', deal._id)]
+      await run(bot, [deal])
+      expect(bot.placed).to.deep.equal([])
+    })
+
+    it('spec 325 §4.2 still waits for the flag on a partly filled take profit', async () => {
+      const bot = buildBot(false, [DEALS.b3])
+      await run(bot, [DEALS.b3])
       expect(bot.cancelled).to.deep.equal([])
+      expect(bot.placed).to.deep.equal([])
+      expect(bot.logs.join('\n')).to.contain(
+        'cancel 1 partly filled take-profit(s) and re-arm',
+      )
+    })
+
+    it('spec 325 §4.2 still waits for the flag on an over-covered deal', async () => {
+      const over = {
+        ...deal,
+        tps: [
+          order('D-TP-a', 'NEW', '510', '0', deal._id),
+          order('D-TP-b', 'NEW', '510', '0', deal._id),
+        ],
+      }
+      const bot = buildBot(false, [over])
+      await run(bot, [over])
+      expect(bot.warns.join('\n')).to.contain('over')
+      expect(bot.placed).to.deep.equal([])
+      expect(bot.cancelled).to.deep.equal([])
+    })
+
+    it('spec 325 §4.2 still waits for the flag on two undersized NEW take profits', async () => {
+      // Under, nothing stale — but `placeOrders` re-sizes only the first one
+      // it finds, so the second would stay resting beside the replacement.
+      const two = {
+        ...deal,
+        tps: [
+          order('D-TP-a', 'NEW', '100', '0', deal._id),
+          order('D-TP-b', 'NEW', '100', '0', deal._id),
+        ],
+      }
+      const bot = buildBot(false, [two])
+      await run(bot, [two])
+      expect(bot.warns.join('\n')).to.contain('under')
+      expect(bot.placed).to.deep.equal([])
     })
 
     it('still refuses to stack on an OVER-covered deal', async () => {
