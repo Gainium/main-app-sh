@@ -1602,11 +1602,11 @@ class Exchange extends AbstractExchange {
       timeProfile.credentialResolveMs = Date.now() - credentialStart
     }
     const { endpoint, params, body, method } = request
-    if (
+    const movesBalance =
       count === 0 &&
       method !== 'get' &&
       ['order', 'orders/openBatch', 'orders/cancelBatch'].includes(endpoint)
-    ) {
+    if (movesBalance) {
       // Placing or cancelling moves the account's balance: a balance answer
       // from before this request must not count as reusable afterwards.
       BalanceLimiter.getInstance().invalidate(this.accountRef)
@@ -1682,7 +1682,10 @@ class Exchange extends AbstractExchange {
     }
     authHeaders.subaccount = this.subaccount ? 'true' : 'false'
     timeProfile = this.startProfilerTime(timeProfile)
-    return axios<BaseReturn<R>>({
+    const call: Promise<{
+      data: BaseReturn<R>
+      timeProfile: ExchangeRequestTimeProfile
+    }> = axios<BaseReturn<R>>({
       url: `${EXCHANGE_SERVICE_API_URL}/${endpoint}`,
       method,
       params: params,
@@ -1824,6 +1827,15 @@ class Exchange extends AbstractExchange {
         }
         throw new Error(res.response.statusText)
       })
+    if (!movesBalance) {
+      return call
+    }
+    // A balance read made while the request was on its way can still predate
+    // the venue applying it: invalidate again once it has answered (retries
+    // included), whatever the outcome.
+    return call.finally(() =>
+      BalanceLimiter.getInstance().invalidate(this.accountRef),
+    )
   }
 }
 

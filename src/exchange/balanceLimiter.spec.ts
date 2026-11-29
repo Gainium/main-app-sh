@@ -12,6 +12,7 @@ import { describe, it, beforeEach, afterEach } from 'mocha'
 import { expect } from 'chai'
 import RedisClient from '../db/redis'
 import BalanceLimiter from './balanceLimiter'
+import Exchange from './exchange'
 import { StatusEnum } from '../../types'
 import {
   accountRefFor,
@@ -21,31 +22,46 @@ import {
 
 const flush = () => new Promise((r) => setTimeout(r, 5))
 
-const memoryRedis = () => {
+type Op = 'setNx' | 'set' | 'get' | 'del' | 'incr' | 'expire'
+
+/**
+ * @param delays per-operation latency in ms (one number for every op, or per
+ * op name). Each op applies on its own timer, so concurrent callers interleave
+ * between operations the way they do against a real server.
+ */
+const memoryRedis = (delays: number | Partial<Record<Op, number>> = 0) => {
   const kv = new Map<string, string>()
+  const ms = (name: Op) =>
+    typeof delays === 'number' ? delays : (delays[name] ?? 1)
+  const at = <T>(name: Op, f: () => T) =>
+    ms(name) ? new Promise<T>((r) => setTimeout(() => r(f()), ms(name))) : f()
   return {
     kv,
     async setNx(key: string, value: string) {
-      if (kv.has(key)) return false
-      kv.set(key, value)
-      return true
+      return at('setNx', () => {
+        if (kv.has(key)) return false
+        kv.set(key, value)
+        return true
+      })
     },
     async set(key: string, value: string) {
-      kv.set(key, value)
+      return at('set', () => void kv.set(key, value))
     },
     async get(key: string) {
-      return kv.get(key)
+      return at('get', () => kv.get(key))
     },
     async del(key: string) {
-      kv.delete(key)
+      return at('del', () => void kv.delete(key))
     },
     async incr(key: string) {
-      const n = Number(kv.get(key) ?? 0) + 1
-      kv.set(key, `${n}`)
-      return n
+      return at('incr', () => {
+        const n = Number(kv.get(key) ?? 0) + 1
+        kv.set(key, `${n}`)
+        return n
+      })
     },
     async expire() {
-      return
+      return at('expire', () => undefined)
     },
   }
 }
@@ -178,6 +194,106 @@ describe('BalanceLimiter', () => {
     await flush()
     const o = await limiter.read('b', 'bot.checkAssets.direct', live())
     expect(o.served).to.equal(false)
+  })
+
+  describe('an order racing a balance read (each Redis op takes 1 ms)', () => {
+    const settle = () => new Promise((r) => setTimeout(r, 30))
+    const storedResult = () =>
+      [...redis.kv.keys()].filter((k) => k.endsWith(':result'))
+
+    beforeEach(() => {
+      redis = memoryRedis(1)
+    })
+
+    it('does not keep an answer whose store an invalidation slipped in front of', async () => {
+      // The read answers and its bookkeeping starts: gen check, then a store
+      // that lands late (a busy worker). The order goes out at once, so its
+      // whole invalidation (incr, expire, del) lands between the two.
+      redis = memoryRedis({ set: 8 })
+      await limiter.read('acct', 'bot.checkAssets.direct', live(7.16))
+      limiter.invalidate('acct')
+      await settle()
+      expect(storedResult()).to.deep.equal([])
+      const next = await limiter.read(
+        'acct',
+        'bot.checkAssets.direct',
+        live(6.64),
+      )
+      expect(next.served).to.equal(false)
+      expect(next.verdict).to.equal('live')
+    })
+
+    it('does not merge a check into a read an order overtook', async () => {
+      const first = limiter.read('acct', 'bot.checkAssets.direct', live(7.16, 40))
+      await new Promise((r) => setTimeout(r, 15))
+      // Joins the first read in-process.
+      const second = limiter.read(
+        'acct',
+        'bot.checkAssets.direct',
+        live(6.64),
+      )
+      await new Promise((r) => setTimeout(r, 5))
+      limiter.invalidate('acct')
+      await first
+      // It reads the venue itself instead of taking the pre-order answer.
+      const merged = await second
+      expect(merged.served).to.equal(false)
+      expect(merged.verdict).to.equal('live')
+      expect((merged as any).result.data.data[0].free).to.equal(6.64)
+      await settle()
+      // Nothing from before the order is left to reuse.
+      expect(
+        storedResult().map((k) => redis.kv.get(k)).join(''),
+      ).to.not.include('7.16')
+    })
+
+    it('reads live after an order whose round trip a balance read fell inside', async () => {
+      // The real request path, with the connector answering after 40 ms.
+      const ex: any = Object.create((Exchange as any).prototype)
+      ex.exchange = 'binance'
+      ex.accountRef = 'acct'
+      ex.hasPendingCredentials = () => false
+      ex.startProfilerTime = (t: unknown) => t
+      ex.endProfilerTime = (t: unknown) => t
+      const axiosDefaults = require('axios').defaults
+      const savedAdapter = axiosDefaults.adapter
+      axiosDefaults.adapter = (config: unknown) =>
+        new Promise((r) =>
+          setTimeout(
+            () =>
+              r({
+                status: 200,
+                statusText: 'OK',
+                headers: {},
+                config,
+                data: { status: StatusEnum.ok, reason: null, data: [] },
+              }),
+            40,
+          ),
+        )
+      try {
+        const order = ex.apiCall(
+          { endpoint: 'orders/cancelBatch', method: 'post', body: {} },
+          {},
+        )
+        await new Promise((r) => setTimeout(r, 15))
+        // The venue has not applied the order yet: this read sees the old
+        // balance, under the generation the request's start already bumped.
+        await limiter.read('acct', 'bot.checkAssets.direct', live(7.16))
+        await order
+        await settle()
+        expect(storedResult()).to.deep.equal([])
+        const next = await limiter.read(
+          'acct',
+          'bot.checkAssets.direct',
+          live(6.64),
+        )
+        expect(next.served).to.equal(false)
+        expect(next.verdict).to.equal('live')
+      } finally {
+        axiosDefaults.adapter = savedAdapter
+      }
+    })
   })
 
   it('does nothing when switched off', async () => {

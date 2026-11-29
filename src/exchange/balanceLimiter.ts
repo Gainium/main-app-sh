@@ -36,8 +36,10 @@ import type { BaseReturn, FreeAsset } from '../../types'
  *
  * Staleness is bounded by `windowMs` and broken early by the account's own
  * order activity: placing or cancelling through us bumps a generation counter
- * and drops the stored answer, and a read that STARTED before that bump never
- * stores its answer. Any Redis failure falls back to a live read.
+ * (when the request is sent and again when it returns) and drops the stored
+ * answer. An answer is only ever served under the generation it was read in:
+ * a read that STARTED before a bump is neither stored, served from storage nor
+ * merged into another read. Any Redis failure falls back to a live read.
  */
 export type BalanceLimiterVerdict = 'merge' | 'reuse' | 'budget' | 'live' | ''
 
@@ -83,7 +85,10 @@ export class BalanceLimiter {
   }
 
   /** In-process reads in flight, by account — the cheapest merge there is. */
-  private inFlight = new Map<string, Promise<LiveResult>>()
+  private inFlight = new Map<
+    string,
+    { pending: Promise<LiveResult>; gen: string }
+  >()
 
   get mode(): 'off' | 'log' | 'enforce' {
     const m = (process.env.BALANCE_LIMITER_MODE ?? 'enforce').toLowerCase()
@@ -136,8 +141,12 @@ export class BalanceLimiter {
       }
       const local = this.inFlight.get(accountRef)
       if (local) {
-        const r = await local.catch(() => undefined)
-        if (r?.data?.status === StatusEnum.ok) {
+        const r = await local.pending.catch(() => undefined)
+        // Only merge into a read no order placed or cancelled since it began.
+        if (
+          r?.data?.status === StatusEnum.ok &&
+          (await this.gen(redis, accountRef)) === local.gen
+        ) {
           return { served: true, data: r.data, verdict: 'merge' }
         }
       }
@@ -151,14 +160,15 @@ export class BalanceLimiter {
       }
     }
 
-    const gen = (await redis.get(this.key(accountRef, 'gen'))) ?? '0'
+    const gen = await this.gen(redis, accountRef)
     const pending = live()
     if (!this.inFlight.has(accountRef)) {
-      this.inFlight.set(accountRef, pending)
+      const entry = { pending, gen }
+      this.inFlight.set(accountRef, entry)
       void pending
         .catch(() => undefined)
         .finally(() => {
-          if (this.inFlight.get(accountRef) === pending) {
+          if (this.inFlight.get(accountRef) === entry) {
             this.inFlight.delete(accountRef)
           }
         })
@@ -198,7 +208,7 @@ export class BalanceLimiter {
       }
       if (
         !EXEMPT_CALLERS.has(caller) &&
-        (await redis.get(this.key(accountRef, 'result')))
+        (await this.stored(redis, accountRef))
       ) {
         return { verdict: 'reuse', tookSlot: true }
       }
@@ -236,13 +246,18 @@ export class BalanceLimiter {
       if (data) {
         // An order placed or cancelled while this read was in flight may not
         // be reflected in it: only store answers no invalidation overtook.
-        const genNow = (await redis.get(this.key(accountRef, 'gen'))) ?? '0'
-        if (genNow === genAtStart) {
+        const resultKey = this.key(accountRef, 'result')
+        if ((await this.gen(redis, accountRef)) === genAtStart) {
           await redis.set(
-            this.key(accountRef, 'result'),
-            JSON.stringify(data),
+            resultKey,
+            JSON.stringify({ gen: genAtStart, data }),
             Math.max(1, Math.ceil(this.windowMs / 1000)),
           )
+          // The check and the store are separate round trips: an invalidation
+          // landing between them would leave this pre-order answer stored.
+          if ((await this.gen(redis, accountRef)) !== genAtStart) {
+            await redis.del(resultKey)
+          }
         }
       }
       if (tookSlot) {
@@ -262,11 +277,28 @@ export class BalanceLimiter {
       if (!raw) {
         return null
       }
-      const parsed = JSON.parse(`${raw}`) as BaseReturn<FreeAsset>
-      return parsed?.status === StatusEnum.ok ? parsed : null
+      const parsed = JSON.parse(`${raw}`) as {
+        gen?: string
+        data?: BaseReturn<FreeAsset>
+      }
+      if (parsed?.data?.status !== StatusEnum.ok) {
+        return null
+      }
+      // Served only under the generation it was read in: an order placed or
+      // cancelled since then may not be reflected in it.
+      return parsed.gen === (await this.gen(redis, accountRef))
+        ? parsed.data
+        : null
     } catch {
       return null
     }
+  }
+
+  private async gen(
+    redis: NonNullable<Awaited<ReturnType<typeof RedisClient.getInstance>>>,
+    accountRef: string,
+  ): Promise<string> {
+    return `${(await redis.get(this.key(accountRef, 'gen'))) ?? '0'}`
   }
 
   private async waitForStored(
