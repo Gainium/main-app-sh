@@ -33,6 +33,9 @@ import {
   marketClosedRetryDelay,
 } from '../marketClosedRetry'
 
+/** A pass after every held level's back-off has run out (spec 317 §3.2). */
+const afterBackOff = () => Date.now() + MARKET_CLOSED_RETRY_MAX_MS
+
 const BAND = 'rxyz/usdt trading price cannot exceed 10%'
 const CLOSED =
   'Bitget is not accepting orders on RXYZUSDT right now: the market is closed for this stock token. Bitget trades stock tokens only during their supported hours, and many not on weekends or US holidays. Orders can be placed again once trading reopens.'
@@ -175,10 +178,10 @@ describe('refused safety order: band and closed market (spec 248)', () => {
       const { bot, handed, delays } = queueBot()
       bot.noteMarketClosedRefusal(safety())
       expect(delays).to.deep.equal([MARKET_CLOSED_RETRY_MIN_MS])
-      await bot.flushMarketClosed()
+      await bot.flushMarketClosed(afterBackOff())
       expect(handed).to.have.length(1)
       expect(handed[0].clientOrderId).to.equal('CMB-RO-level-2')
-      await bot.flushMarketClosed()
+      await bot.flushMarketClosed(afterBackOff())
       expect(handed).to.have.length(1)
     })
 
@@ -228,7 +231,7 @@ describe('refused safety order: band and closed market (spec 248)', () => {
     it('skips an order type the engine does not place back', async () => {
       const { bot, handed, notices } = queueBot({ replaces: false })
       bot.noteMarketClosedRefusal(safety())
-      await bot.flushMarketClosed()
+      await bot.flushMarketClosed(afterBackOff())
       expect(handed).to.have.length(0)
       expect(notices).to.have.length(0)
     })
@@ -236,7 +239,7 @@ describe('refused safety order: band and closed market (spec 248)', () => {
     it('places nothing for a bot that is not open', async () => {
       const { bot, handed } = queueBot({ status: BotStatusEnum.closed })
       bot.noteMarketClosedRefusal(safety())
-      await bot.flushMarketClosed()
+      await bot.flushMarketClosed(afterBackOff())
       expect(handed).to.have.length(0)
     })
   })

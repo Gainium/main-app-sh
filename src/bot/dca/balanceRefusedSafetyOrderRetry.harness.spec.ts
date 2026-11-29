@@ -38,6 +38,9 @@ import {
   balanceRefusalExpired,
 } from '../marketClosedRetry'
 
+/** A pass after every held level's back-off has run out (spec 317 §3.2). */
+const afterBackOff = () => Date.now() + MARKET_CLOSED_RETRY_MAX_MS
+
 const DEAL_ID = 'deal-silver-long'
 const SYMBOL = 'XAGUSDT'
 
@@ -145,24 +148,24 @@ describe('safety order refused for balance is retried (spec 271)', () => {
       const { bot, handed, delays } = queueBot()
       bot.noteBalanceRefusal(refused())
       expect(delays).to.deep.equal([MARKET_CLOSED_RETRY_MIN_MS])
-      await bot.flushMarketClosed()
+      await bot.flushMarketClosed(afterBackOff())
       expect(handed).to.have.length(1)
       expect(handed[0].origPrice).to.equal('47.61')
-      await bot.flushMarketClosed()
+      await bot.flushMarketClosed(afterBackOff())
       expect(handed).to.have.length(1)
     })
 
     it('§3.2 retries while the bot sits in its soft error status', async () => {
       const { bot, handed } = queueBot({ status: BotStatusEnum.error })
       bot.noteBalanceRefusal(refused())
-      await bot.flushMarketClosed()
+      await bot.flushMarketClosed(afterBackOff())
       expect(handed).to.have.length(1)
     })
 
     it('§3.2 places nothing for a bot that is stopped', async () => {
       const { bot, handed } = queueBot({ status: BotStatusEnum.closed })
       bot.noteBalanceRefusal(refused())
-      await bot.flushMarketClosed()
+      await bot.flushMarketClosed(afterBackOff())
       expect(handed).to.have.length(0)
     })
 
@@ -184,7 +187,7 @@ describe('safety order refused for balance is retried (spec 271)', () => {
     it('§3.4 gives up after 24 h of refusals and holds nothing', async () => {
       const { bot, handed, delays, gaveUp } = queueBot()
       bot.noteBalanceRefusal(refused())
-      await bot.flushMarketClosed()
+      await bot.flushMarketClosed(afterBackOff())
       for (const v of bot.marketClosedAttempts.values()) {
         v.firstAt = Date.now() - BALANCE_REFUSAL_GIVE_UP_MS
       }
@@ -192,7 +195,7 @@ describe('safety order refused for balance is retried (spec 271)', () => {
       expect(gaveUp).to.have.length(1)
       expect(gaveUp[0].clientOrderId).to.equal('D-RO-last')
       expect(delays).to.have.length(1)
-      await bot.flushMarketClosed()
+      await bot.flushMarketClosed(afterBackOff())
       expect(handed).to.have.length(1)
       expect(bot.marketClosedAttempts.size).to.equal(0)
     })

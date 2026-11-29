@@ -131,7 +131,12 @@ import {
   marketClosedLevelKey,
   marketClosedNotice,
   marketClosedRetryDelay,
+  takeDueLevels,
 } from './marketClosedRetry'
+import {
+  BalanceRefusalSpells,
+  balanceRefusalLevelKey,
+} from './balanceRefusalSpell'
 import {
   HeldOutOfBandOrder,
   OutOfBandNotice,
@@ -2341,7 +2346,12 @@ class MainBot<T extends IMainBot> {
 
   /** Hand each queued venue cancel to the engine. Spec 247. */
   protected async flushVenueCanceled(): Promise<void> {
-    const queued = [...(this.venueCanceledOrders?.values() ?? [])]
+    // A level held after a refusal is the retry pass's to send, on its own
+    // back-off. Spec 317.
+    const held = this.marketClosedOrders
+    const queued = [...(this.venueCanceledOrders?.values() ?? [])].filter(
+      (o) => !held?.has(marketClosedLevelKey(o)),
+    )
     this.venueCanceledOrders?.clear()
     if (!queued.length || !this.data) {
       return
@@ -2400,6 +2410,11 @@ class MainBot<T extends IMainBot> {
   >
   /** Per pair: when the user was last told its market is closed. */
   protected marketClosedNoticedAt?: Map<string, number>
+  /**
+   * Per held level: when the retry pass may send it again (its own back-off).
+   * Spec 317.
+   */
+  protected marketClosedDueAt?: Map<string, number>
 
   /**
    * Keep a refused `order` by level and schedule the retry pass, backing off
@@ -2431,15 +2446,26 @@ class MainBot<T extends IMainBot> {
       }
     }
     const delay = marketClosedRetryDelay(attempt)
+    const dueAt = (this.marketClosedDueAt ??= new Map())
     if (!hold) {
       attempts.delete(key)
+      dueAt.delete(key)
       return { attempt, firstAt, delay }
     }
-    ;(this.marketClosedOrders ??= new Map()).set(key, order)
+    const held = (this.marketClosedOrders ??= new Map())
+    held.set(key, order)
+    dueAt.set(key, now + delay)
     this.handleLog(
       `Order ${order.clientOrderId} (${order.typeOrder}) refused, ${why}. Retry in ${Math.round(delay / 60000)} min`,
     )
-    this.scheduleMarketClosedRetry(this.botId, delay)
+    // The bot's one timer goes to the earliest level due, never to this
+    // level's delay alone: that would send every level held longer early.
+    // Spec 317.
+    const next = takeDueLevels(dueAt, held.keys(), now)
+    this.scheduleMarketClosedRetry(
+      this.botId,
+      next.due.length ? 0 : (next.nextDelay ?? delay),
+    )
     return { attempt, firstAt, delay }
   }
 
@@ -2512,6 +2538,7 @@ class MainBot<T extends IMainBot> {
     }
     if (expired) {
       this.marketClosedOrders?.delete(key)
+      this.marketClosedDueAt?.delete(key)
       this.handleLog(
         `Order ${order.clientOrderId} (${order.typeOrder}) refused for balance since ${new Date(spell.firstAt).toISOString()}, giving up on level ${order.ladderLevel ?? order.origPrice}`,
       )
@@ -2551,7 +2578,43 @@ class MainBot<T extends IMainBot> {
     )
   }
 
-  /** One retry pass per bot; the latest refusal sets the wait. Spec 248. */
+  /**
+   * Before a balance refusal is counted: if this bot holds no spell for the
+   * level in memory (a restart or reload since the last refusal), take the
+   * stored one, so the back-off and the 24 h give-up carry on. Spec 317.
+   */
+  protected async resumeBalanceRefusalSpell(order: Order): Promise<void> {
+    const key = balanceRefusalLevelKey(order)
+    if (!key || this.marketClosedAttempts?.has(key)) {
+      return
+    }
+    const stored = await BalanceRefusalSpells.get(this.botId, key)
+    if (stored && !this.marketClosedAttempts?.has(key)) {
+      ;(this.marketClosedAttempts ??= new Map()).set(key, stored)
+    }
+  }
+
+  /**
+   * After a balance refusal is counted: store the level's spell, or drop the
+   * stored one once the bot gave the level up. Spec 317.
+   */
+  protected async persistBalanceRefusalSpell(order: Order): Promise<void> {
+    const key = balanceRefusalLevelKey(order)
+    if (!key) {
+      return
+    }
+    const spell = this.marketClosedAttempts?.get(key)
+    if (spell) {
+      await BalanceRefusalSpells.set(this.botId, key, spell)
+    } else {
+      await BalanceRefusalSpells.del(this.botId, key)
+    }
+  }
+
+  /**
+   * One retry pass per bot, armed to the earliest held level's due time
+   * (spec 317); the latest call sets the wait. Spec 248.
+   */
   @RunWithDelay(
     (botId: string) => `retryMarketClosed-${botId}`,
     (_botId: string, delay: number) => delay,
@@ -2564,10 +2627,33 @@ class MainBot<T extends IMainBot> {
     )
   }
 
-  /** Place every order held for a closed market again. Spec 248. */
-  protected async flushMarketClosed(): Promise<void> {
-    const queued = [...(this.marketClosedOrders?.values() ?? [])]
-    this.marketClosedOrders?.clear()
+  /**
+   * Place every held order whose own back-off has run out again (spec 248,
+   * spec 271); the rest stay held and the timer is re-armed to the earliest
+   * of them. Spec 317.
+   */
+  protected async flushMarketClosed(now = Date.now()): Promise<void> {
+    const held = this.marketClosedOrders
+    if (!held?.size) {
+      return
+    }
+    const { due, nextDelay } = takeDueLevels(
+      this.marketClosedDueAt,
+      held.keys(),
+      now,
+    )
+    const queued: Order[] = []
+    for (const k of due) {
+      const o = held.get(k)
+      held.delete(k)
+      this.marketClosedDueAt?.delete(k)
+      if (o) {
+        queued.push(o)
+      }
+    }
+    if (nextDelay !== null) {
+      this.scheduleMarketClosedRetry(this.botId, nextDelay)
+    }
     if (!queued.length || !this.data) {
       return
     }
@@ -9319,7 +9405,18 @@ class MainBot<T extends IMainBot> {
       QUANT_RULES_RETRY_BACKOFF_MS +
       Math.floor(Math.random() * QUANT_RULES_RETRY_JITTER_MS)
     if (afterCooldown > spell.delay) {
-      this.scheduleMarketClosedRetry(this.botId, afterCooldown)
+      const now = Date.now()
+      const dueAt = (this.marketClosedDueAt ??= new Map())
+      dueAt.set(marketClosedLevelKey(order), now + afterCooldown)
+      const next = takeDueLevels(
+        dueAt,
+        this.marketClosedOrders?.keys() ?? [],
+        now,
+      )
+      this.scheduleMarketClosedRetry(
+        this.botId,
+        next.due.length ? 0 : (next.nextDelay ?? afterCooldown),
+      )
     }
   }
 
@@ -12010,7 +12107,9 @@ class MainBot<T extends IMainBot> {
                 heldFundsShortCircuit) &&
               this.isErrorNotEnoughBalance(`${request.reason ?? ''}`)
             ) {
+              await this.resumeBalanceRefusalSpell(order)
               this.noteBalanceRefusal(order)
+              await this.persistBalanceRefusalSpell(order)
             }
           }
           // Every other venue refusal lands here — min-notional, price band,

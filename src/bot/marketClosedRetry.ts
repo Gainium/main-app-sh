@@ -29,6 +29,36 @@ export const marketClosedRetryDelay = (attempt: number): number =>
     MARKET_CLOSED_RETRY_MIN_MS * 2 ** Math.max(0, Math.floor(attempt)),
   )
 
+/**
+ * A level counts as due this much before its due time, so a timer that fires
+ * a few ms early still sends it. Spec 317.
+ */
+export const MARKET_CLOSED_DUE_SLACK_MS = 1_000
+
+/**
+ * Which held levels the retry pass sends at `now`, and how long until the
+ * earliest one still waiting (`null` when none is). Each level waits for its
+ * own back-off: a short refusal of one level never brings another forward. A
+ * level with no due time is due. Spec 317.
+ */
+export const takeDueLevels = (
+  dueAt: ReadonlyMap<string, number> | undefined,
+  keys: Iterable<string>,
+  now: number,
+): { due: string[]; nextDelay: number | null } => {
+  const due: string[] = []
+  let next: number | null = null
+  for (const k of keys) {
+    const at = dueAt?.get(k)
+    if (at === undefined || at <= now + MARKET_CLOSED_DUE_SLACK_MS) {
+      due.push(k)
+    } else if (next === null || at < next) {
+      next = at
+    }
+  }
+  return { due, nextDelay: next === null ? null : Math.max(0, next - now) }
+}
+
 type LevelOrder = {
   dealId?: string | null
   typeOrder?: string
