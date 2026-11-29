@@ -490,6 +490,7 @@ describe('close sweep refused for coins other orders hold (spec 267)', () => {
       }),
       getSymbolsToOpenAsapDeals: async () => [],
       resumeCloseSweeps: async () => {},
+      retireFinishedDealUnplacedOrders: async () => {},
       checkOrders: async () => {},
       closeDeal: (...a: any[]) => recloses.push(a),
       setCloseByTimer: async () => {
