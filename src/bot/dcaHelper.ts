@@ -568,6 +568,7 @@ import {
 import {
   classifyCloseSweepShortfall,
   filledTpAlreadyBookedAsPartial,
+  filledTpAlreadyInLedger,
   lockedRemainderMessage,
   tpHistoryRealized,
   unsoldBaseProfit,
@@ -4586,6 +4587,13 @@ function createDCABotHelper<
        * left out, the liquidation branch books as it always has.
        */
       externalCloseFee?: number,
+      /**
+       * Spec `324`. Only `restoreWork` passes this: the deal's ledger
+       * (`currentBalances`) already holds `tpOrder`'s own fill, so the close
+       * does not move the ledger by it a second time. Partial take profits in
+       * `tpHistory` are still applied. Live closes leave it out.
+       */
+      tpFillInLedger?: boolean,
     ) {
       const _id = this.startMethod('closeDeal')
       let stop = false
@@ -4667,6 +4675,11 @@ function createDCABotHelper<
             (orderPrice * orderQty +
               filledTp.reduce((acc, d) => acc + d.qty * d.price, 0)) /
             qty
+          // Spec `324`: what this close still has to move the ledger by.
+          const ledgerQty = tpFillInLedger ? qty - orderQty : qty
+          const ledgerValue = tpFillInLedger
+            ? qty * price - orderQty * orderPrice
+            : qty * price
 
           // Spec `157`. A take-profit that closed only part of the position
           // leaves the rest to the market sweep below, and that sweep used to
@@ -4686,7 +4699,7 @@ function createDCABotHelper<
           const preBase =
             (preLedger?.base ?? NaN) +
             preQueued.base +
-            qty * (tpOrder.side === OrderSideEnum.buy ? 1 : -1)
+            ledgerQty * (tpOrder.side === OrderSideEnum.buy ? 1 : -1)
           const preRemainder = this.isLong
             ? preBase
             : findDeal.deal.initialBalances.base - preBase
@@ -4939,10 +4952,10 @@ function createDCABotHelper<
           findDeal.deal.currentBalances = {
             base:
               findDeal.deal.currentBalances.base +
-              qty * (tpOrder.side === OrderSideEnum.buy ? 1 : -1),
+              ledgerQty * (tpOrder.side === OrderSideEnum.buy ? 1 : -1),
             quote:
               findDeal.deal.currentBalances.quote +
-              qty * price * (tpOrder.side === OrderSideEnum.sell ? 1 : -1),
+              ledgerValue * (tpOrder.side === OrderSideEnum.sell ? 1 : -1),
           }
           findDeal.deal.updateTime = tpOrder.updateTime
           this.settleShortCloseCarry(findDeal, tpOrder)
@@ -18740,12 +18753,35 @@ function createDCABotHelper<
               this.handleLog(
                 `No profit in deal, process full close for ${d.deal._id}`,
               )
+              const latestTp = [...findFilledTp].sort(
+                (a, b) => b.updateTime - a.updateTime,
+              )[0]
+              // Spec `324`: a fill the ledger already holds is not booked twice.
+              const tpFillInLedger = filledTpAlreadyInLedger({
+                tpQty: +latestTp.executedQty,
+                tpHistory: (d.deal.tpHistory ?? []).filter(
+                  (h) => h.id !== latestTp.clientOrderId,
+                ),
+                isLong: this.isLong,
+                ledger: d.deal.currentBalances,
+                initialBase: d.deal.initialBalances?.base ?? NaN,
+                queuedBase: this.queuedEntryFills(`${d.deal._id}`).base,
+                minAmount:
+                  (await this.getExchangeInfo(d.deal.symbol.symbol))?.baseAsset
+                    ?.minAmount ?? Infinity,
+              })
+              if (tpFillInLedger) {
+                this.handleLog(
+                  `Deal ${d.deal._id} ledger already holds TP ${latestTp.clientOrderId}, closing without booking it again`,
+                )
+              }
               this.closeDeal(
                 this.botId,
                 `${d.deal._id}`,
-                [...findFilledTp].sort(
-                  (a, b) => b.updateTime - a.updateTime,
-                )[0],
+                latestTp,
+                undefined,
+                undefined,
+                tpFillInLedger,
               )
             }
             continue

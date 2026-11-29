@@ -107,6 +107,42 @@ export const filledTpAlreadyBookedAsPartial = (p: {
 }
 
 /**
+ * Spec `324`. A restart can find an `open` deal whose take profit FILLED and
+ * whose ledger (`currentBalances`) already holds that fill, e.g. a deal a
+ * whole-position close exited before the bot recorded the close (spec 320).
+ * `closeDeal` must then not move the ledger by the take profit again.
+ *
+ * True when the position the ledger still shows (LONG: `base`; SHORT:
+ * `initialBase - base`, both with queued entry fills, less the partial take
+ * profits in `tpHistory`) is smaller than the take profit's executed quantity
+ * by more than the venue minimum. A lost or unreadable ledger returns false
+ * (close as before).
+ */
+export const filledTpAlreadyInLedger = (p: {
+  tpQty: number
+  tpHistory?: { qty: number }[] | null
+  isLong: boolean
+  ledger?: { base?: number; quote?: number } | null
+  initialBase: number
+  queuedBase: number
+  minAmount: number
+}): boolean => {
+  const tpQty = +p.tpQty
+  if (!(tpQty > 0)) return false
+  const base = Number(p.ledger?.base)
+  const quote = Number(p.ledger?.quote)
+  if (!Number.isFinite(base) || !Number.isFinite(quote)) return false
+  if (base === 0 && quote === 0) return false
+  const sold = (p.tpHistory ?? []).reduce((acc, e) => acc + (+e.qty || 0), 0)
+  const held = p.isLong
+    ? base + (+p.queuedBase || 0)
+    : (+p.initialBase || 0) - (base + (+p.queuedBase || 0))
+  const remaining = held - sold
+  const min = Math.max(+p.minAmount || 0, 0)
+  return Number.isFinite(remaining) && tpQty - remaining > min
+}
+
+/**
  * Spec `293`. What the quote-profit formula of a spot LONG close wrongly books
  * for `unsoldBase` coins the venue refused to sell: it values the deal's base
  * delta at the close price, i.e. as if those coins sold there. They did not —

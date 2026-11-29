@@ -20,6 +20,7 @@ import { MathHelper } from '../utils/math'
 import { matchesNotEnoughBalance } from './main'
 import { createRequire } from 'module'
 import { multiTargetDealExited } from './dca/multiTpCompletion'
+import { filledTpAlreadyInLedger } from './dca/closeSweepShortfall'
 
 const DEAL_ID = 'aaaaaaaaaaaaaaaaaaaa0320'
 const BOT_ID = 'bbbbbbbbbbbbbbbbbbbb0320'
@@ -336,6 +337,29 @@ describe('restart closes a multi-TP deal its closes already exited (spec 320)', 
     expect(r.closes).to.have.length(1)
     // Nothing was left to sell: no sweep order went to the venue.
     expect(r.sent).to.have.length(0)
+    // Spec 324 §1.1: the ledger already held the take profit's fill; the
+    // close does not sell those 68 EDU a second time.
+    expect(r.deal.currentBalances.base).to.equal(0)
+    expect(+r.deal.currentBalances.quote.toFixed(6)).to.equal(6.358)
+    expect(+r.deal.profit.pureBase.toFixed(6)).to.equal(0)
+    expect(+r.deal.profit.pureQuote.toFixed(6)).to.equal(0.2788)
+    // Spec 324 §1.2: the bot aggregate moves by the same figures.
+    expect(+r.bot.data.profit.pureBase.toFixed(6)).to.equal(0)
+    expect(+r.bot.data.profit.pureQuote.toFixed(6)).to.equal(0.2788)
+  })
+
+  it('§1.4 (spec 324) a take profit not yet in the ledger is applied by the close as before', async () => {
+    const r = await restart([{ ...BO }, { ...TP }], MULTI, {
+      realClose: true,
+      deal: { currentBalances: { base: 68, quote: 0 } },
+    })
+    expect(r.deal.status).to.equal('closed')
+    expect(+r.deal.profit.total.toFixed(6)).to.equal(0.2788)
+    expect(+r.deal.currentBalances.base.toFixed(6)).to.equal(0)
+    expect(+r.deal.currentBalances.quote.toFixed(6)).to.equal(6.358)
+    expect(+r.deal.profit.pureBase.toFixed(6)).to.equal(0)
+    expect(+r.deal.profit.pureQuote.toFixed(6)).to.equal(0.2788)
+    expect(r.sent).to.have.length(0)
   })
 
   it('§1.2 rungs that sold the whole entry close it with targets unfilled', async () => {
@@ -418,6 +442,60 @@ describe('restart closes a multi-TP deal its closes already exited (spec 320)', 
         filledCloses: [{ tpSlTarget: 'a', executedQty: '5' }],
         filledEntryQty: 0,
       }),
+    ).to.equal(false)
+  })
+})
+
+// Spec 324 §3: is a FILLED take profit already in the deal's ledger?
+describe('filledTpAlreadyInLedger (spec 324)', () => {
+  const ask = (p: Partial<Parameters<typeof filledTpAlreadyInLedger>[0]>) =>
+    filledTpAlreadyInLedger({
+      tpQty: 68,
+      tpHistory: [],
+      isLong: true,
+      ledger: { base: 0, quote: 6.358 },
+      initialBase: 0,
+      queuedBase: 0,
+      minAmount: 1,
+      ...p,
+    })
+
+  it('§1.1 the prod deal: the ledger holds nothing the take profit sold', () => {
+    expect(ask({})).to.equal(true)
+  })
+
+  it('§1.4 the ledger still holds the position: not in the ledger', () => {
+    expect(ask({ ledger: { base: 68, quote: 0 } })).to.equal(false)
+    // within the venue minimum of the take profit: still a normal close
+    expect(ask({ ledger: { base: 67.5, quote: 0 } })).to.equal(false)
+    // earlier partials already sold 20; the last take profit sells the 48 left
+    expect(
+      ask({
+        tpQty: 48,
+        ledger: { base: 68, quote: 0 },
+        tpHistory: [{ qty: 20 }],
+      }),
+    ).to.equal(false)
+  })
+
+  it('lost or unreadable ledger closes as before', () => {
+    expect(ask({ ledger: { base: 0, quote: 0 } })).to.equal(false)
+    expect(ask({ ledger: undefined })).to.equal(false)
+    expect(ask({ ledger: { base: NaN, quote: 1 } })).to.equal(false)
+    expect(ask({ tpQty: NaN })).to.equal(false)
+  })
+
+  it('SHORT mirror: the ledger already bought back what it sold', () => {
+    // a spot SHORT sells held coins and buys them back: remaining = initial - base
+    expect(
+      ask({
+        isLong: false,
+        initialBase: 68,
+        ledger: { base: 68, quote: 0.1 },
+      }),
+    ).to.equal(true)
+    expect(
+      ask({ isLong: false, initialBase: 68, ledger: { base: 0, quote: 6.4 } }),
     ).to.equal(false)
   })
 })
