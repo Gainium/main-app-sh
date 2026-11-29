@@ -53,3 +53,49 @@ export const shouldRearmTpTargets = ({
 }: MultiTpRearmInput): boolean =>
   configuredTargets > filledTargets &&
   (remainingQty === null || !Number.isFinite(remainingQty) || remainingQty > 0)
+
+/**
+ * Has a multi take-profit / multi stop-loss deal already been fully exited by
+ * the close orders it filled? Asked by `restoreWork` when a restart finds a
+ * filled take profit on a deal that is still open (spec `320`).
+ *
+ * The restart sweep counts filled targets against configured ones, the same
+ * count `shouldRearmTpTargets` guards against. Two fills end such a deal
+ * without ever filling a target:
+ *
+ * - A close with NO `tpSlTarget`. That is a whole-position close (an indicator
+ *   close, a manual or timer close), never a ladder rung, and
+ *   `processFilledOrder` closes the deal on it whatever the multi settings
+ *   say. The sweep counted it as zero targets and left the deal open forever.
+ * - Closes that sold at least everything the entries bought, which is the
+ *   case `shouldRearmTpTargets` exists for (issue #658), seen from the rows.
+ *
+ * Measured from the filled rows only, in the units the rows carry. A deal
+ * whose closes sold less than it bought, for example a spot long that paid its
+ * entry fee in the base coin, is not called exited here: it keeps today's
+ * behaviour and stays open. That is the fail-safe direction
+ * `shouldRearmTpTargets` documents.
+ */
+export const multiTargetDealExited = ({
+  filledCloses,
+  filledEntryQty,
+}: {
+  /** FILLED `dealTP` rows of the deal, reduce-funds orders excluded. */
+  filledCloses: { tpSlTarget?: string | null; executedQty?: string | number }[]
+  /** Executed base (or contracts) of the deal's FILLED entry rows. */
+  filledEntryQty: number
+}): boolean => {
+  if (filledCloses.some((o) => !o.tpSlTarget)) {
+    return true
+  }
+  const closed = filledCloses.reduce(
+    (acc, o) => acc + (parseFloat(`${o.executedQty}`) || 0),
+    0,
+  )
+  return (
+    Number.isFinite(filledEntryQty) &&
+    filledEntryQty > 0 &&
+    // Sums of decimal strings: tolerate float noise, never a real shortfall.
+    closed >= filledEntryQty * (1 - 1e-9)
+  )
+}

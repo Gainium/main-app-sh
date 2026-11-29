@@ -454,7 +454,10 @@ import {
   type PositionReconcileVerdict,
   type VenuePositionProbe,
 } from './dca/positionReconcile'
-import { shouldRearmTpTargets } from './dca/multiTpCompletion'
+import {
+  multiTargetDealExited,
+  shouldRearmTpTargets,
+} from './dca/multiTpCompletion'
 import {
   closesWholePositionOnlyBelowMinimum,
   isPartialCloseOfSharedPosition,
@@ -18547,9 +18550,10 @@ function createDCABotHelper<
           const settings = await this.getAggregatedSettings(d.deal)
           let skip = false
           if (settings.useMultiSl) {
+            // `tpSlTargetFilled` holds target uuids (`order.tpSlTarget`).
             const filledSl = new Set(
               d.deal.tpSlTargetFilled?.filter((sl) =>
-                settings.multiSl?.map((s) => s.target).includes(sl),
+                settings.multiSl?.map((s) => s.uuid).includes(sl),
               ) ?? [],
             )
             findFilledTp.forEach(
@@ -18562,7 +18566,7 @@ function createDCABotHelper<
           if (settings.useMultiTp) {
             const filledTp = new Set(
               d.deal.tpSlTargetFilled?.filter((tp) =>
-                settings.multiTp?.map((t) => t.target).includes(tp),
+                settings.multiTp?.map((t) => t.uuid).includes(tp),
               ) ?? [],
             )
             findFilledTp.forEach(
@@ -18570,6 +18574,47 @@ function createDCABotHelper<
             )
             if (filledTp.size < (settings.multiTp?.length ?? 0)) {
               skip = true
+            }
+          }
+          // Spec `320`. Counting targets misses a deal its closes already
+          // exited: a whole-position close carries no target, and
+          // `processFilledOrder` closes the deal on it. Without this the deal
+          // stayed open with nothing left, re-refusing a take profit forever.
+          if (
+            skip &&
+            (settings.useMultiTp || settings.useMultiSl) &&
+            findFilledTp.length
+          ) {
+            const entrySide = this.isLong ? 'BUY' : 'SELL'
+            const filledEntryQty = this.getOrdersByStatusAndDealId({
+              status: 'FILLED',
+              dealId: `${d.deal._id}`,
+            })
+              .filter(
+                (o) =>
+                  (o.typeOrder === TypeOrderEnum.dealStart ||
+                    o.typeOrder === TypeOrderEnum.dealRegular) &&
+                  !o.reduceFundsId &&
+                  o.side === entrySide,
+              )
+              .reduce(
+                (acc, o) => acc + (parseFloat(`${o.executedQty}`) || 0),
+                0,
+              )
+            const wholeClose = findFilledTp.find((f) => !f.tpSlTarget)
+            if (
+              multiTargetDealExited({
+                filledCloses: findFilledTp,
+                filledEntryQty,
+              }) &&
+              !(wholeClose && this.underfilledTpQty(wholeClose) > 0)
+            ) {
+              skip = false
+              this.handleLog(
+                `Deal ${d.deal._id}: filled closes ${findFilledTp
+                  .map((f) => f.clientOrderId)
+                  .join(', ')} exited the position, closing it although not every target filled`,
+              )
             }
           }
           if (!settings.useMultiTp && !settings.useMultiSl) {
