@@ -195,6 +195,10 @@ import {
 } from './handlers/orders.handler'
 import { isCoinm, isServiceUnreachable, isValidTimezone } from '../utils'
 import {
+  isUnknownZoneError,
+  readableTimezone,
+} from '../utils/readableTimezone'
+import {
   dealReturnPercentage,
   dealReturnsPipeline,
   type DealReturnDeal,
@@ -443,6 +447,28 @@ const resolvers = <
   userDb: DB<R> = _userDb as unknown as DB<R>,
   Bot: BotInstance = BotInstance.getInstance(),
 ) => {
+  /**
+   * The account zone as the database reads it (spec 321): the client zone,
+   * else the stored one, else UTC. The server is asked on the caller's own
+   * user row; an empty match would never evaluate the expression.
+   */
+  const accountTimezone = (
+    userId: unknown,
+    ...candidates: (string | null | undefined)[]
+  ) =>
+    readableTimezone(candidates, async (timezone) => {
+      const res = await userDb.aggregate([
+        { $match: { _id: userId } },
+        {
+          $project: {
+            _id: 0,
+            y: { $year: { date: '$$NOW', timezone } },
+          },
+        },
+      ] as never)
+      if (res.status === StatusEnum.ok) return true
+      return isUnknownZoneError(res.reason) ? false : null
+    })
   const Query = {
     checkUserExist: async () => {
       const user = await userDb.countData({})
@@ -2789,7 +2815,11 @@ const resolvers = <
         }
         botId = bot.data.result.bots.map((b) => `${b}`)
       }
-      const timezone = input.timezone || user.data.timezone
+      const timezone = await accountTimezone(
+        user.data._id,
+        input.timezone,
+        user.data.timezone,
+      )
 
       const timeframe = input.timeframe || 0
       if (timeframe === 3) {
@@ -3109,7 +3139,11 @@ const resolvers = <
       if (user.status === StatusEnum.notok) {
         return user
       }
-      const timezone = input?.timezone || user.data.timezone
+      const timezone = await accountTimezone(
+        user.data._id,
+        input?.timezone,
+        user.data.timezone,
+      )
       const currentDay =
         new Date(new Date().setUTCHours(0, 0, 0, 0)).getTime() -
         getTimezoneOffset(timezone)
@@ -3178,7 +3212,11 @@ const resolvers = <
       if (user.status === StatusEnum.notok) {
         return user
       }
-      const timezone = input?.timezone || user.data.timezone
+      const timezone = await accountTimezone(
+        user.data._id,
+        input?.timezone,
+        user.data.timezone,
+      )
       // Realized profit in the reporting currency: the part made in that
       // currency at face value, the rest at the rate of the day it was made.
       // Returned ÷ the dashboard's own rate, because the dashboard multiplies
