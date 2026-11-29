@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.136.47] - 2026-11-29
+
+### Fixed
+
+- A balance check made right after an order is placed or cancelled always reads the exchange again, instead of reusing an answer read before the order (or while it was in flight)
+
 ## [1.136.46] - 2026-11-29
 
 ### Fixed
