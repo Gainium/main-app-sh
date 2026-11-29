@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.136.35] - 2026-11-29
+
+### Fixed
+
+- A safety order refused for insufficient balance is now retried on its own back-off instead of whenever another level is refused, and its 24-hour give-up continues across a bot reload
+
 ## [1.136.34] - 2026-11-28
 
 ### Fixed
