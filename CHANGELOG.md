@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.136.54] - 2026-11-30
+
+### Changed
+
+- Grid bot: a settings save cancels its orders once, right before the new grid is placed; a save that fails before that cancels them and stops the bot
+- Grid bot: hooks for a reached take profit or stop loss and for a price that leaves the range
+
 ## [1.136.53] - 2026-11-30
 
 ### Changed
