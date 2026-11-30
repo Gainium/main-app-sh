@@ -187,6 +187,7 @@ import { getLeverageBracketsCached } from '../utils/leverageBracketCache'
 import { ExchangeKeyPermissions, OKXSource } from '../../types'
 import {
   cancelOrderOnExchange,
+  closeOrderAndRecordCancel,
   getAllOpenOrders,
   getAllOpenPositions,
   okxLinearCloseContracts,
@@ -8602,8 +8603,11 @@ const resolvers = <
           data: null,
         }
       }
-      const result = await cancelOrderOnExchange(
+      // Spec 326 (core): the same single venue cancel, then the answer is
+      // booked on our order row so a stopped/errored bot's order closes.
+      const result = await closeOrderAndRecordCancel(
         exchange,
+        `${user.data._id}`,
         input.orderId,
         input.symbol,
       )

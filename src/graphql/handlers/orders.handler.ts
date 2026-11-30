@@ -14,6 +14,7 @@ import {
   DCABotSchema,
   DCABotSettings,
   ClearPairsSchema,
+  CommonOrder,
 } from '../../../types'
 import {
   botDb,
@@ -528,6 +529,86 @@ export const cancelOrderOnExchange = async (
     orderId,
     symbol,
   })
+  return result
+}
+
+/** Statuses of a row the venue answer may still move. Spec 326 §4.2. */
+const openOrderStatuses: ('NEW' | 'PARTIALLY_FILLED')[] = [
+  'NEW',
+  'PARTIALLY_FILLED',
+]
+
+/**
+ * Write a venue's answer to a cancel we sent on the user's behalf to our own
+ * order row. Only a `CANCELED` answer moves the row, and only an open row
+ * moves: the filter is the compare-and-swap, so a later write of the same
+ * cancel (the bot engine learning it, a second click) matches nothing.
+ * Never throws; the venue cancel has already happened. Spec 326 §4.1–§4.4.
+ */
+export const recordVenueCancel = async (
+  key: {
+    userId: string
+    exchangeUUID: string
+    symbol: string
+    orderId: string
+  },
+  venue: Partial<CommonOrder> | null | undefined,
+) => {
+  if (`${venue?.status ?? ''}`.toUpperCase() !== 'CANCELED') {
+    return
+  }
+  const set: { status: 'CANCELED'; updateTime: number; executedQty?: string } =
+    {
+      status: 'CANCELED',
+      updateTime:
+        Number(venue?.updateTime) > 0 ? Number(venue?.updateTime) : Date.now(),
+    }
+  // A stub `0` from a venue answer must not erase a partial fill (§4.3).
+  if (Number(venue?.executedQty) > 0) {
+    set.executedQty = `${venue?.executedQty}`
+  }
+  try {
+    const res = await orderDb.updateData(
+      {
+        userId: key.userId,
+        exchangeUUID: key.exchangeUUID,
+        symbol: key.symbol,
+        orderId: `${key.orderId}`,
+        status: { $in: openOrderStatuses },
+      },
+      { $set: set },
+    )
+    if (res.status === StatusEnum.notok) {
+      logger.warn(
+        `recordVenueCancel ${key.orderId}@${key.symbol} | ${res.reason}`,
+      )
+    }
+  } catch (e) {
+    logger.warn(
+      `recordVenueCancel ${key.orderId}@${key.symbol} | ${(e as Error)?.message ?? e}`,
+    )
+  }
+}
+
+/**
+ * The Open Orders cancel: the same single venue call as
+ * {@link cancelOrderOnExchange}, then the answer is booked on our row.
+ * Spec 326.
+ */
+export const closeOrderAndRecordCancel = async (
+  exchange: ExchangeInUser,
+  userId: string,
+  orderId: string,
+  symbol: string,
+  ec = ExchangeChooser,
+) => {
+  const result = await cancelOrderOnExchange(exchange, orderId, symbol, ec)
+  if (result.status === StatusEnum.ok) {
+    await recordVenueCancel(
+      { userId, exchangeUUID: exchange.uuid, symbol, orderId },
+      result.data,
+    )
+  }
   return result
 }
 
