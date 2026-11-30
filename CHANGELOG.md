@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.136.55] - 2026-11-30
+
+### Fixed
+
+- A deal's close is no longer held back by the not-enough-balance cooldown of its other orders; a close you request clears the close cooldown first
+- Combo bot: a minigrid level counts as filled only if its order was on the book; levels the price already passed are sent nearest first, one at a time
+- Combo bot: a spot short close buys back the full amount the deal sold, including the fee where the exchange takes it from the coins bought
+
 ## [1.136.54] - 2026-11-30
 
 ### Changed
