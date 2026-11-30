@@ -1969,6 +1969,20 @@ function createDCABotHelper<
       this.handleLog(
         `TP ${tpOrder.newClientOrderId} refused for balance; adaptive close places it at ${toPlace} ${asset} (was ${tpOrder.qty})`,
       )
+      return this.sendTpSizedTo(tpOrder, toPlace, sendOptions, ed)
+    }
+
+    /**
+     * Send `tpOrder` at `toPlace` instead of its own qty, marked and stamped as
+     * an adaptive-close order (`acBefore`/`acAfter`), so `placeOrders` can tell
+     * later what it was shrunk from.
+     */
+    protected sendTpSizedTo(
+      tpOrder: Grid,
+      toPlace: number,
+      sendOptions: OrderAdditionalParams,
+      ed: ClearPairsSchema,
+    ): Promise<Order | string | void | undefined> {
       return this.sendGridToExchange(
         {
           ...tpOrder,
@@ -2003,6 +2017,13 @@ function createDCABotHelper<
       tpOrder: Pick<Grid, 'qty' | 'side'>,
       price: number,
       ed: ClearPairsSchema,
+      /**
+       * Base the deal's own resting take-profit already locks. The venue's
+       * `free` is net of it, and cancelling that order to re-size it hands it
+       * back — so a re-size can fund this much more than `free` alone says.
+       * 0 for a close that has no resting order of its own to cancel.
+       */
+      heldByResting = 0,
     ): Promise<{ toPlace: number; asset: string; free: number } | undefined> {
       const balances = await this.checkAssets(true)
       const buy = tpOrder.side === OrderSideEnum.buy
@@ -2013,11 +2034,8 @@ function createDCABotHelper<
         return
       }
       const precision = await this.baseAssetPrecision(ed.pair)
-      const fundable = buy
-        ? price > 0
-          ? find.free / price
-          : 0
-        : find.free
+      const fundable =
+        (buy ? (price > 0 ? find.free / price : 0) : find.free) + heldByResting
       const toPlace = this.math.round(
         Math.min(fundable, tpOrder.qty, this.dealOwnBasePosition(findDeal)),
         precision,
@@ -23456,6 +23474,10 @@ function createDCABotHelper<
         }
         const batchedIds = new Set(batched.map((o) => o.newClientOrderId))
         for (const order of toPlace) {
+          // Spec 326: what an adaptive-close re-size of a shrunk TP sends, and
+          // the size it had — put back if the venue refuses the re-size.
+          let acResizeTo: number | undefined
+          let acResizedFrom: number | undefined
           if (batchedIds.has(order.newClientOrderId)) {
             // Already sent, above, by this same method.
             continue
@@ -23533,20 +23555,57 @@ function createDCABotHelper<
                   (parseFloat(tp[0].executedQty) || 0)
                 : 0
               // A take-profit adaptive close already shrank to the free balance
-              // answers this same target: cancelling it to re-send the full
-              // size would only be refused and shrunk again, on every pass.
-              // It is re-sized once the target grows past what it was shrunk
-              // from (a safety order filled).
+              // answers this same target WHILE the wallet still cannot fund
+              // more: cancelling it to re-send the full size would only be
+              // refused and shrunk again, on every pass. It is re-sized once
+              // the target grows past what it was shrunk from (a safety order
+              // filled), or — spec 326 — once the free balance plus what this
+              // order itself locks funds more than it covers. Without that
+              // second way out a shrink was permanent: the base came back and
+              // the deal stayed a fraction covered for as long as it was open.
+              // The room is the same three-way minimum the shrink used
+              // (`adaptiveCloseQty`), so it never asks for more than this deal
+              // holds; a re-size the wallet then refuses is shrunk again below.
               if (
                 tp.length > 0 &&
                 !settings.useMultiTp &&
                 tp[0].acBefore &&
                 order.qty <= tp[0].acBefore
               ) {
-                this.handleDebug(
-                  `Deal TP ${tp[0].clientOrderId} was sized to the free balance (${restingTpQty} of ${tp[0].acBefore}). Keep it`,
+                const room =
+                  // The re-size falls through to the full-size send below,
+                  // whose refusal only adaptive close shrinks back.
+                  deal && !this.futures && this.data?.settings.adaptiveClose
+                    ? (
+                        await this.adaptiveCloseQty(
+                          deal,
+                          order,
+                          order.price,
+                          ed,
+                          restingTpQty,
+                        )
+                      )?.toPlace
+                    : undefined
+                if (
+                  room !== undefined &&
+                  room > restingTpQty &&
+                  room < order.qty
+                ) {
+                  // Sized to `room` up front, not sent full and shrunk on the
+                  // refusal: that shrink reads the stored balance, which may
+                  // not yet hold the base this cancel hands back.
+                  acResizeTo = room
+                }
+                if (!(room !== undefined && room > restingTpQty)) {
+                  this.handleDebug(
+                    `Deal TP ${tp[0].clientOrderId} was sized to the free balance (${restingTpQty} of ${tp[0].acBefore}). Keep it`,
+                  )
+                  continue
+                }
+                acResizedFrom = restingTpQty
+                this.handleLog(
+                  `Deal TP ${tp[0].clientOrderId} was sized to the free balance (${restingTpQty} of ${tp[0].acBefore}); the balance now funds ${room}. Re-size it`,
                 )
-                continue
               }
               if (
                 tp.length > 0 &&
@@ -23749,12 +23808,10 @@ function createDCABotHelper<
               // holds. Without it a deal a few units short of its own TP — fee
               // dust, or a sibling bot on the same pair and account — had no
               // TP at all and error-stated the bot on every pass.
-              result = await this.sendGridToExchange(
-                order,
-                sendOptions,
-                ed,
-                true,
-              )
+              result =
+                acResizeTo !== undefined
+                  ? await this.sendTpSizedTo(order, acResizeTo, sendOptions, ed)
+                  : await this.sendGridToExchange(order, sendOptions, ed, true)
               if (
                 typeof result === 'string' &&
                 notEnoughErrors.some((s) =>
@@ -23769,6 +23826,19 @@ function createDCABotHelper<
                 )
                 if (resized !== undefined) {
                   result = resized
+                }
+                if (
+                  typeof result === 'string' &&
+                  acResizedFrom !== undefined
+                ) {
+                  // The stored balance overstated the venue. The cancel just
+                  // freed what the old TP held, so that size still places.
+                  result = await this.sendTpSizedTo(
+                    order,
+                    acResizedFrom,
+                    sendOptions,
+                    ed,
+                  )
                 }
               }
               if (typeof result === 'string') {
