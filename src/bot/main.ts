@@ -2961,13 +2961,6 @@ class MainBot<T extends IMainBot> {
     if (!prev) {
       this.markHeldOutOfBandDirty(order.dealId)
       this.noticeHeldOutOfBand(order, band, market).catch(() => undefined)
-    } else if (Number(prev.order.origQty) !== Number(order.origQty)) {
-      // Same level, re-planned for a different size (a reload after the
-      // position changed): the published copy must carry the new quantity.
-      this.handleLog(
-        `Order ${order.clientOrderId} (${order.typeOrder}) ${order.side} ${price}, held out of the price band, re-sized ${prev.order.origQty} -> ${order.origQty}`,
-      )
-      this.markHeldOutOfBandDirty(order.dealId)
     }
     return true
   }
