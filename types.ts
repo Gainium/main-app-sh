@@ -1960,6 +1960,12 @@ export interface DCADealsSchema extends SchemaI {
     triggerPrice: number
     startedAt: number
     updatedAt: number
+    /** Quantity of the current slice still to execute. */
+    remaining?: number
+    /** The current slice's order, so a restart never sends it twice. */
+    orderId?: string
+    /** A manual add funds, not the base order's split. */
+    funds?: boolean
   } | null
   /**
    * Spec 242 §4.3: a bot-driven limit / chasing close in progress — when it was
@@ -1976,6 +1982,8 @@ export interface DCADealsSchema extends SchemaI {
     book?: boolean
     /** Spec 249 — a manual limit close at the person's own price. */
     limitPrice?: number
+    /** The close order on the book. */
+    orderId?: string
   } | null
   isDeleted?: boolean
   feeBalance?: number
@@ -2197,6 +2205,8 @@ export type AddFundsSettings = {
    * plain `useLimitPrice` order. Add funds on DCA deals only.
    */
   execution?: OrderExecution | null
+  /** Set by the slice runner on the orders it sends. Never stored. */
+  slice?: boolean
 }
 
 export interface ComboDealsSchema extends DCADealsSchema {

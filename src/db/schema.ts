@@ -2750,6 +2750,9 @@ const comboDealSchema: Schema<ComboDealsSchema> = new Schema({
       displacedPrice: Number,
     },
   ],
+  // Spec 242: limit close in progress (see core/types.ts).
+  executionSplit: { type: Schema.Types.Mixed, default: undefined },
+  closeExecution: { type: Schema.Types.Mixed, default: undefined },
   paperContext: Boolean,
   strategy: {
     type: String,

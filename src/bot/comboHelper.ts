@@ -3078,6 +3078,10 @@ function createComboBotHelper<
       if (await this.retryCanceledLimitRemainderSweep(order)) {
         return
       }
+      // Main-app spec 242: the order of a running limit close, lost to the venue.
+      if (this.armLostClose(order)) {
+        return
+      }
       if (order.typeOrder !== TypeOrderEnum.dealGrid) {
         return
       }

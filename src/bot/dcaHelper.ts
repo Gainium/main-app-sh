@@ -290,6 +290,8 @@ import {
   entryChaseCapPerc,
   entryOrderType,
   entrySplitEligible,
+  closeExecutionEndedMessage,
+  entryRunEndedMessage,
   planFundsExecution,
   planSplitSizes,
   resolveExecution,
@@ -830,6 +832,13 @@ const REMAINDER_SWEEP_MEMORY_MS = 60 * 60 * 1000
 const LIMIT_REMAINDER_SWEEP_RETRIES = 3
 
 /** Spec `225`. What `sellRemainder` needs to book a LIMIT remainder sweep. */
+/** Wait before a close order lost to the venue is placed again, per loss. */
+const LOST_CLOSE_DELAY_MS = 2_000
+/** Close orders the venue may take off the book before the close is given up. */
+const MAX_LOST_CLOSE_ORDERS = 5
+/** A run or close nothing has worked for this long is not resumed. */
+const EXECUTION_STALE_MS = 60 * 60 * 1000
+
 type LimitRemainderSweep = {
   dealId: string
   qty: number
@@ -1241,6 +1250,10 @@ function createDCABotHelper<
         limitPrice?: number
         /** Spec 242 §4.3.1 — price from the top of the book (stored chase). */
         book?: boolean
+        /** The close order on the book, so a restart can find it again. */
+        orderId?: string
+        /** Close orders lost to the venue and replaced so far. */
+        lost?: number
       }
     >
     /** Spec 242 §4.3.1 — last book read per symbol, reused for 1 s. */
@@ -9979,6 +9992,27 @@ function createDCABotHelper<
       }
       const _id = this.startMethod('closeDealById')
       let stop = false
+      // Spec 242 — a signal below its minimum profit while a limit close is
+      // running changes nothing: checked before the running close's timer is
+      // dropped, or that close would never be re-priced or sent to market.
+      if (
+        checkProfit &&
+        this.closeExecutionContext?.has(dealId) &&
+        !this.closeReplacements?.has(dealId)
+      ) {
+        const running = this.getDeal(dealId)
+        if (
+          running &&
+          !(await this.checkMinTp(
+            running,
+            running.deal.symbol.symbol,
+            sl ? 'sl' : 'tp',
+          ))
+        ) {
+          this.endMethod(_id)
+          return this.handleDebug(`Deal ${dealId} not fit min profit`)
+        }
+      }
       await this.clearDealTimer(dealId)
       this.handleLog(`Сlose deal ${dealId}`)
       let findDeal = this.getDeal(dealId)
@@ -10012,6 +10046,9 @@ function createDCABotHelper<
         ))
       ) {
         this.endMethod(_id)
+        // A re-placement whose profit fell below the minimum: its order is
+        // already off the book, so no close is in progress any more.
+        this.endCloseExecution(dealId)
         return this.handleDebug(`Deal ${dealId} not fit min profit`)
       }
 
@@ -10037,6 +10074,9 @@ function createDCABotHelper<
         this.handleLog(
           `Deal ${dealId} held for a token ratio change. Skip automatic close (${closeTrigger ?? 'no trigger'})`,
         )
+        if (this.closeReplacements?.has(dealId)) {
+          this.endCloseExecution(dealId)
+        }
         this.endMethod(_id)
         return
       }
@@ -10767,6 +10807,11 @@ function createDCABotHelper<
                         // sent every close-by-limit to market after ~10 s.
                         const ctx = this.closeExecutionContext?.get(dealId)
                         const execution = ctx?.execution
+                        if (ctx) {
+                          ctx.orderId =
+                            result.clientOrderId ?? tpOrder.newClientOrderId
+                          this.persistExecutionState(dealId)
+                        }
                         const plan = closeTimerPlan({
                           elapsedMs: Date.now() - (ctx?.startedAt ?? Date.now()),
                           repriceSec:
@@ -10784,7 +10829,9 @@ function createDCABotHelper<
                           clearTimeout(dealTimer.limitTimer)
                           dealTimer.limitTimer = null
                         }
-                        if (plan.action !== 'none') {
+                        // A market order is not re-priced: it fills, or the
+                        // venue ends it (`armLostClose`).
+                        if (plan.action !== 'none' && !forceMarket) {
                           dealTimer.limitTimer = setTimeout(
                             () =>
                               this.checkTPOrder(
@@ -13150,7 +13197,32 @@ function createDCABotHelper<
         if (!recheck) {
           this.tpRecheckAttempts?.delete(id)
         }
-        if (this.hyperliquid && +(find?.executedQty || '0') > 0) {
+        // Spec 242 §4.3 — a running limit close. Its timer fires once, so a
+        // part-filled order must be acted on here or it is never re-priced nor
+        // sent to market.
+        const running = this.closeExecutionContext?.get(dealId)
+        const partFilled =
+          !!find &&
+          find.status !== 'FILLED' &&
+          (find.status === 'PARTIALLY_FILLED' || +(find.executedQty || '0') > 0)
+        // Combo books a cancelled part fill as the close itself, and a
+        // Hyperliquid cancel answer can lag its fills: there a part-filled
+        // close keeps resting until its timeout.
+        if (
+          running &&
+          partFilled &&
+          !forceMarket &&
+          !recheck &&
+          (this.combo || this.hyperliquid)
+        ) {
+          this.armCloseTimer(dealId, id, closeType, reopen, checkProfit, true)
+          return
+        }
+        if (
+          !running &&
+          this.hyperliquid &&
+          +(find?.executedQty || '0') > 0
+        ) {
           this.handleLog(
             `Hyperliquid base order ${id} has partial fill ${find?.executedQty}, skip check`,
           )
@@ -13159,7 +13231,7 @@ function createDCABotHelper<
         if (
           find &&
           find.status !== 'FILLED' &&
-          find.status !== 'PARTIALLY_FILLED'
+          (find.status !== 'PARTIALLY_FILLED' || !!running)
         ) {
           this.handleLog(`${id} not filled. Create new one`)
           const findOtherTp = this.getOrdersByStatusAndDealId({ dealId }).find(
@@ -13178,10 +13250,31 @@ function createDCABotHelper<
           const cancelOrder =
             recheck && (find.status === 'CANCELED' || find.status === 'EXPIRED')
               ? find
-              : await this.cancelOrderOnExchange(find)
+              : running && !this.combo
+                ? // Not promoted: what filled is a partial take profit and the
+                  // rest keeps following the execution the close was given.
+                  await this.cancelOrderOnExchange(find, true, true, false)
+                : await this.cancelOrderOnExchange(find)
+          if (
+            running &&
+            cancelOrder?.status === 'CANCELED' &&
+            +cancelOrder.executedQty > 0 &&
+            +cancelOrder.executedQty >= +cancelOrder.origQty
+          ) {
+            // It filled in full under the cancel: that is the close.
+            cancelOrder.status = 'FILLED'
+          }
           if (cancelOrder?.status === 'FILLED') {
             this.tpRecheckAttempts?.delete(id)
             return this.handleUnknownOrder(cancelOrder)
+          }
+          if (
+            running &&
+            !this.combo &&
+            cancelOrder &&
+            +cancelOrder.executedQty > 0
+          ) {
+            await this.updatePartiallyFilledTP(cancelOrder)
           }
           // No answer about the old take profit: the venue refused the cancel
           // (busy, rate limit, lockout — `cancelOrderOnExchange` returns
@@ -28676,13 +28769,20 @@ function createDCABotHelper<
       st.sliceStartedAt = st.sliceStartedAt || Date.now()
       this.lastAddOrderId?.delete(dealId)
       const indexBefore = st.index
-      await this.addDealFunds(this.botId, dealId, {
-        qty: `${st.remaining}`,
-        asset: OrderSizeTypeEnum.base,
-        type: AddFundsTypeEnum.fixed,
-        useLimitPrice: chase,
-        ...(chase && limitPrice ? { limitPrice: `${limitPrice}` } : {}),
-      })
+      try {
+        await this.addDealFunds(this.botId, dealId, {
+          qty: `${st.remaining}`,
+          asset: OrderSizeTypeEnum.base,
+          type: AddFundsTypeEnum.fixed,
+          useLimitPrice: chase,
+          slice: true,
+          ...(chase && limitPrice ? { limitPrice: `${limitPrice}` } : {}),
+        })
+      } catch (err) {
+        this.handleWarn(
+          `Deal ${dealId} add funds slice failed: ${(err as Error)?.message ?? err}`,
+        )
+      }
       const current = this.entrySplits?.get(dealId)
       if (
         !current ||
@@ -28690,7 +28790,13 @@ function createDCABotHelper<
       ) {
         return
       }
-      current.orderId = this.lastAddOrderId?.get(dealId)
+      const sentId = this.lastAddOrderId?.get(dealId)
+      if (current.remaining > 0 && this.sliceNotPlaced(dealId, sentId)) {
+        this.stopEntryRun(dealId, 'the order was not accepted')
+        return
+      }
+      current.orderId = current.remaining > 0 ? sentId : undefined
+      this.persistExecutionState(dealId)
       this.handleLog(
         `Deal ${dealId} ${current.funds ? 'add funds' : 'split base order'}: slice ${current.index + 1}/${current.sizes.length} (${current.remaining}) ${chase ? `limit ${limitPrice}` : 'at market'}`,
       )
@@ -28707,6 +28813,55 @@ function createDCABotHelper<
           () => void this.repriceEntrySlice(dealId),
         )
       }
+    }
+
+    /**
+     * A slice the venue refused: it is neither held as an order nor filled, and
+     * no delayed retry is going to send it. Only then is it known not to buy
+     * or sell anything.
+     */
+    private sliceNotPlaced(dealId: string, id: string | undefined): boolean {
+      return (
+        !id ||
+        (!this.getOrderFromMap(id) &&
+          !this.processedFilled?.get(dealId)?.has(id) &&
+          ![...(this.quantRulesRetryTimers?.keys() ?? [])].some((k) =>
+            k.includes(id),
+          ))
+      )
+    }
+
+    /** Filled quantity of a slice that is no longer held as an open order. */
+    private async endedSlice(dealId: string, id: string) {
+      if (this.processedFilled?.get(dealId)?.has(id)) {
+        return { filled: true, executed: 0 }
+      }
+      const row = await this.findOwnOrder(id)
+      return {
+        filled: row?.status === 'FILLED',
+        executed: +(row?.executedQty ?? 0) || 0,
+      }
+    }
+
+    /** End a split base order / add-funds run and say what was not bought. */
+    private stopEntryRun(dealId: string, why: string) {
+      const st = this.entrySplits?.get(dealId)
+      const deal = this.getDeal(dealId)
+      if (!st || !deal) {
+        this.clearEntrySplit(dealId)
+        return
+      }
+      const left = +(
+        st.remaining + st.sizes.slice(st.index + 1).reduce((a, b) => a + b, 0)
+      ).toFixed(12)
+      this.clearEntrySplit(dealId)
+      this.handleLog(
+        `Deal ${dealId} ${st.funds ? 'add funds' : 'split base order'} stopped: ${why}; ${left} not ${st.side === 'BUY' ? 'bought' : 'sold'}`,
+      )
+      void this.postUserNotice(
+        entryRunEndedMessage(deal.deal.symbol, st, left, why),
+        deal.deal.symbol.symbol,
+      )
     }
 
     /** An add-funds slice filled. */
@@ -28743,10 +28898,28 @@ function createDCABotHelper<
         return st?.remaining ?? 0
       }
       const order = this.getOrderFromMap(st.orderId)
-      if (!order || order.status === 'FILLED') {
+      if (!order) {
+        // Off the book without the runner's cancel: filled, or ended by the
+        // venue / on the exchange. The latter leaves its rest to buy.
+        const ended = await this.endedSlice(dealId, st.orderId)
+        return ended.filled
+          ? null
+          : Math.max(0, +(st.remaining - ended.executed).toFixed(12))
+      }
+      if (order.status === 'FILLED') {
         return null
       }
       const cancelled = await this.cancelOrderOnExchange(order)
+      if (!cancelled) {
+        // The venue did not confirm the cancel: the slice may still rest, and
+        // sending it again could fill it twice. Ask again.
+        this.armEntryTimer(
+          dealId,
+          5_000,
+          () => void this.repriceEntrySlice(dealId),
+        )
+        return null
+      }
       const executed = +(cancelled?.executedQty ?? order.executedQty ?? 0) || 0
       if (cancelled?.status === 'FILLED') {
         const left = +(st.remaining - executed).toFixed(12)
@@ -29042,6 +29215,21 @@ function createDCABotHelper<
     ) {
       const dealId = `${d.deal._id}`
       const slicesLeft = Math.max(1, split.sizes.length - split.index)
+      const statuses: OrderStatusType[] = ['NEW', 'PARTIALLY_FILLED']
+      const held = split.orderId
+        ? await this.findOwnOrder(split.orderId)
+        : undefined
+      const open = this.getOrdersByStatusAndDealId({ dealId, status: statuses })
+      const stale =
+        Date.now() - split.updatedAt >
+        EXECUTION_STALE_MS + 2000 * (split.execution.sliceIntervalSec ?? 0)
+      const resting = open.some(
+        (o) =>
+          o.clientOrderId === split.orderId ||
+          (split.stage === 'entry'
+            ? o.typeOrder === TypeOrderEnum.dealRegular && !!o.addFundsId
+            : o.typeOrder === TypeOrderEnum.dealTP && !!o.reduceFundsId),
+      )
       if (split.stage === 'entry') {
         if (split.index === 0) {
           // The base order is still to fill; its re-placement reuses the plan.
@@ -29054,29 +29242,58 @@ function createDCABotHelper<
             remaining: split.sizes[0],
             sliceStartedAt: 0,
           })
+          if (d.deal.status === DCADealStatusEnum.open) {
+            if (stale) {
+              return this.dropStaleSplit(d, split)
+            }
+            // It filled while the bot was away.
+            this.onEntryBaseFilled(dealId)
+          }
           return
         }
-        let left = +split.sizes
-          .slice(split.index)
-          .reduce((a, b) => a + b, 0)
-          .toFixed(12)
-        const open = this.getOrdersByStatusAndDealId({ status: 'NEW', dealId }).filter(
-          (o) => o.typeOrder === TypeOrderEnum.dealRegular && !!o.addFundsId,
-        )
-        for (const o of open) {
+        // Nothing has worked this run for too long, or a run written before
+        // its order was recorded has none resting: it cannot be told from one
+        // that was refused or already bought. Never buy on a guess.
+        if ((stale || !split.orderId) && !resting) {
+          return this.dropStaleSplit(d, split)
+        }
+        let left =
+          (split.remaining ?? split.sizes[split.index] ?? 0) +
+          split.sizes.slice(split.index + 1).reduce((a, b) => a + b, 0)
+        // Only the run's own order: another pending addition is the user's.
+        const own = split.orderId
+          ? open.filter((o) => o.clientOrderId === split.orderId)
+          : open.filter(
+              (o) =>
+                o.typeOrder === TypeOrderEnum.dealRegular && !!o.addFundsId,
+            )
+        if (!own.length && held) {
+          left -= +held.executedQty || 0
+        }
+        for (const o of own) {
           const c = await this.cancelOrderOnExchange(o)
-          left -= +(c?.executedQty ?? 0) || 0
-          if (c?.status === 'CANCELED' && !(+(c.executedQty ?? 0) > 0)) {
+          if (!c) {
+            // Not confirmed off the book: a replacement could buy it twice.
+            return this.dropStaleSplit(d, split)
+          }
+          left -= +(c.executedQty ?? 0) || 0
+          if (c.status === 'FILLED') {
+            void this.handleUnknownOrder(c)
+          } else if (
+            c.status === 'CANCELED' &&
+            !(+(c.executedQty ?? 0) > 0)
+          ) {
             this.dropCanceledSliceEntry(dealId, o)
           }
         }
         const ed = await this.getExchangeInfo(d.deal.symbol.symbol)
+        left = +left.toFixed(12)
         if (!ed || !(left > 0)) {
           this.persistExecutionState(dealId)
           return
         }
         const sizes = planSplitSizes({
-          totalQty: +left.toFixed(12),
+          totalQty: left,
           slices: slicesLeft,
           step: ed.baseAsset.step,
           minQty: ed.baseAsset.minAmount,
@@ -29084,6 +29301,7 @@ function createDCABotHelper<
           price: split.triggerPrice,
         })
         ;(this.entrySplits ??= new Map()).set(dealId, {
+          ...(split.funds ? { funds: true } : {}),
           execution: split.execution,
           side: this.isLong ? 'BUY' : 'SELL',
           triggerPrice: split.triggerPrice,
@@ -29098,14 +29316,16 @@ function createDCABotHelper<
         this.armEntryTimer(dealId, 5_000, () => void this.placeEntrySlice(dealId))
         return
       }
+      if (stale && !resting) {
+        return this.dropStaleSplit(d, split)
+      }
       // Split close.
       this.allowToPlaceOrders.set(dealId, false)
-      const open = this.getOrdersByStatusAndDealId({ status: 'NEW', dealId }).filter(
+      for (const o of open.filter(
         (o) =>
           o.typeOrder === TypeOrderEnum.dealRegular ||
           o.typeOrder === TypeOrderEnum.dealTP,
-      )
-      for (const o of open) {
+      )) {
         const c = await this.cancelOrderOnExchange(o)
         if (c?.status === 'FILLED') {
           void this.handleUnknownOrder(c)
@@ -29155,6 +29375,39 @@ function createDCABotHelper<
       this.armSplitTimer(dealId, 5_000, () => void this.placeSplitSlice(dealId))
     }
 
+    /**
+     * A split left on the deal that nothing is working: end it instead of
+     * buying or selling on a decision this old, and say so.
+     */
+    private dropStaleSplit(
+      d: FullDeal<ExcludeDoc<Deal>>,
+      split: NonNullable<Deal['executionSplit']>,
+    ) {
+      const dealId = `${d.deal._id}`
+      this.clearEntrySplit(dealId, false)
+      this.clearSplitClose(dealId, false)
+      const left = +(
+        (split.remaining ?? split.sizes[split.index] ?? 0) +
+        split.sizes.slice(split.index + 1).reduce((a, b) => a + b, 0)
+      ).toFixed(12)
+      const why = 'the bot could not continue it after a restart'
+      this.handleLog(
+        `Deal ${dealId} ${split.stage} split order not resumed: ${why}`,
+      )
+      this.persistExecutionState(dealId)
+      void this.postUserNotice(
+        split.stage === 'entry'
+          ? entryRunEndedMessage(
+              d.deal.symbol,
+              { funds: split.funds, side: this.isLong ? 'BUY' : 'SELL' },
+              left,
+              why,
+            )
+          : closeExecutionEndedMessage(d.deal.symbol.symbol, why),
+        d.deal.symbol.symbol,
+      )
+    }
+
     private async resumeLimitClose(
       dealId: string,
       close: NonNullable<Deal['closeExecution']>,
@@ -29162,35 +29415,66 @@ function createDCABotHelper<
       const overdue =
         close.timeoutSec > 0 &&
         Date.now() - close.startedAt >= close.timeoutSec * 1000
+      // The close's own order, still on the book: keep it and only its timer
+      // is put back. A state written before the id was recorded is matched by
+      // the order placed since the close started.
+      const resting = this.getOrdersByStatusAndDealId({
+        dealId,
+        status: ['NEW', 'PARTIALLY_FILLED'],
+      }).find(
+        (o) =>
+          o.typeOrder === TypeOrderEnum.dealTP &&
+          !o.reduceFundsId &&
+          (close.orderId
+            ? o.clientOrderId === close.orderId
+            : +(o.transactTime ?? 0) >= close.startedAt - 1000),
+      )
+      const context = {
+        execution: {
+          mode: close.mode,
+          repriceSec: close.repriceSec,
+          timeoutSec: close.timeoutSec,
+          maxChasePerc: close.maxChasePerc ?? 0,
+        },
+        triggerPrice: close.triggerPrice,
+        startedAt: close.startedAt,
+        book: !!close.book,
+        ...(close.limitPrice ? { limitPrice: close.limitPrice } : {}),
+        ...(close.orderId ? { orderId: close.orderId } : {}),
+      }
+      if (!resting) {
+        // Its order is gone. Within the window that is the restart itself;
+        // older, the close was lost long ago and selling now would act on a
+        // decision the market has moved away from.
+        const row = close.orderId
+          ? await this.findOwnOrder(close.orderId)
+          : undefined
+        const lastSeen = Math.max(close.startedAt, +(row?.updateTime ?? 0) || 0)
+        if (Date.now() - lastSeen > EXECUTION_STALE_MS) {
+          ;(this.closeExecutionContext ??= new Map()).set(dealId, context)
+          this.giveUpCloseExecution(
+            dealId,
+            'its order is no longer on the exchange',
+          )
+          return
+        }
+      }
       this.handleLog(
         `Deal ${dealId} limit close resumed after restart${overdue ? ': past its timeout, closing at market' : ''}`,
       )
-      if (!overdue) {
-        ;(this.closeExecutionContext ??= new Map()).set(dealId, {
-          execution: {
-            mode: close.mode,
-            repriceSec: close.repriceSec,
-            timeoutSec: close.timeoutSec,
-            maxChasePerc: close.maxChasePerc ?? 0,
-          },
-          triggerPrice: close.triggerPrice,
-          startedAt: close.startedAt,
-          book: !!close.book,
-          ...(close.limitPrice ? { limitPrice: close.limitPrice } : {}),
-        })
-        ;(this.closeReplacements ??= new Set()).add(dealId)
+      ;(this.closeExecutionContext ??= new Map()).set(dealId, context)
+      if (resting && !overdue) {
+        this.closeExecutionContext.get(dealId)!.orderId = resting.clientOrderId
+        this.armCloseTimer(
+          dealId,
+          resting.clientOrderId,
+          CloseDCATypeEnum.closeByLimit,
+          true,
+          false,
+        )
+        return
       }
-      await this.closeDealById(
-        this.botId,
-        dealId,
-        overdue ? CloseDCATypeEnum.closeByMarket : CloseDCATypeEnum.closeByLimit,
-        undefined,
-        overdue,
-        undefined,
-        undefined,
-        // Spec 249 — back at the person's own price.
-        !overdue && close.limitPrice ? `${close.limitPrice}` : undefined,
-      )
+      await this.placeCloseAgain(dealId)
     }
 
     /**
@@ -29264,6 +29548,9 @@ function createDCABotHelper<
             triggerPrice: st.triggerPrice,
             startedAt: deal.deal.executionSplit?.startedAt ?? now,
             updatedAt: now,
+            remaining: st.remaining,
+            ...(st.orderId ? { orderId: st.orderId } : {}),
+            ...(entry && st === entry && entry.funds ? { funds: true } : {}),
           }
         : null
       const ctx = over ? undefined : this.closeExecutionContext?.get(dealId)
@@ -29279,6 +29566,7 @@ function createDCABotHelper<
               maxChasePerc: ctx.execution.maxChasePerc ?? 0,
               book: !!ctx.book,
               ...(ctx.limitPrice ? { limitPrice: ctx.limitPrice } : {}),
+              ...(ctx.orderId ? { orderId: ctx.orderId } : {}),
             }
           : null
       if (
@@ -29376,7 +29664,12 @@ function createDCABotHelper<
         // Gone, or this slice already filled and the next one is scheduled.
         return
       }
-      current.orderId = this.lastReduceOrderId?.get(dealId)
+      const sentId = this.lastReduceOrderId?.get(dealId)
+      if (current.remaining > 0 && this.sliceNotPlaced(dealId, sentId)) {
+        return this.closeRestOfSplit(dealId, e.sliceMode === 'market')
+      }
+      current.orderId = sentId
+      this.persistExecutionState(dealId)
       this.handleLog(
         `Deal ${dealId} split order: slice ${current.index + 1}/${current.sizes.length} (${current.remaining}) ${chase ? `limit ${limitPrice}` : 'at market'}`,
       )
@@ -29441,10 +29734,24 @@ function createDCABotHelper<
         return st?.remaining ?? 0
       }
       const order = this.getOrderFromMap(st.orderId)
-      if (!order || order.status === 'FILLED') {
+      if (!order) {
+        const ended = await this.endedSlice(dealId, st.orderId)
+        return ended.filled
+          ? null
+          : Math.max(0, +(st.remaining - ended.executed).toFixed(12))
+      }
+      if (order.status === 'FILLED') {
         return null
       }
       const cancelled = await this.cancelOrderOnExchange(order)
+      if (!cancelled) {
+        this.armSplitTimer(
+          dealId,
+          5_000,
+          () => void this.repriceSplitSlice(dealId),
+        )
+        return null
+      }
       if (cancelled?.status === 'FILLED') {
         void this.handleUnknownOrder(cancelled)
         return null
@@ -29475,18 +29782,45 @@ function createDCABotHelper<
           `Deal ${dealId} split order: slice ${st.index + 1} timed out; executing it at market`,
         )
         const indexBefore = st.index
+        this.lastReduceOrderId?.delete(dealId)
         await this.reduceDealFunds(this.botId, dealId, {
           qty: `${left}`,
           asset: OrderSizeTypeEnum.base,
           type: AddFundsTypeEnum.fixed,
           useLimitPrice: false,
         })
-        if (st.index === indexBefore && st.remaining > 0) {
-          st.orderId = this.lastReduceOrderId?.get(dealId)
+        if (
+          this.splitCloses?.get(dealId) === st &&
+          st.index === indexBefore &&
+          st.remaining > 0
+        ) {
+          const sentId = this.lastReduceOrderId?.get(dealId)
+          if (this.sliceNotPlaced(dealId, sentId)) {
+            return this.closeRestOfSplit(dealId, true)
+          }
+          st.orderId = sentId
+          this.persistExecutionState(dealId)
         }
         return
       }
       return this.placeSplitSlice(dealId)
+    }
+
+    /**
+     * A slice was refused. Nothing would ever move the split on, with the
+     * deal's orders blocked, so the ordinary close takes the rest: it re-sizes
+     * from the position and reports or restores when it is refused as well.
+     */
+    private closeRestOfSplit(dealId: string, market: boolean) {
+      const st = this.splitCloses?.get(dealId)
+      if (!st) {
+        return
+      }
+      st.orderId = undefined
+      this.handleLog(
+        `Deal ${dealId} split order: slice ${st.index + 1} was not accepted; closing the rest in one order`,
+      )
+      return this.finishSplitClose(dealId, market)
     }
 
     /** A slice finished through a cancel that reported it fully executed. */
@@ -30397,6 +30731,7 @@ function createDCABotHelper<
       }
       if (order.typeOrder === TypeOrderEnum.dealRegular) {
         await this.bookCanceledRegularFill(order)
+        this.dropCanceledAddFunds(order)
         return
       }
       if (order.typeOrder !== TypeOrderEnum.dealTP) {
@@ -30418,6 +30753,12 @@ function createDCABotHelper<
       }
       const executed = +order.executedQty
       const original = +order.origQty
+      if (
+        (!isFinite(executed) || executed <= 0) &&
+        this.armLostClose(order)
+      ) {
+        return
+      }
       if (!isFinite(executed) || executed <= 0) {
         // Nothing sold, so nothing to book — but if this bot did not ask for
         // the cancel, the deal has just lost its exit. Only the restart path
@@ -30455,6 +30796,186 @@ function createDCABotHelper<
         return
       }
       await this.updatePartiallyFilledTP(order)
+      this.armLostClose(order)
+    }
+
+    /**
+     * Spec 242/249 — the order of a running limit or chasing close went off the
+     * book and the bot did not ask for it (a cancel on the exchange, or the
+     * venue expiring it). Its re-price / market timer only acts on an order it
+     * can find, so the close would be left running with nothing resting.
+     * Returns true when the close will place its order again.
+     */
+    protected armLostClose(order: Order): boolean {
+      const dealId = `${order.dealId ?? ''}`
+      const ctx = this.closeExecutionContext?.get(dealId)
+      if (
+        !ctx ||
+        order.typeOrder !== TypeOrderEnum.dealTP ||
+        order.reduceFundsId ||
+        order.tpSlTarget ||
+        (ctx.orderId &&
+          ctx.orderId !== order.clientOrderId &&
+          order.type !== 'MARKET') ||
+        this.isOwnCancel(order.clientOrderId)
+      ) {
+        return false
+      }
+      ctx.lost = (ctx.lost ?? 0) + 1
+      if (ctx.lost > MAX_LOST_CLOSE_ORDERS) {
+        this.giveUpCloseExecution(
+          dealId,
+          `its order was taken off the exchange ${ctx.lost} times`,
+        )
+        return false
+      }
+      const delay = LOST_CLOSE_DELAY_MS * ctx.lost
+      this.handleLog(
+        `Deal ${dealId} close order ${order.clientOrderId} was ${order.status} on the exchange with ${order.executedQty} of ${order.origQty} filled, not by the bot. Placing the rest again in ${delay / 1000}s`,
+      )
+      this.setCloseTimer(dealId, delay, () => this.replaceLostClose(dealId))
+      return true
+    }
+
+    async replaceLostClose(dealId: string) {
+      const ctx = this.closeExecutionContext?.get(dealId)
+      const deal = this.getDeal(dealId)
+      if (!ctx || deal?.deal.status !== DCADealStatusEnum.open) {
+        return
+      }
+      const resting = this.getOrdersByStatusAndDealId({
+        dealId,
+        status: ['NEW', 'PARTIALLY_FILLED'],
+      }).some(
+        (o) => o.typeOrder === TypeOrderEnum.dealTP && !o.reduceFundsId,
+      )
+      if (resting) {
+        return
+      }
+      await this.placeCloseAgain(dealId)
+    }
+
+    /** Place a running limit close's order again, or the rest at market. */
+    private async placeCloseAgain(dealId: string) {
+      const ctx = this.closeExecutionContext?.get(dealId)
+      if (!ctx) {
+        return
+      }
+      const timeoutMs = (ctx.execution.timeoutSec ?? 0) * 1000
+      const overdue = timeoutMs > 0 && Date.now() - ctx.startedAt >= timeoutMs
+      // A limit close goes back at its own price, not at the market.
+      if (ctx.execution.mode === 'limit' && !ctx.limitPrice) {
+        ctx.limitPrice = ctx.triggerPrice
+        this.persistExecutionState(dealId)
+      }
+      const price =
+        !overdue && ctx.execution.mode === 'limit' ? ctx.limitPrice : undefined
+      ;(this.closeReplacements ??= new Set()).add(dealId)
+      await this.closeDealById(
+        this.botId,
+        dealId,
+        overdue ? CloseDCATypeEnum.closeByMarket : CloseDCATypeEnum.closeByLimit,
+        undefined,
+        overdue,
+        undefined,
+        undefined,
+        price ? `${price}` : undefined,
+      )
+      // A priced or market close does not read the mark.
+      this.closeReplacements?.delete(dealId)
+    }
+
+    private setCloseTimer(dealId: string, ms: number, fn: () => unknown) {
+      const timer = this.dealTimersMap.get(dealId) ?? {
+        limitTimer: null,
+        enterMarketTimer: null,
+      }
+      if (timer.limitTimer) {
+        clearTimeout(timer.limitTimer)
+      }
+      timer.limitTimer = setTimeout(() => void fn(), ms)
+      this.dealTimersMap.set(dealId, timer)
+    }
+
+    /** Watch a resting close order again until its next re-price or timeout. */
+    private armCloseTimer(
+      dealId: string,
+      orderId: string,
+      closeType: CloseDCATypeEnum,
+      reopen: boolean,
+      checkProfit: boolean,
+      timeoutOnly = false,
+    ) {
+      const ctx = this.closeExecutionContext?.get(dealId)
+      if (!ctx) {
+        return
+      }
+      const plan = closeTimerPlan({
+        elapsedMs: Date.now() - ctx.startedAt,
+        repriceSec: ctx.execution.repriceSec ?? 10,
+        timeoutSec: ctx.execution.timeoutSec ?? 0,
+        reprice: ctx.execution.mode === 'chase' && !timeoutOnly,
+      })
+      if (plan.action === 'none') {
+        return
+      }
+      this.setCloseTimer(dealId, plan.delayMs, () =>
+        this.checkTPOrder(
+          this.botId,
+          orderId,
+          dealId,
+          closeType,
+          reopen,
+          plan.action === 'market',
+          checkProfit,
+        ),
+      )
+    }
+
+    /** No limit close is in progress on this deal any more. */
+    private endCloseExecution(dealId: string) {
+      this.closeReplacements?.delete(dealId)
+      if (this.closeExecutionContext?.delete(dealId)) {
+        this.persistExecutionState(dealId)
+      }
+    }
+
+    private giveUpCloseExecution(dealId: string, why: string) {
+      this.endCloseExecution(dealId)
+      const symbol = this.getDeal(dealId)?.deal.symbol.symbol
+      this.handleLog(`Deal ${dealId} limit close ended: ${why}`)
+      void this.postUserNotice(
+        closeExecutionEndedMessage(symbol, why),
+        symbol,
+      )
+    }
+
+    /**
+     * An add-funds order cancelled on the exchange with nothing filled (spec
+     * 247: the user's to send again). Its pending entry goes with it, or the
+     * next reload buys it again. Not the base remainder's, which spec 111 owns.
+     */
+    private dropCanceledAddFunds(order: Order) {
+      const { dealId, addFundsId } = order
+      const deal = dealId ? this.getDeal(dealId) : undefined
+      if (
+        !deal ||
+        !addFundsId ||
+        +order.executedQty > 0 ||
+        this.isOwnCancel(order.clientOrderId)
+      ) {
+        return
+      }
+      const entry = (deal.deal.pendingAddFunds ?? []).find(
+        (p) => p.id === addFundsId,
+      )
+      if (!entry || entry.baseRemainder) {
+        return
+      }
+      this.handleLog(
+        `Add funds order ${order.clientOrderId} of deal ${dealId} was ${order.status} on the exchange with nothing filled. Removing it from the deal's pending additions`,
+      )
+      this.dropBaseRemainderEntry(deal, addFundsId)
     }
 
     /**
@@ -38879,7 +39400,7 @@ function createDCABotHelper<
           return
         }
       }
-      const { execution: _execution, ...orderSettings } = settings
+      const { execution: _execution, slice: _slice, ...orderSettings } = settings
       const addFundsId = v4()
       const order: Order = {
         symbol: deal.deal.symbol.symbol,
@@ -38916,6 +39437,13 @@ function createDCABotHelper<
       }
       this.handleDebug(`Add funds | create order ${order.clientOrderId}`)
       ;(this.lastAddOrderId ??= new Map()).set(dealId, order.clientOrderId)
+      const runner = this.entrySplits?.get(dealId)
+      if (runner && runner.index > 0 && settings.slice) {
+        // Written before the send: a restart right after it must find this
+        // order instead of buying the slice again.
+        runner.orderId = order.clientOrderId
+        this.persistExecutionState(dealId)
+      }
       if (settings.positionEntry) {
         this.notePositionEntrySent(dealId, order.clientOrderId)
       }

@@ -86,8 +86,10 @@ const make = (
     side: 'SELL',
   })
   bot.getOrdersByStatusAndDealId = () => opts.orders ?? []
+  const sent = new Set<string>()
   bot.getOrderFromMap = (id: string) =>
-    (opts.orders ?? []).find((o) => o.clientOrderId === id)
+    (opts.orders ?? []).find((o) => o.clientOrderId === id) ??
+    (sent.has(id) ? { clientOrderId: id, status: 'NEW' } : undefined)
   bot.cancelOrderOnExchange = async (o: any) => {
     calls.cancelled.push(o.clientOrderId)
     return { ...o, status: 'CANCELED', executedQty: o.executedQty ?? '0' }
@@ -96,11 +98,13 @@ const make = (
   let n = 0
   bot.reduceDealFunds = async (_b: string, _d: string, s: any) => {
     calls.reduce.push(s)
-    bot.lastReduceOrderId = new Map([['d1', `R${++n}`]])
+    sent.add(`R${++n}`)
+    bot.lastReduceOrderId = new Map([['d1', `R${n}`]])
   }
   bot.addDealFunds = async (_b: string, _d: string, s: any) => {
     calls.add.push(s)
-    bot.lastAddOrderId = new Map([['d1', `A${++n}`]])
+    sent.add(`A${++n}`)
+    bot.lastAddOrderId = new Map([['d1', `A${n}`]])
   }
   bot.closeDealById = async (...args: any[]) => {
     calls.close.push(args)
@@ -512,8 +516,8 @@ describe('spec 242 — persisted state and restart resume', () => {
       sizes: [0.25, 0.25, 0.25, 0.25],
       index: 2,
       triggerPrice: 100,
-      startedAt: 1,
-      updatedAt: 1,
+      startedAt: Date.now(),
+      updatedAt: Date.now(),
     }
     await bot.resumeExecutionState()
     expect(calls.cancelled).to.deep.equal(['TP9'])

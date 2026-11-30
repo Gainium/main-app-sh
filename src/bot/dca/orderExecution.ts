@@ -706,3 +706,19 @@ export const fundsExecutionError = (
   }
   return null
 }
+
+/** Shown when a limit / chasing close ends without closing the deal. */
+export const closeExecutionEndedMessage = (
+  symbol: string | undefined,
+  why: string,
+) =>
+  `The close of your ${symbol ?? ''} deal stopped before it finished: ${why}. The rest of the position is still open. Close the deal again if you still want to close it.`
+
+/** Shown when a split base order / add-funds run ends before it is complete. */
+export const entryRunEndedMessage = (
+  symbol: { symbol: string; baseAsset?: string },
+  run: { funds?: boolean; side: 'BUY' | 'SELL' },
+  left: number,
+  why: string,
+) =>
+  `${run.funds ? 'Adding funds' : 'The split base order'} on ${symbol.symbol} stopped: ${why}. ${left} ${symbol.baseAsset ?? ''} was not ${run.side === 'BUY' ? 'bought' : 'sold'}. Add funds again if you still want it.`

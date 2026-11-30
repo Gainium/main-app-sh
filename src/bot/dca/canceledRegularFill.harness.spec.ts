@@ -357,6 +357,10 @@ describe('part-filled dealRegular cancelled by the venue (spec 216)', () => {
       const order = canceled({ executedQty: '0' })
       const bot: any = buildBot(deal, [...ENTRY_ROWS, order])
       await bot.processCanceledOrder(order, order.updateTime, false)
+      // Nothing is booked. Its pending entry goes (main-app spec 249 §2a.5):
+      // the next reload would send the cancelled addition again.
+      expect(deal.pendingAddFunds).to.deep.equal([])
+      deal.pendingAddFunds = [{ id: ADD_ID }]
       untouched(deal, bot)
     })
 
