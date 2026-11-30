@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.136.49] - 2026-11-30
+
+### Fixed
+
+- A take profit held outside the exchange's price band now shows its new quantity after the position grows and the bot reloads, instead of the size it was first held at
+
 ## [1.136.48] - 2026-11-29
 
 ### Fixed
