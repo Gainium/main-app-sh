@@ -295,6 +295,51 @@ describe('a close refusal naming the position direction (spec 075)', () => {
   beforeEach(() => useEmptyCooldownStore())
   afterEach(() => releaseCooldownStore())
 
+  // Specs 242/249 §2a: a refused limit close leaves no close running,
+  // whichever way the refusal is handled.
+  describe('a refused limit close leaves no running close on the deal', () => {
+    const run = async (how: string) => {
+      const bot: any = buildBot({ refusal: FUNDING_REFUSAL })
+      if (how === 'fate unconfirmed') {
+        bot.futures = false
+        bot.currentDealFeeIsThirdAssetOnly = () => true
+        bot.isFeeSizingRejection = () => true
+        bot.runFeeSizingFallback = async () => ({ fateUnconfirmed: true })
+      }
+      if (how === 'trailing retry') {
+        bot.handleTrailingCloseRefusal = async () => true
+      }
+      if (how === 'nothing placed') {
+        bot.sendGridToExchange = async () => undefined
+      }
+      const deal = bot.getDeal(DEAL_ID).deal
+      deal.closeExecution = { mode: 'chase' }
+      bot.getAggregatedSettings = async () => ({
+        dealCloseCondition: 'techInd',
+        closeDealType: CloseDCATypeEnum.closeByLimit,
+      })
+      await bot.closeDealById(
+        BOT_ID,
+        DEAL_ID,
+        CloseDCATypeEnum.closeByLimit,
+        false,
+        false,
+        false,
+        false,
+      )
+      expect(bot.closeExecutionContext.has(DEAL_ID)).to.equal(false)
+      expect(deal.closeExecution).to.equal(null)
+    }
+    for (const how of [
+      'refused',
+      'fate unconfirmed',
+      'trailing retry',
+      'nothing placed',
+    ]) {
+      it(how, () => run(how))
+    }
+  })
+
   describe('§4.3 the position-already-closed branch is taken', () => {
     it('books the deal closed instead of reporting a terminal refusal', async () => {
       const bot: any = buildBot({ refusal: DIRECTION_REFUSAL })

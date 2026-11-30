@@ -10514,6 +10514,10 @@ function createDCABotHelper<
                 }
                 realFeeFateUnconfirmed = !!fallback.fateUnconfirmed
               }
+              if (!result) {
+                // Spec 242 — nothing was placed, so no limit close is running.
+                this.endCloseExecution(dealId)
+              }
               if (result) {
                 if (
                   typeof result === 'string' &&
@@ -10774,15 +10778,15 @@ function createDCABotHelper<
                       // here would rest a second full-size take-profit on top
                       // of it — the §8 item 3 double close the fallback's own
                       // check exists to prevent.
+                      //
+                      // Spec 242 — however the refusal is handled below, no
+                      // limit close is in progress any more.
+                      this.endCloseExecution(dealId)
                       if (realFeeFateUnconfirmed) {
                         this.handleDebug(
                           `close refused | deal ${dealId} (${symbol.pair}) not restoring: real-fee close ${realFeeOrder.newClientOrderId} may be live on the venue`,
                         )
                       } else if (!retrying) {
-                        // Spec 242 — the close was refused and the deal stays
-                        // open: no limit close is in progress any more.
-                        this.closeExecutionContext?.delete(dealId)
-                        this.persistExecutionState(dealId)
                         await this.restoreOrReportRefusedClose(
                           dealId,
                           symbol.pair,
