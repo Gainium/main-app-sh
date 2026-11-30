@@ -5,6 +5,7 @@ import {
   exchangeInfoMissingStopMessage,
   startFailedMessage,
 } from './userNotice'
+import type { StartContext, StartOutcome } from './startHooks'
 import { isKeyPermissionRefusal } from './authGuard'
 import { isPositionAlreadyClosedReason } from './positionAlreadyClosed'
 import { heldAgainst } from './dca/opposingNetPosition'
@@ -2930,31 +2931,88 @@ function createBotHelper<
      *
      * If bot status not range - if working shift not started - run new working shift, save changes to db, send update vie {@link BotHelper#ioUpdate}  <br />
      */
-    async start(): Promise<void> {
+    async start(restart = false): Promise<void> {
       const _id = this.startMethod('start')
       this.finishLoad = false
       this.clearClassProperties(undefined, true)
-      const data = await this.loadData()
+      const ctx: StartContext = {
+        restart: restart || this.restartProcess,
+        skipAvailable: false,
+        serviceRestart: false,
+        ignoreRestartStats: false,
+        startedAt: +new Date(),
+        loadMs: 0,
+      }
+      // Anything `loadData` throws must not escape: the bot's restart would
+      // never be accounted for.
+      let refusedByLoad: void | boolean = undefined
+      let loadFailed = false
+      let loadError: unknown
+      try {
+        refusedByLoad = await this.loadData()
+      } catch (e) {
+        loadFailed = true
+        loadError = e
+      }
+      ctx.loadMs = +new Date() - ctx.startedAt
       // Read before the "Last balance change not set" downgrade below clears
       // it: a bot brought back by a service restart is never refused.
       const serviceRestartAtEntry = !!this.serviceRestart
-      if (data) {
+      ctx.serviceRestart = serviceRestartAtEntry
+      let ended = false
+      const end = async (outcome: StartOutcome) => {
+        if (ended) {
+          return
+        }
+        ended = true
+        await this.onStartEnd(ctx, outcome)
+      }
+      const notRunning = async (outcome: StartOutcome) => {
         this.serviceRestart = false
         this.finishLoad = true
+        await end(outcome)
         this.endMethod(_id)
+      }
+      if (loadFailed) {
+        // Not `notRunning`: the data is half-loaded, so the bot must stay
+        // inert.
+        this.serviceRestart = false
+        const reason = (loadError as Error)?.message ?? `${loadError}`
+        await end('loadError')
+        this.handleErrors(
+          `Get error during bot load ${reason}`,
+          'start',
+          '',
+          false,
+          false,
+          false,
+        )
+        if (!serviceRestartAtEntry) {
+          await this.reportUserRefusal(startFailedMessage(reason))
+        }
+        this.endMethod(_id)
+        return
+      }
+      if (refusedByLoad) {
+        await notRunning('notStarted')
+        // On a reload the book may still rest on the venue while
+        // `clearClassProperties()` above has emptied `this.orders`, so
+        // `stop()` would cancel nothing and close the bot with its orders
+        // live. Re-read them and sweep NEW + part-filled, as every other
+        // automatic stop does (spec 236).
+        if (ctx.restart || this.restart) {
+          await this.loadRestingOrdersForClose()
+          return await this.stop(true)
+        }
         return await this.stop()
       }
       if (this.data?.status === BotStatusEnum.archive) {
-        this.serviceRestart = false
-        this.finishLoad = true
-        this.endMethod(_id)
+        await notRunning('notStarted')
         return await this.stop()
       }
       if (this.data?.exchangeUnassigned) {
         this.handleErrors(`Bot exchange unassigned. Bot will stop`, 'start')
-        this.serviceRestart = false
-        this.finishLoad = true
-        this.endMethod(_id)
+        await notRunning('exchangeUnassigned')
         return await this.stop()
       }
       if (
@@ -2966,9 +3024,11 @@ function createBotHelper<
           `Bot cannot run in hedge mode. Bot will stop`,
           'start',
         )
-        this.serviceRestart = false
-        this.finishLoad = true
-        this.endMethod(_id)
+        await notRunning('notStarted')
+        return await this.stop()
+      }
+      if (!(await this.approveStart(ctx))) {
+        await notRunning('refused')
         return await this.stop()
       }
       try {
@@ -3016,6 +3076,8 @@ function createBotHelper<
         await this.fillExchangeInfo()
 
         await this.loadOrders()
+        ctx.loadMs = +new Date() - ctx.startedAt
+        this.onStartLoaded(ctx)
         await this.getUserFees()
         await this.generateGrids()
         if (this.data?.initialPrice) {
@@ -3062,8 +3124,7 @@ function createBotHelper<
             await this.updateData({ status: this.data.status })
             this.emit('bot settings update', { status: this.data.status })
             this.ignoreErrors = false
-            this.finishLoad = true
-            this.endMethod(_id)
+            await notRunning('pairsMissing')
             return
           }
           this.ignoreErrors = false
@@ -3088,9 +3149,7 @@ function createBotHelper<
             activeOrders + thisActiveOrders > (ed?.maxOrders || 0) &&
             !this.data?.paperContext
           ) {
-            this.serviceRestart = false
-            this.finishLoad = true
-            this.endMethod(_id)
+            await notRunning('limitsExceeded')
             return this.handleErrors(
               `This bot cannot run, due to max amout of orders on this symbol.\nMax amount - ${ed?.maxOrders}, active orders - ${activeOrders}, this bot orders - ${thisActiveOrders}`,
               'start()',
@@ -3103,11 +3162,11 @@ function createBotHelper<
         // clears it when the edit asks for a new start order.
         if (
           !this.restart &&
-          !this.restartProcess &&
+          !ctx.restart &&
           !serviceRestartAtEntry &&
           (await this.refuseStartBelowMinimumBudget())
         ) {
-          this.endMethod(_id)
+          await notRunning('limitsExceeded')
           return
         }
         if (checkStartCondition) {
@@ -3152,8 +3211,10 @@ function createBotHelper<
           this.serviceRestart = false
         }
         this.finishLoad = true
+        await end('started')
       } catch (e) {
         this.serviceRestart = false
+        await end('failed')
         this.handleErrors(
           `Get error during bot start`,
           'start',
@@ -3172,6 +3233,57 @@ function createBotHelper<
       this.finishLoad = true
       this.secondRestart = false
       this.endMethod(_id)
+    }
+    /**
+     * May this start go ahead? Asked once the bot's data is loaded and before
+     * anything is placed. An override that answers no tells the user why.
+     */
+    protected async approveStart(_ctx: StartContext): Promise<boolean> {
+      return true
+    }
+
+    /** The bot's data and orders are loaded; its work is not restored yet. */
+    protected onStartLoaded(_ctx: StartContext): void {
+      return
+    }
+
+    /** The start is over. Called exactly once per `start()`. */
+    protected async onStartEnd(
+      _ctx: StartContext,
+      _outcome: StartOutcome,
+    ): Promise<void> {
+      return
+    }
+
+    /**
+     * Put the bot's resting orders (NEW / PARTIALLY_FILLED) back in the
+     * in-memory book from the database, so a stop that follows a refused reload
+     * can cancel them. Same order set loadOrders() tracks: swap orders are
+     * `swapAssetData`'s, liquidation/br rows are never cancelled by a bot.
+     */
+    private async loadRestingOrdersForClose() {
+      const rows = await this._loadOrders(
+        {
+          botId: this.botId,
+          status: { $in: ['NEW', 'PARTIALLY_FILLED'] },
+          typeOrder: {
+            $nin: [
+              TypeOrderEnum.swap,
+              TypeOrderEnum.liquidation,
+              TypeOrderEnum.br,
+            ],
+          },
+        },
+        true,
+      )
+      for (const o of rows) {
+        this.setOrder({ ...o }, false)
+      }
+      if (rows.length) {
+        this.handleLog(
+          `Start refused on reload: ${rows.length} resting order(s) loaded to cancel`,
+        )
+      }
     }
     /**
      * Entry price the close leg of `data.position` is valued against (spec 099).

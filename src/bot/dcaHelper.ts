@@ -232,6 +232,7 @@ import {
   stopFailedMessage,
   stoppingNoticeMessage,
 } from './userNotice'
+import type { StartContext, StartOutcome } from './startHooks'
 import { isTimerRunAllowed, shiftToAllowedWeekday } from './timerWeekdays'
 import { dealRefPrice, withoutUnusableAvgPrice } from './dealRefPrice'
 import DCAUtils from './dca/utils'
@@ -33758,7 +33759,7 @@ function createDCABotHelper<
       reload = false,
       restart = false,
       realStatus?: BotStatusEnum,
-      _skipAvailable?: boolean,
+      skipAvailable?: boolean,
     ): Promise<void> {
       const _id = this.startMethod('start')
       if (this.botId && this.db) {
@@ -33768,21 +33769,82 @@ function createDCABotHelper<
       this.startTime = +new Date()
       this.clearClassProperties(undefined, true)
 
-      const data = await this.loadData(
-        (data: DCABotSchema) => data.deals.active > 0,
-        realStatus,
-      )
+      const ctx: StartContext = {
+        restart,
+        skipAvailable: !!skipAvailable,
+        serviceRestart: false,
+        ignoreRestartStats: false,
+        startedAt: +new Date(),
+        loadMs: 0,
+      }
+      // Anything `loadData` throws must not escape: the bot would stay locked
+      // and its restart would never be accounted for.
+      let refusedByLoad: void | boolean = undefined
+      let loadFailed = false
+      let loadError: unknown
+      try {
+        refusedByLoad = await this.loadData(
+          (data: DCABotSchema) => data.deals.active > 0,
+          realStatus,
+        )
+      } catch (e) {
+        loadFailed = true
+        loadError = e
+      }
+      ctx.loadMs = +new Date() - ctx.startedAt
       const wasServiceRestart = !!this.serviceRestart
+      ctx.serviceRestart = wasServiceRestart
+      ctx.ignoreRestartStats = this.ignoreRestartStats
       this.ignoreRestartStats = false
       const unlock = async () => {
         if (this.botId && this.db) {
           await this.db.updateData({ _id: this.botId }, { locked: false })
         }
       }
-      if (data) {
+      let ended = false
+      const end = async (outcome: StartOutcome) => {
+        if (ended) {
+          return
+        }
+        ended = true
+        await this.onStartEnd(ctx, outcome)
+      }
+      const notRunning = async (outcome: StartOutcome) => {
         this.serviceRestart = false
         this.loadingComplete = true
         this.finishLoad = true
+        this.reload = false
+        this.keepOrders = false
+        await unlock()
+        await end(outcome)
+        this.endMethod(_id)
+      }
+      if (loadFailed) {
+        // Deliberately neither `notRunning` nor `stop()`: the data is
+        // half-loaded, so flipping `finishLoad` / `loadingComplete` would let
+        // the bot act on partial state.
+        this.serviceRestart = false
+        this.reload = false
+        this.keepOrders = false
+        const reason = (loadError as Error)?.message ?? `${loadError}`
+        await end('loadError')
+        this.handleErrors(
+          `Get error during bot load ${reason}`,
+          'start',
+          '',
+          false,
+          false,
+          false,
+        )
+        logger.error(loadError)
+        if (!wasServiceRestart) {
+          await this.reportUserRefusal(startFailedMessage(reason))
+        }
+        await unlock()
+        this.endMethod(_id)
+        return
+      }
+      if (refusedByLoad) {
         // `loadData` refused to start (pre-start position checks: leverage,
         // margin type or side of an existing venue position disagrees with the
         // settings). It has already reported the reason, but the bot is now
@@ -33803,8 +33865,7 @@ function createDCABotHelper<
             type: MessageTypeEnum.warning,
           })
         }
-        await unlock()
-        this.endMethod(_id)
+        await notRunning('notStarted')
         return await this.stop()
       }
       if (this.data) {
@@ -33817,19 +33878,16 @@ function createDCABotHelper<
         this.setStatsTimer()
       }
       if (this.data?.status === BotStatusEnum.archive) {
-        this.loadingComplete = true
-        this.serviceRestart = false
-        this.finishLoad = true
-        this.endMethod(_id)
+        await notRunning('notStarted')
         return await this.stop()
       }
       if (this.data?.exchangeUnassigned) {
         this.handleErrors(`Bot exchange unassigned. Bot will stop`, 'start')
-        this.loadingComplete = true
-        this.serviceRestart = false
-        this.finishLoad = true
-        await unlock()
-        this.endMethod(_id)
+        await notRunning('exchangeUnassigned')
+        return await this.stop()
+      }
+      if (!(await this.approveStart(ctx))) {
+        await notRunning('refused')
         return await this.stop()
       }
       try {
@@ -33942,14 +34000,21 @@ function createDCABotHelper<
                 await this.updateData({ status: this.data.status })
                 this.emit('bot settings update', { status: this.data.status })
                 this.ignoreErrors = false
-                this.finishLoad = true
-                this.endMethod(_id)
+                await notRunning('pairsMissing')
+                this.loadingComplete = false
                 return
               }
             }
           }
         }
         this.loadingComplete = true
+        ctx.loadMs = +new Date() - ctx.startedAt
+        this.onStartLoaded(ctx)
+        // Arm the user-stream reconciliation sweep before the drain, not only
+        // inside `runAfterLoading()`: that arms after every deferred item, and
+        // one rejecting item would leave the bot without fill recovery.
+        // Re-arming clears the previous timer.
+        this.startConsumerHeartbeat()
         await this.runAfterLoading()
         // Publish the open status BEFORE restoreWork. On a user start
         // restoreWork cancels and re-places the resting orders of every open
@@ -33989,10 +34054,11 @@ function createDCABotHelper<
         // split order or limit close a previous run left in progress.
         await this.resumeExecutionState()
         this.startPriceTimer()
-        this.startConsumerHeartbeat()
         this.finishLoad = true
+        await end('started')
       } catch (e) {
         this.serviceRestart = false
+        await end('failed')
         this.handleErrors(
           `Get error during bot start ${(e as Error)?.message}`,
           'start',
@@ -34017,6 +34083,27 @@ function createDCABotHelper<
       this.keepOrders = false
       await unlock()
       this.endMethod(_id)
+    }
+
+    /**
+     * May this start go ahead? Asked once the bot's data is loaded and before
+     * anything is placed. An override that answers no tells the user why.
+     */
+    protected async approveStart(_ctx: StartContext): Promise<boolean> {
+      return true
+    }
+
+    /** The bot's data and orders are loaded; its work is not restored yet. */
+    protected onStartLoaded(_ctx: StartContext): void {
+      return
+    }
+
+    /** The start is over. Called exactly once per `start()`. */
+    protected async onStartEnd(
+      _ctx: StartContext,
+      _outcome: StartOutcome,
+    ): Promise<void> {
+      return
     }
 
     async afterBotStop() {

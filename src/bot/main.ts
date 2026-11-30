@@ -4949,7 +4949,7 @@ class MainBot<T extends IMainBot> {
     event = 'Bot warning',
     subType?: string,
   ): Promise<void> {
-    if (this.ignoreErrors) {
+    if (this.ignoreErrors || !this.shouldProceed()) {
       return
     }
     this.pushLogs(reason, 'warning')
