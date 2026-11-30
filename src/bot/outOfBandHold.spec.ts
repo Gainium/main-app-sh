@@ -307,6 +307,37 @@ describe('spec 264: orders outside a known price band are held, not re-sent', ()
     ])
   })
 
+  it('a held take profit re-sized at the same price republishes its new quantity', async () => {
+    const market = { price: 385 }
+    await makeBot(refuseBand, market).sendOrderToExchange(sell(LEVELS[0]), true)
+    const bot = makeBot(refuseBand, market)
+    // DCA and Combo opt their take profit in
+    bot.holdsTakeProfitOutOfBand = (o: Row) =>
+      o.typeOrder === TypeOrderEnum.dealTP
+    const tp = (origQty: string): Row => ({
+      ...sell(LEVELS[2]),
+      typeOrder: TypeOrderEnum.dealTP,
+      minigridId: undefined,
+      origQty,
+    })
+    expect(await bot.sendOrderToExchange(tp('0.15'), true)).to.match(/^Held: /)
+    expect(bot.published[bot.published.length - 1][0].qty).to.equal(0.15)
+    const since = [...bot.outOfBandOrders.values()][0].since
+
+    // a reload re-plans the take profit for the whole, larger position
+    expect(await bot.sendOrderToExchange(tp('0.48'), true)).to.match(/^Held: /)
+    expect(bot.venueCalls).to.have.length(0)
+    expect(bot.outOfBandOrders.size).to.equal(1)
+    const last = bot.published[bot.published.length - 1]
+    expect(last.map((h: Row) => h.qty)).to.deep.equal([0.48])
+    expect([...bot.outOfBandOrders.values()][0].since).to.equal(since)
+
+    // an unchanged re-hold publishes nothing new
+    const count = bot.published.length
+    await bot.sendOrderToExchange(tp('0.48'), true)
+    expect(bot.published).to.have.length(count)
+  })
+
   it('an order inside the band goes to the venue as before', async () => {
     const market = { price: 385 }
     await makeBot(refuseBand, market).sendOrderToExchange(sell(LEVELS[0]), true)
