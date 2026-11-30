@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.136.56] - 2026-11-30
+
+### Fixed
+
+- A limit or chasing close the exchange refuses no longer stays marked as running on the deal
+
 ## [1.136.55] - 2026-11-30
 
 ### Fixed
