@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.136.51] - 2026-11-30
+
+### Fixed
+
+- A take profit that adaptive close placed below the deal's size, because the free balance was short at the time, is now re-sized once the balance can fund more. Before, it stayed undersized for as long as the deal was open.
+
 ## [1.136.50] - 2026-11-30
 
 ### Fixed
