@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-require-imports */
 process.env.NODE_ENV = 'testing'
 
 /**

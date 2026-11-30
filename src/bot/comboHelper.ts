@@ -133,6 +133,7 @@ import {
   venueShortfallMessage,
   type GridShortfallHold,
 } from './combo/gridShortfallHold'
+import { orderPassedLevels } from './combo/passedLevelOrder'
 import {
   dealFreeFunds,
   fitLevelsToVenueMinimum,
@@ -217,6 +218,8 @@ function createComboBotHelper<
      * is a fill still queued behind the one being processed.
      */
     private comboGridFillsTaken: Map<string, number> = new Map()
+    /** Spec 336: passed levels waiting for a nearer one, by minigrid. */
+    private gridHeldBehind: Map<string, Set<string>> = new Map()
     private usedOrderId: Map<string, Set<string>> = new Map()
     /** Spec `120`: `closeDealById` calls in progress, per deal. */
     private closesRunning: Map<string, number> = new Map()
@@ -3370,6 +3373,12 @@ function createComboBotHelper<
       }
       minigrid.schema.profit.totalUsd -= tr?.offPairFeeUsd ?? 0
 
+      // The ladder as this fill finds it (spec 336).
+      const cursor = {
+        price: minigrid.schema.lastPrice,
+        side: minigrid.schema.lastSide,
+        time: +(minigrid.schema.updateTime ?? 0) || 0,
+      }
       minigrid.schema.updateTime = order.updateTime
       if (deal) {
         deal.deal.profit.total += total
@@ -3425,7 +3434,10 @@ function createComboBotHelper<
         })
       }
       const side = order.side === 'BUY' ? OrderSideEnum.buy : OrderSideEnum.sell
-      const rebuildAt = async (lastPrice: number): Promise<Grid[]> =>
+      const rebuildAt = async (
+        lastPrice: number,
+        lastSide: OrderSideEnum = side,
+      ): Promise<Grid[]> =>
         (
           (await this.generateGridsOnPrice(
             {
@@ -3438,7 +3450,7 @@ function createComboBotHelper<
               _budget: minigrid.schema.settings.budget,
               _lastPrice: lastPrice,
               _initialPriceStart: minigrid.schema.initialPrice,
-              _side: side,
+              _side: lastSide,
               all: true,
               profitCurrency: settings.futures
                 ? 'quote'
@@ -3477,6 +3489,7 @@ function createComboBotHelper<
       if (isLatest) {
         // Spec `116`: orders placed after this fill were not on the book when
         // its price traded, so the rebuild must not count them as filled.
+        // Spec `336`: neither must it count levels that were never sent.
         const level = reanchorLevelAfterFill({
           rebuilt: grids,
           levels: minigrid.initialGrids,
@@ -3497,13 +3510,25 @@ function createComboBotHelper<
             })),
           side,
           filledAt: order.updateTime,
+          before:
+            cursor.price && cursor.side
+              ? await rebuildAt(cursor.price, cursor.side)
+              : undefined,
+          onBook: (g) =>
+            this.minigridLevelOnBook(
+              minigrid,
+              g,
+              cursor.time,
+              +order.updateTime,
+              order,
+            ),
         })
         const anchor = minigrid.initialGrids.find((l) => l.number === level)
         if (anchor) {
           anchorPrice =
             side === OrderSideEnum.buy ? anchor.price.buy : anchor.price.sell
           this.handleLog(
-            `Minigrid ${minigrid.schema._id} rebuilt at level ${anchor.number} (${anchorPrice}) after ${order.clientOrderId}: orders placed after the fill did not fill`,
+            `Minigrid ${minigrid.schema._id} rebuilt at level ${anchor.number} (${anchorPrice}) after ${order.clientOrderId}: levels between were not on the book when it filled`,
           )
           grids = await rebuildAt(anchorPrice)
           // The filled order's level is free again; let the diff re-place it.
@@ -3595,6 +3620,14 @@ function createComboBotHelper<
               )
               .slice(0, count)
           }
+        }
+        // Spec 336: levels held back behind this one were never sent, so they
+        // are not part of the previous book; the diff sends the next one.
+        const held = this.gridHeldBehind
+        if (held.size) {
+          prev = prev.filter(
+            (g) => !held.get(`${g.minigridId}`)?.has(gridLevelKey(g)),
+          )
         }
         toPlace = await this.findDiffCombo(
           [
@@ -4218,6 +4251,7 @@ function createComboBotHelper<
       orders: { new: Grid[]; cancel: Grid[] },
       opts?: { afterTerminalCloseRefusal?: boolean },
     ): Promise<void | Order> {
+      orders = await this.orderPassedGridLevels(symbol, dealId, orders)
       const deal = this.getDeal(dealId)
       const hold = deal ? this.validGridShortfallHold(deal) : undefined
       if (hold) {
@@ -4260,6 +4294,118 @@ function createComboBotHelper<
         orders,
         opts,
       )
+    }
+
+    /**
+     * Spec 336: is this minigrid level's order live, or filled with its fill
+     * not taken up yet? Fills before `since` (the minigrid's last one) belong
+     * to an earlier cycle of the level.
+     */
+    private minigridLevelOnBook(
+      minigrid: FullMinigrid,
+      level: Grid,
+      since: number,
+      now: number,
+      except?: Order,
+    ): boolean {
+      // A fill at the same instant as the last one can still be queued, but
+      // only within the same burst and while this process has seen that one:
+      // after a restart, or once its record is evicted, it is the last fill.
+      const sameInstant =
+        this.comboGridFillsTaken.size > 0 && now - since < 60_000
+      return this.getOrdersByStatusAndDealId({
+        status: ['NEW', 'PARTIALLY_FILLED', 'FILLED'],
+        dealId: minigrid.schema.dealId,
+      }).some(
+        (o) =>
+          o.typeOrder === TypeOrderEnum.dealGrid &&
+          `${o.minigridId}` === `${minigrid.schema._id}` &&
+          o.clientOrderId !== except?.clientOrderId &&
+          (o.side === 'BUY' ? OrderSideEnum.buy : OrderSideEnum.sell) ===
+            level.side &&
+          levelOf(minigrid.initialGrids, level.side, +(o.origPrice || o.price))
+            ?.number === level.number &&
+          (o.status !== 'FILLED' ||
+            (!this.comboGridFillsTaken.has(o.clientOrderId) &&
+              (sameInstant ? +o.updateTime >= since : +o.updateTime > since))),
+      )
+    }
+
+    /**
+     * Spec 336: of the grid levels the market has passed, send the nearest of
+     * each minigrid and side; its fill sends the next.
+     */
+    private async orderPassedGridLevels(
+      symbol: string,
+      dealId: string,
+      orders: { new: Grid[]; cancel: Grid[] },
+    ): Promise<{ new: Grid[]; cancel: Grid[] }> {
+      const lines = orders.new.filter(
+        (g) =>
+          g.type === TypeOrderEnum.dealGrid &&
+          !!this.getMinigrid(g.minigridId)?.initialGrids.length,
+      )
+      if (!lines.length) {
+        return orders
+      }
+      const pair = this.getDeal(dealId)?.deal.symbol.symbol ?? symbol
+      const market = await this.getLatestPrice(pair)
+      // A resting order this pass replaces is not in the way of its successor.
+      const cancelled = new Set(orders.cancel.map((g) => g.newClientOrderId))
+      const { send, held } = orderPassedLevels({
+        lines,
+        market,
+        ladder: (id) => this.getMinigrid(id)?.currentOrders ?? [],
+        onBook: (g) => {
+          const m = this.getMinigrid(g.minigridId)
+          return (
+            !!m &&
+            !cancelled.has(g.newClientOrderId) &&
+            this.minigridLevelOnBook(
+              m,
+              g,
+              +(m.schema.updateTime ?? 0) || 0,
+              Date.now(),
+            )
+          )
+        },
+      })
+      for (const id of new Set(lines.map((g) => `${g.minigridId}`))) {
+        this.gridHeldBehind.delete(id)
+      }
+      if (!held.length) {
+        return orders
+      }
+      const heldIds = new Set(held.map((g) => g.newClientOrderId))
+      for (const g of held) {
+        const id = `${g.minigridId}`
+        this.gridHeldBehind.set(
+          id,
+          (this.gridHeldBehind.get(id) ?? new Set()).add(gridLevelKey(g)),
+        )
+        this.pendingOrdersList.set(
+          id,
+          (this.pendingOrdersList.get(id) ?? []).filter(
+            (o) => !heldIds.has(o.newClientOrderId),
+          ),
+        )
+      }
+      this.handleDebug(
+        `Deal ${dealId}: ${held.length} passed grid level(s) wait for a nearer one to fill, market ${market}`,
+      )
+      const known = new Set(lines.map((g) => g.newClientOrderId))
+      return {
+        ...orders,
+        new: [
+          ...orders.new.filter((g) => !heldIds.has(g.newClientOrderId)),
+          ...send
+            .filter((g) => !known.has(g.newClientOrderId))
+            .map((g) => ({
+              ...g,
+              newClientOrderId: this.getOrderId('CMB-GR'),
+            })),
+        ],
+      }
     }
 
     /**
@@ -4427,6 +4573,7 @@ function createComboBotHelper<
       this.minigrids = new Map()
       this.lastMinigridOrder = new Map()
       this.comboGridFillsTaken = new Map()
+      this.gridHeldBehind = new Map()
       this.usedOrderId = new Map()
       this.closesRunning = new Map()
       this.closeRequested = new Set()

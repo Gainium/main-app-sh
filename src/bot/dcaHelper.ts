@@ -388,6 +388,7 @@ import {
   worstFee,
   ordersFeeIsThirdAssetOnly,
   comboEntryBaseFee,
+  observedBuyBaseFeeRate,
 } from './dca/tpFees'
 import {
   buyAndHoldOutcome,
@@ -10064,6 +10065,18 @@ function createDCABotHelper<
         this.endMethod(_id)
         return
       }
+      // Spec 338: the user may have just added the funds an earlier close was
+      // refused for. Not for a chase's own re-placements.
+      if (
+        (closeTrigger === DCACloseTriggerEnum.manual ||
+          closeTrigger === DCACloseTriggerEnum.api) &&
+        count === 0 &&
+        (closeType === CloseDCATypeEnum.closeByMarket ||
+          closeType === CloseDCATypeEnum.closeByLimit) &&
+        !this.closeReplacements?.has(dealId)
+      ) {
+        await this.clearNotEnoughBalanceForClose(findDeal.deal.symbol.symbol)
+      }
       // Spec 296: an automatic close of a re-denominated deal sells the old
       // quantity and books a profit that never happened. A close the user
       // asked for (dashboard or API) still runs.
@@ -11826,7 +11839,11 @@ function createDCABotHelper<
                   dealData.symbol?.quoteAsset,
                   !!dealData.flags?.includes(DCADealFlags.feeByAsset),
                 )
-              : // Unchanged for a short: its FILLED entry SELLs at taker.
+              : // Spec `337`: a combo short's SELLs paid their fee in quote;
+                // there is no base to leave out of its remainder.
+                this.combo
+                ? 0
+                : // Unchanged for a DCA short: its FILLED entry SELLs at taker.
                 (allDealOrders.data?.result ?? []).reduce(
                   (acc, v) => acc + +v.executedQty * _fee.taker,
                   0,
@@ -24549,7 +24566,15 @@ function createDCABotHelper<
           // when the venue took the entry fee in base, and the close then asks
           // for base the deal does not hold. The rows' own reported base fee
           // is the floor.
-          const f = tpQuantityFeeIsThirdAssetOnly
+          // Spec `337`: a SHORT spot close with profit in quote buys back the
+          // base its entries sold. Those sells paid their fee out of the quote
+          // received, so there is no base to leave behind: subtracting an
+          // estimate over every sell the deal ever made closed it short.
+          // `prepareTpOrder` still holds the order to what the quote can pay.
+          const sellsPaidInQuote =
+            !this.isLong && !this.futures && !(await this.profitBase(_deal))
+          const f =
+            tpQuantityFeeIsThirdAssetOnly || sellsPaidInQuote
             ? 0
             : comboEntryBaseFee(
                 filled,
@@ -24607,6 +24632,22 @@ function createDCABotHelper<
           }
           if (carryShortfall && dealId) {
             this.shortCloseCarryInOrder.set(dealId, carriedInOrder)
+          }
+          // Spec `337` §3.3: where the venue takes a buy's fee from the base
+          // it gives, buy that much more. Judged by the deal's own buys: a
+          // venue that charges in quote (or a third asset) would leave more
+          // base than the deal sold. `prepareTpOrder` caps it at the quote.
+          if (sellsPaidInQuote && !tpQuantityFeeIsThirdAssetOnly) {
+            const rate = observedBuyBaseFeeRate(
+              this.getOrdersByStatusAndDealId({
+                status: ['FILLED', 'CANCELED', 'PARTIALLY_FILLED'],
+                dealId,
+              }),
+              maxFee,
+              _deal?.symbol?.baseAsset,
+              _deal?.symbol?.quoteAsset,
+            )
+            qty /= 1 - rate
           }
         }
         // Spec `023` (#714). Nothing below can notice a non-finite size: every

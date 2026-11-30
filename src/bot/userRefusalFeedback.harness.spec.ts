@@ -214,6 +214,7 @@ const dcaBot = (
     handleErrors(m: string) {
       seen.errors.push(m)
     }
+    async clearNotEnoughBalanceForClose() {}
     startMethod() {
       return '1'
     }

@@ -132,3 +132,26 @@ export function comboEntryBaseFee(
     0,
   )
 }
+
+/**
+ * The rate a deal's buys pay their fee in base at, judged by the newest buy
+ * that reported a fee: 0 when it was paid in anything else, or none reported.
+ * The close trades as taker, so the account's worst rate is used where known.
+ * Spec 337.
+ */
+export function observedBuyBaseFeeRate(
+  orders: Partial<Order>[],
+  maxFee: number,
+  baseAsset?: string,
+  quoteAsset?: string,
+): number {
+  const last = orders
+    .filter((o) => o.side === 'BUY' && +(o.executedQty ?? 0) > 0 && o.feeAsset)
+    .sort((a, b) => +(b.updateTime ?? 0) - +(a.updateTime ?? 0))[0]
+  const base = last ? (observedFeeSplit(last, baseAsset, quoteAsset)?.base ?? 0) : 0
+  if (!last || !(base > 0)) {
+    return 0
+  }
+  const rate = maxFee > 0 ? maxFee : base / +(last.executedQty ?? 0)
+  return Number.isFinite(rate) && rate > 0 && rate < 0.02 ? rate : 0
+}

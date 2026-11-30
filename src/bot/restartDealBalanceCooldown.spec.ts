@@ -252,4 +252,83 @@ describe('restart deal vs the not-enough-balance cooldown (spec 150)', () => {
       0.01,
     )
   })
+
+  // Spec 338. A close has its own guard: refused grid and safety orders of the
+  // same pair and side never stand in its way.
+  const CLOSE_KEY = `${KEY}@close`
+  const CLOSE_COOLDOWN = `nb:cd:${BOT_ID}:${CLOSE_KEY}`
+  const close = (type = 'MARKET') => ({ ...makeOrder(), type, typeOrder: 'dealTP' })
+  const armClose = (bot: any) => {
+    store.set(CLOSE_COOLDOWN, store.get(COOLDOWN_KEY) as string)
+    bot.data.notEnoughBalance.orders[CLOSE_KEY] = 11
+    bot.data.notEnoughBalance.refusedRequired[CLOSE_KEY] = 140
+  }
+
+  for (const type of ['MARKET', 'LIMIT']) {
+    it(`spec 338: a ${type} close is sent although other orders armed the cooldown`, async () => {
+      store.clear()
+      armCooldown()
+      const bot = makeBot(accepted)
+      await bot.sendOrderToExchange(close(type))
+      expect(bot.venueCalls).to.have.length(1)
+      expect(store.has(COOLDOWN_KEY), 'the other orders stay held').to.equal(true)
+      expect(bot.data.notEnoughBalance.orders[KEY]).to.equal(11)
+    })
+  }
+
+  it('spec 338: refused closes hold back closes', async () => {
+    store.clear()
+    armCooldown()
+    const bot = makeBot(accepted)
+    armClose(bot)
+    await bot.sendOrderToExchange(close())
+    expect(bot.venueCalls).to.have.length(0)
+  })
+
+  it('spec 338: a reduce-funds order is not a close', async () => {
+    store.clear()
+    armCooldown()
+    const bot = makeBot(accepted)
+    await bot.sendOrderToExchange({ ...close(), reduceFundsId: 'r' })
+    expect(bot.venueCalls).to.have.length(0)
+  })
+
+  it('spec 338: a close the user asks for clears only the close guard', async () => {
+    store.clear()
+    armCooldown()
+    const bot = makeBot(accepted)
+    armClose(bot)
+    await bot.clearNotEnoughBalanceForClose(SYMBOL)
+    expect(store.has(CLOSE_COOLDOWN)).to.equal(false)
+    expect(store.has(COOLDOWN_KEY)).to.equal(true)
+    await bot.sendOrderToExchange(close())
+    expect(bot.venueCalls).to.have.length(1)
+  })
+
+  it('spec 338: a restart clears both', async () => {
+    store.clear()
+    armCooldown()
+    const bot = makeBot(accepted)
+    armClose(bot)
+    await bot.clearNotEnoughBalanceForSymbol(SYMBOL)
+    expect(store.size).to.equal(0)
+  })
+
+  it('spec 338: a close the user asks for never waits on Redis', async () => {
+    ;(RedisClient as any).getInstance = () => new Promise(() => undefined)
+    try {
+      const bot = makeBot(accepted)
+      const done = async (p: Promise<any>) =>
+        Promise.race([
+          p.then(() => 'done'),
+          new Promise((r) => setTimeout(() => r('hung'), 300)),
+        ])
+      expect(await done(bot.clearNotEnoughBalanceForClose(SYMBOL))).to.equal('done')
+      bot.data.notEnoughBalance.orders[CLOSE_KEY] = 11
+      expect(await done(bot.clearNotEnoughBalanceForClose(SYMBOL))).to.equal('done')
+      expect(bot.data.notEnoughBalance.orders[CLOSE_KEY]).to.equal(undefined)
+    } finally {
+      ;(RedisClient as any).getInstance = async () => fakeRedis
+    }
+  })
 })

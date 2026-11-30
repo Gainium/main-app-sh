@@ -5238,7 +5238,14 @@ class MainBot<T extends IMainBot> {
    * fundable order — it only decides when the check is worth doing.
    */
   private getNotEnoughOrdersIdByOrder(order: Order) {
-    return `${order.symbol}@${order.side}`
+    const key = `${order.symbol}@${order.side}`
+    // Spec 338: a close has its own guard. Refused grid and safety orders say
+    // nothing about whether the close can be paid for, and held it back with
+    // the funds in place. A reduce-funds order is typed dealTP, but it is not
+    // the deal's close.
+    return order.typeOrder === TypeOrderEnum.dealTP && !order.reduceFundsId
+      ? `${key}@close`
+      : key
   }
 
   /**
@@ -5379,8 +5386,45 @@ class MainBot<T extends IMainBot> {
    * re-arms the guard exactly as on a first shortfall.
    */
   protected async clearNotEnoughBalanceForSymbol(symbol: string) {
+    await this.clearNotEnoughBalanceGuards(symbol, [
+      undefined,
+      TypeOrderEnum.dealTP,
+    ])
+  }
+
+  /**
+   * Spec 338. The same for a close the user asks for, on the close guard
+   * alone: it must not release the pair's other held orders.
+   */
+  protected async clearNotEnoughBalanceForClose(symbol: string) {
+    // The cooldown only answers an order whose counter tripped, so there is
+    // nothing to clear without one: a close never waits on Redis for this.
     for (const side of [OrderSideEnum.buy, OrderSideEnum.sell]) {
-      const order = { symbol, side, botId: this.botId } as Order
+      const order = {
+        symbol,
+        side,
+        typeOrder: TypeOrderEnum.dealTP,
+        botId: this.botId,
+      } as Order
+      const id = this.getNotEnoughOrdersIdByOrder(order)
+      if (this.data?.notEnoughBalance?.orders?.[id] !== undefined) {
+        this.handleLog(
+          `${this.notEnoughBalanceLogPrefix} Reset not enough balance guard for ${id} on user close`,
+        )
+        await this.updateNotEnoughBalanceErrors(order, 0, true)
+      }
+    }
+  }
+
+  private async clearNotEnoughBalanceGuards(
+    symbol: string,
+    types: (TypeOrderEnum | undefined)[],
+  ) {
+    for (const { side, typeOrder } of [
+      OrderSideEnum.buy,
+      OrderSideEnum.sell,
+    ].flatMap((side) => types.map((typeOrder) => ({ side, typeOrder })))) {
+      const order = { symbol, side, typeOrder, botId: this.botId } as Order
       const id = this.getNotEnoughOrdersIdByOrder(order)
       const nb = this.data?.notEnoughBalance
       if (

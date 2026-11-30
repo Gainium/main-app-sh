@@ -28,6 +28,10 @@ export const levelOf = (
  * too many for a buy fill (a SELL the account cannot fund), or one unit too
  * few for a sell fill (base left with no SELL).
  *
+ * Spec `336`. Nor did a level whose order was never on the book (refused for
+ * balance, or not sent yet): with `before` and `onBook`, each level the rebuild
+ * turns that has neither a live order nor an unprocessed fill counts the same.
+ *
  * Returns the level the ladder's empty level belongs on instead: moved back
  * toward the old one by one level per such order. Returns `null` when the
  * rebuild counts no such order (the rebuild stands as it is), when the
@@ -40,6 +44,8 @@ export const reanchorLevelAfterFill = ({
   resting,
   side,
   filledAt,
+  before,
+  onBook,
 }: {
   /** The ladder rebuilt at the processed fill. */
   rebuilt: Grid[]
@@ -51,6 +57,10 @@ export const reanchorLevelAfterFill = ({
   side: OrderSideEnum
   /** Venue time of the processed fill. */
   filledAt: number
+  /** The ladder as it was before this fill. */
+  before?: Grid[]
+  /** Was this level's order on the book when the fill traded? */
+  onBook?: (level: Grid) => boolean
 }): number | null => {
   if (!filledAt || !levels.length) {
     return null
@@ -60,7 +70,7 @@ export const reanchorLevelAfterFill = ({
   if (empty.length !== 1) {
     return null
   }
-  const notFilled = resting.filter((o) => {
+  const placedLater = resting.filter((o) => {
     if (o.side !== side || !o.placedAt || o.placedAt <= filledAt) {
       return false
     }
@@ -68,6 +78,14 @@ export const reanchorLevelAfterFill = ({
     const wanted = rebuilt.find((g) => g.number === level?.number)
     return !!wanted && wanted.side !== o.side
   }).length
+  const neverOnBook =
+    before && onBook
+      ? before.filter((l) => {
+          const now = rebuilt.find((g) => g.number === l.number)
+          return l.side === side && !!now && now.side !== side && !onBook(l)
+        }).length
+      : 0
+  const notFilled = placedLater + neverOnBook
   if (!notFilled) {
     return null
   }

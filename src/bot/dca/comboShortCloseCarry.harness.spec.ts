@@ -230,8 +230,8 @@ const closeDeal = async (bot: any, deal: any, sold: number) => {
   )
 }
 
-/** What `getTPOrder` asks to buy back for the deal's own part. */
-const own = (sold: number) => sold - sold * FEE.taker
+/** What `getTPOrder` asks to buy back for the deal's own part (spec 337). */
+const own = (sold: number) => sold
 
 const carried = (bot: any) =>
   (bot.data.shortCloseCarry ?? []).find((c: any) => c.symbol === PAIR)?.base ??
@@ -367,5 +367,82 @@ describe('combo SHORT close carry below the venue minimum (spec 222)', () => {
     expect(closedWithoutOrder).to.deep.equal([deal._id])
     expect(carried(bot)).to.equal(0)
     expect(writes).to.have.length(0)
+  })
+
+  for (const [trigger, clears] of [
+    ['manual', 1],
+    ['api', 1],
+    ['auto', 0],
+    ['sl', 0],
+    [undefined, 0],
+  ] as const) {
+    it(`spec 338: a close by ${trigger ?? 'no trigger'} ${clears ? 'clears' : 'keeps'} the close guard, before it sends`, async () => {
+      const { bot, sent } = makeBot()
+      const seen: any[] = []
+      bot.clearNotEnoughBalanceForClose = async (s: string) => {
+        seen.push([s, sent.length])
+      }
+      const deal = makeDeal(41, 20, 35)
+      bot.setDeal(deal, [sellFor(deal, 20)])
+      await bot.closeDealById(
+        BOT_ID, deal._id, CloseDCATypeEnum.closeByMarket, true, false, false,
+        false, '', undefined, false, trigger,
+      )
+      expect(seen).to.deep.equal(clears ? [[PAIR, 0]] : [])
+      expect(sent).to.have.length(1)
+    })
+  }
+
+  for (const type of [CloseDCATypeEnum.cancel, CloseDCATypeEnum.leave])
+    it(`spec 338: ${type} is not a close and clears nothing`, async () => {
+      const { bot } = makeBot()
+      let calls = 0
+      bot.clearNotEnoughBalanceForClose = async () => {
+        calls++
+      }
+      const deal = makeDeal(42, 20, 35)
+      bot.setDeal(deal, [sellFor(deal, 20)])
+      await bot
+        .closeDealById(BOT_ID, deal._id, type, true, false, false, false, '', undefined, false, 'manual')
+        .catch(() => undefined)
+      expect(calls).to.equal(0)
+    })
+
+  // Spec 337 §3.3: the venue takes the buy-back's fee from the base it gives.
+  const buyRow = (deal: any, feeAsset?: string): any => ({
+    ...sellFor(deal, 20),
+    typeOrder: 'dealGrid',
+    side: 'BUY',
+    clientOrderId: `${deal._id}-GR`,
+    ...(feeAsset ? { feePaid: 0.003, feeAsset } : {}),
+  })
+  const closeQty = async (n: number, rows: (d: any) => any[], quote = 350, long = false) => {
+    const { bot, sent } = makeBot()
+    if (long) bot.isLong = true
+    const deal = makeDeal(n, 200, quote)
+    bot.setDeal(deal, [sellFor(deal, 200), ...rows(deal)])
+    await bot.closeDealById(BOT_ID, deal._id, CloseDCATypeEnum.closeByMarket, true, false, false, false, '', undefined, false)
+    return sent[0]?.qty
+  }
+
+  it('spec 337: its buys paid their fee in base: the close buys that much more', async () => {
+    const qty = await closeQty(51, (d) => [buyRow(d, 'TKN')])
+    expect(qty * (1 - FEE.taker)).to.be.closeTo(200, 0.011)
+    expect(qty).to.be.greaterThan(200)
+  })
+
+  for (const asset of ['USDC', 'BNB', undefined])
+    it(`spec 337: buys with ${asset ? `their fee in ${asset}` : 'no fee on record'}: buys what it sold, no more`, async () => {
+      expect(await closeQty(52, (d) => [buyRow(d, asset)])).to.equal(200)
+    })
+
+  it('spec 337: no buy yet: buys what it sold', async () => {
+    expect(await closeQty(53, () => [])).to.equal(200)
+  })
+
+  it('spec 337: never more than the deal quote can pay for', async () => {
+    const qty = await closeQty(54, (d) => [buyRow(d, 'TKN')], 200)
+    // The engine prices this close one tick under PRICE.
+    expect(qty * (PRICE - 0.0001)).to.be.at.most(200 * (1 - FEE.taker) + 1e-9)
   })
 })
