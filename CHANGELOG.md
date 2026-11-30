@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.136.53] - 2026-11-30
+
+### Changed
+
+- Bot start has extension hooks (approve, loaded, ended), so an edition no longer needs its own copy of the start sequence
+
+### Fixed
+
+- A bot whose data could not be loaded on start is reported and unlocked instead of staying locked; a start that ended early no longer leaves the settings-save mode on for the next start
+- Grid bot: a settings save that the exchange position refuses cancels the bot's resting orders when it closes the bot
+
 ## [1.136.52] - 2026-11-30
 
 ### Fixed
