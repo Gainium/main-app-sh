@@ -2973,6 +2973,35 @@ function createBotHelper<
         await end(outcome)
         this.endMethod(_id)
       }
+      // On a reload the book still rests on the venue while
+      // `clearClassProperties()` above has emptied `this.orders`, so `stop()`
+      // would cancel nothing and close the bot with its orders live. Re-read
+      // them and sweep NEW + part-filled, as every other automatic stop does
+      // (spec 236).
+      const stopBeforeSweep = async () => {
+        if (ctx.restart || this.restart) {
+          await this.loadRestingOrdersForClose()
+          return await this.stop(true)
+        }
+        return await this.stop()
+      }
+      // Left running, an unswept reload is a live grid no one manages. Only a
+      // reload: a service restart that cannot read its data must not close
+      // the bot.
+      const closeUnsweptReload = async () => {
+        if (!ctx.restart || !this.data || !this.exchange) {
+          return
+        }
+        try {
+          await this.loadRestingOrdersForClose()
+          await this.stop(true)
+        } catch (e) {
+          this.handleWarn(
+            `Cannot cancel the orders of a failed reload: ${(e as Error)?.message ?? e}`,
+          )
+        }
+      }
+      let bookSwept = false
       if (loadFailed) {
         // Not `notRunning`: the data is half-loaded, so the bot must stay
         // inert.
@@ -2990,30 +3019,22 @@ function createBotHelper<
         if (!serviceRestartAtEntry) {
           await this.reportUserRefusal(startFailedMessage(reason))
         }
+        await closeUnsweptReload()
         this.endMethod(_id)
         return
       }
       if (refusedByLoad) {
         await notRunning('notStarted')
-        // On a reload the book may still rest on the venue while
-        // `clearClassProperties()` above has emptied `this.orders`, so
-        // `stop()` would cancel nothing and close the bot with its orders
-        // live. Re-read them and sweep NEW + part-filled, as every other
-        // automatic stop does (spec 236).
-        if (ctx.restart || this.restart) {
-          await this.loadRestingOrdersForClose()
-          return await this.stop(true)
-        }
-        return await this.stop()
+        return await stopBeforeSweep()
       }
       if (this.data?.status === BotStatusEnum.archive) {
         await notRunning('notStarted')
-        return await this.stop()
+        return await stopBeforeSweep()
       }
       if (this.data?.exchangeUnassigned) {
         this.handleErrors(`Bot exchange unassigned. Bot will stop`, 'start')
         await notRunning('exchangeUnassigned')
-        return await this.stop()
+        return await stopBeforeSweep()
       }
       if (
         this.hedge &&
@@ -3025,11 +3046,11 @@ function createBotHelper<
           'start',
         )
         await notRunning('notStarted')
-        return await this.stop()
+        return await stopBeforeSweep()
       }
       if (!(await this.approveStart(ctx))) {
         await notRunning('refused')
-        return await this.stop()
+        return await stopBeforeSweep()
       }
       try {
         this.startPriceTimer()
@@ -3098,6 +3119,7 @@ function createBotHelper<
         this.avgPrice()
         if (!this.serviceRestart) {
           await this.cancelAllOrder()
+          bookSwept = true
           if (!this.restart) {
             if (this.data) {
               this.handleLog('Reset real initial balances by start')
@@ -3229,6 +3251,9 @@ function createBotHelper<
             startFailedMessage((e as Error)?.message ?? `${e}`),
           )
         }
+        if (!bookSwept) {
+          await closeUnsweptReload()
+        }
       }
       this.finishLoad = true
       this.secondRestart = false
@@ -3240,6 +3265,19 @@ function createBotHelper<
      */
     protected async approveStart(_ctx: StartContext): Promise<boolean> {
       return true
+    }
+
+    /** A take profit or stop loss level was reached. */
+    protected onTpSlTriggered(
+      _result: TpSlReturn.sl | TpSlReturn.tp,
+      _text: string,
+    ): void {
+      return
+    }
+
+    /** The price has just left the bot's range. */
+    protected async onPriceOutOfRange(_msg: PriceMessage): Promise<void> {
+      return
     }
 
     /** The bot's data and orders are loaded; its work is not restored yet. */
@@ -5745,15 +5783,17 @@ function createBotHelper<
       if (result !== TpSlReturn.none) {
         if (!oldTpSl) {
           const event = result === TpSlReturn.tp ? 'Take Profit' : 'Stop Loss'
-
-          this.botEventDb.createData({
-            userId: this.userId,
-            botId: this.botId,
-            event,
-            botType: this.botType,
-            description: `${event} action triggered: ${text}`,
-            paperContext: !!this.data?.paperContext,
-          })
+          this.onTpSlTriggered(result, text)
+          if (this.shouldProceed()) {
+            this.botEventDb.createData({
+              userId: this.userId,
+              botId: this.botId,
+              event,
+              botType: this.botType,
+              description: `${event} action triggered: ${text}`,
+              paperContext: !!this.data?.paperContext,
+            })
+          }
         }
         if (
           (this.data.settings.tpSlAction === 'stop' &&
@@ -5987,6 +6027,9 @@ function createBotHelper<
                   ? this.data.symbol.baseAsset
                   : this.data.symbol.quoteAsset,
                 amount: profit - fee,
+              }
+              if (!this.shouldProceed()) {
+                return
               }
               const res = await this.transactionDb.createData({
                 updateTime: resultOrder.updateTime,
@@ -6223,6 +6266,7 @@ function createBotHelper<
             (msg.price < this.data.settings.lowPrice ||
               msg.price > this.data.settings.topPrice)
           ) {
+            await this.onPriceOutOfRange(msg)
             this.setRangeOrError()
           }
         }
@@ -6374,8 +6418,9 @@ function createBotHelper<
       this.handleLog(`Reload bot`)
       const _id = this.startMethod('reloadBot')
       this.restartProcess = true
-      await this.cancelAllOrder()
-      this.firstRun = true
+      // No teardown here: `start()` cancels the whole book once, right before
+      // the fresh grid is placed, so the bot is not left without orders for
+      // the whole load. Every `start()` exit before that point sweeps it.
       if (!buyType) {
         this.restart = true
       } else {
@@ -6396,8 +6441,11 @@ function createBotHelper<
       }
       this.profitCurrencyChanged = !!profitCurrencyChanged
       this.endMethod(_id)
-      await this.start()
-      this.restartProcess = false
+      try {
+        await this.start(true)
+      } finally {
+        this.restartProcess = false
+      }
     }
     /**
      * Set new initial price<br />

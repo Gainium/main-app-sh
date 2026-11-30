@@ -281,4 +281,48 @@ describe('start() hooks', function () {
     expect(bot.seen).to.not.include('loadResting')
     expect(bot.seen).to.include('stop()')
   })
+
+  for (const [what, setup] of [
+    ['an archived bot', (b: any) => (b.data.status = BotStatusEnum.archive)],
+    ['an unassigned exchange', (b: any) => (b.data.exchangeUnassigned = true)],
+    [
+      'a load error',
+      (b: any) =>
+        (b.loadData = async () => {
+          throw new Error('x')
+        }),
+    ],
+    [
+      'an error before the teardown',
+      (b: any) =>
+        (b.fillExchangeInfo = async () => {
+          throw new Error('x')
+        }),
+    ],
+  ] as [string, (b: any) => void][]) {
+    it(`grid: a reload that ends on ${what} cancels the resting book`, async () => {
+      const bot = grid()
+      bot.exchange = {}
+      setup(bot)
+      await bot.start(true)
+      expect(bot.seen).to.include('loadResting')
+      expect(bot.seen).to.include('stop(true)')
+    })
+  }
+
+  it('grid: reloadBot leaves the teardown to start() and frees its guard', async () => {
+    const bot = grid()
+    let cancels = 0
+    bot.cancelAllOrder = async () => {
+      cancels += 1
+    }
+    let during = false
+    bot.start = async (restart: boolean) => {
+      during = restart && bot.restartProcess
+    }
+    await bot.reloadBot('bot')
+    expect(cancels).to.equal(0)
+    expect(during).to.equal(true)
+    expect(bot.restartProcess).to.equal(false)
+  })
 })

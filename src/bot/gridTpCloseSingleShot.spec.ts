@@ -139,6 +139,9 @@ const makeBot = (answer: any, tpSlLimit = false) => {
     updateData() {}
     emit() {}
     handleLog() {}
+    shouldProceed() {
+      return true
+    }
     handleDebug() {}
     handleWarn() {}
     handleErrors() {}

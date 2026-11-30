@@ -2675,7 +2675,7 @@ function createComboBotHelper<
           allowBaseProcess: findDeal.deal.allowBaseProcess,
           fullFee: findDeal.deal.fullFee,
         }).then(() => {
-          this.updateUsage(dealId).then(async () => {
+          this.updateUsage(dealId, false, false, true).then(async () => {
             const d = this.getDeal(dealId)
             if (d) {
               await this.checkDealSlMethods(d)

@@ -140,6 +140,9 @@ const makeBot = (opts: {
     updateData() {}
     emit() {}
     handleLog() {}
+    shouldProceed() {
+      return true
+    }
     handleDebug() {}
     handleWarn() {}
     handleErrors() {}
