@@ -41,6 +41,9 @@ class SharedStream {
    */
   static RETIRED_ROUTE_TTL_MS = 60_000
 
+  /** How long an order counts as placed by this worker (spec 286 §4.8). */
+  static PLACED_HERE_TTL_MS = 5 * 60_000
+
   /**
    * Routes `removeOrder` ended: clientOrderId → owning bot and when the route
    * ended. Insertion order is removal order, so expiry prunes from the front.
@@ -81,6 +84,52 @@ class SharedStream {
       }
     }
     return false
+  }
+
+  /**
+   * Orders routed by this worker lately: clientOrderId → when. Every worker
+   * sees every report, so only this tells a lost report from another
+   * worker's (spec 286 §4.8). Logging only: routing never reads it.
+   */
+  private placedHere: Map<string, number> = new Map()
+
+  private notePlacedHere(clientOrderId: string, now = Date.now()) {
+    this.placedHere.delete(clientOrderId)
+    this.placedHere.set(clientOrderId, now)
+    for (const [id, at] of this.placedHere) {
+      if (now - at <= SharedStream.PLACED_HERE_TTL_MS) {
+        break
+      }
+      this.placedHere.delete(id)
+    }
+  }
+
+  /**
+   * A Kraken Futures FILLED report of an order this worker placed that will
+   * leave no other trace: no route to deliver it by, or no fee on it
+   * (spec 286 §4.8).
+   */
+  private logKrakenFillTrace(
+    parse: ExecutionReport,
+    clientOrderId: string,
+    routed: boolean,
+  ) {
+    const feeless = !lateFillFeeFields(parse)
+    if (
+      parse.orderStatus !== 'FILLED' ||
+      !`${(parse as { uniqueMessageId?: string }).uniqueMessageId ?? ''}`.startsWith(
+        'krakenfills',
+      ) ||
+      !this.placedHere.has(clientOrderId) ||
+      (routed && !feeless)
+    ) {
+      return
+    }
+    logger.info(
+      `[SharedStream] ${loggerPrefix} KRAKEN-FILL-TRACE ${clientOrderId} ${
+        routed ? 'routed' : 'no route'
+      }, ${feeless ? 'report states no fee' : 'report states a fee'}`,
+    )
   }
 
   /** A fee-bearing FILLED report SharedStream could not deliver (spec 286 §4.7). */
@@ -162,6 +211,11 @@ class SharedStream {
       }
     } else {
       const order = this.ordersToBotMap.get(clientOrderId)
+      this.logKrakenFillTrace(
+        parse,
+        clientOrderId,
+        !!order || this.retiredRoutes.has(clientOrderId),
+      )
       if (order) {
         const listener = this.listeners.get(order)
         if (!listener) {
@@ -307,6 +361,7 @@ class SharedStream {
     this.log(`${loggerPrefix} Adding order ${clientOrderId} to ${botId}`)
     this.retiredRoutes.delete(clientOrderId)
     this.ordersToBotMap.set(clientOrderId, botId)
+    this.notePlacedHere(clientOrderId)
     if (!this.botToOrdersMap.has(botId)) {
       this.botToOrdersMap.set(botId, new Set<string>().add(clientOrderId))
     } else {

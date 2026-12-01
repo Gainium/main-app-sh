@@ -195,6 +195,7 @@ function stream() {
   s.ordersToBotMap = new Map()
   s.botToOrdersMap = new Map()
   s.retiredRoutes = new Map()
+  s.placedHere = new Map()
   s.lingering = new Map()
   return s
 }
