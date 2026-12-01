@@ -564,6 +564,11 @@ import {
   deliveryRefusingNewDeal,
 } from './deliveryCutoff'
 import {
+  compactSymbol,
+  isDatedContract,
+  parseWebhookSymbol,
+} from './webhookSymbol'
+import {
   MinOrderFloor,
   MinOrderViolation,
   minOrderRefusalMessage,
@@ -22800,7 +22805,9 @@ function createDCABotHelper<
 
     async convertSymbol(symbol?: string, checkOpen?: boolean) {
       if (symbol) {
-        const [base, quote] = symbol.split('_')
+        // A perpetual's TradingView ticker (`BTCUSDT.P`) on a futures bot.
+        const { name, perpetual } = parseWebhookSymbol(symbol, this.futures)
+        const [base, quote] = name.split('_')
         // The webhook contract documents `BASE_QUOTE`, but every pair
         // identifier the platform itself stores and renders is exchange-native
         // — compact on Binance (`AAVEUSDT`), dashed on KuCoin (`AAVE-USDT`) —
@@ -22812,8 +22819,8 @@ function createDCABotHelper<
         // its explicit baseAsset/quoteAsset and we only match against a finite
         // known list. The canonical `val.pair` is always what gets returned, so
         // case-folding never leaks into the resolved symbol.
-        const compact = (s: string) => s.replace(/[-_/]/g, '').toUpperCase()
-        const wanted = compact(symbol)
+        const compact = compactSymbol
+        const wanted = compact(name)
         if (!wanted) {
           return this.handleErrors(
             `Symbol ${symbol} format is incorrect`,
@@ -22830,6 +22837,17 @@ function createDCABotHelper<
         for (const p of this.pairs) {
           const val = await this.getExchangeInfo(p)
           if (!val) {
+            continue
+          }
+          if (
+            perpetual &&
+            isDatedContract(
+              val.pair,
+              val.baseAsset.name,
+              val.quoteAsset.name,
+              val.deliveryTime,
+            )
+          ) {
             continue
           }
           if (val.baseAsset.name === base && val.quoteAsset.name === quote) {
@@ -22850,6 +22868,17 @@ function createDCABotHelper<
         if (!symbolToUse && checkOpen) {
           for (const val of this.getOpenDeals()) {
             const dealSymbol = val.deal.symbol
+            if (
+              perpetual &&
+              isDatedContract(
+                dealSymbol.symbol,
+                dealSymbol.baseAsset,
+                dealSymbol.quoteAsset,
+                (await this.getExchangeInfo(dealSymbol.symbol))?.deliveryTime,
+              )
+            ) {
+              continue
+            }
             if (
               (dealSymbol.baseAsset === base &&
                 dealSymbol.quoteAsset === quote) ||
