@@ -166,6 +166,11 @@ import {
 } from './botWindowStats'
 import { IdMute, IdMutex } from '../utils/mutex'
 import { mapDataGridOptionsToMongoOptions } from '../db/utils'
+import {
+  inIdOrder,
+  isLiveUnrealizedSort,
+  pageByLiveUnrealized,
+} from './botListLiveUnrealized'
 import { LargeAccountService } from './largeAccount/largeAccountService'
 import {
   DEAL_TOTALS_ARGS,
@@ -14392,15 +14397,43 @@ class Bot<T extends UserSchema = UserSchema> {
     const skipCount =
       Object.keys(dataGridInput).length === 0 &&
       !(typeof skip === 'number' && skip > 0)
-    const request = skipCount
-      ? await this.comboBotDb.readData(search, undefined, options, true, false)
-      : await this.comboBotDb.readData(search, undefined, options, true, true)
+    // Spec 330: the computed live-uPnL sort pages by ids, then reads them.
+    const live = isLiveUnrealizedSort(dataGridInput)
+      ? await pageByLiveUnrealized({
+          userId,
+          search,
+          rows: this.comboBotDb,
+          deals: this.comboDealsDb,
+          combo: true,
+          sort: dataGridInput.sortModel?.[0]?.sort,
+          skip,
+          limit: effectiveLimit,
+        })
+      : null
+    if (live && !live.ok) {
+      return { status: StatusEnum.notok, reason: live.reason, data: null }
+    }
+    const request = live
+      ? await this.comboBotDb.readData(
+          { ...search, _id: { $in: live.ids } },
+          undefined,
+          { ...options, sort: undefined, skip: undefined, limit: live.ids.length },
+          true,
+          false,
+        )
+      : skipCount
+        ? await this.comboBotDb.readData(search, undefined, options, true, false)
+        : await this.comboBotDb.readData(search, undefined, options, true, true)
     if (request.status === StatusEnum.notok) {
       return request
     }
-    const result = request.data.result
+    const result = live
+      ? inIdOrder(request.data.result, live.ids)
+      : request.data.result
     let total: number
-    if (!skipCount) {
+    if (live) {
+      total = live.total
+    } else if (!skipCount) {
       total = (request.data as unknown as { count: number }).count
     } else if (result.length < effectiveLimit) {
       total = result.length
@@ -14493,15 +14526,44 @@ class Bot<T extends UserSchema = UserSchema> {
     const skipCount =
       Object.keys(dataGridInput).length === 0 &&
       !(typeof skip === 'number' && skip > 0)
-    const request = skipCount
-      ? await hedgeComboBotDb.readData(search, undefined, options, true, false)
-      : await hedgeComboBotDb.readData(search, undefined, options, true, true)
+    // Spec 330: the computed live-uPnL sort pages by ids, then reads them.
+    const live = isLiveUnrealizedSort(dataGridInput)
+      ? await pageByLiveUnrealized({
+          userId,
+          search,
+          rows: hedgeComboBotDb,
+          deals: this.comboDealsDb,
+          combo: true,
+          sort: dataGridInput.sortModel?.[0]?.sort,
+          skip,
+          limit: _limit,
+          hedge: true,
+        })
+      : null
+    if (live && !live.ok) {
+      return { status: StatusEnum.notok, reason: live.reason, data: null }
+    }
+    const request = live
+      ? await hedgeComboBotDb.readData(
+          { ...search, _id: { $in: live.ids } },
+          undefined,
+          { ...options, sort: undefined, skip: undefined, limit: live.ids.length },
+          true,
+          false,
+        )
+      : skipCount
+        ? await hedgeComboBotDb.readData(search, undefined, options, true, false)
+        : await hedgeComboBotDb.readData(search, undefined, options, true, true)
     if (request.status === StatusEnum.notok) {
       return request
     }
-    const result = request.data.result
+    const result = live
+      ? inIdOrder(request.data.result, live.ids)
+      : request.data.result
     let total: number
-    if (!skipCount) {
+    if (live) {
+      total = live.total
+    } else if (!skipCount) {
       total = (request.data as unknown as { count: number }).count
     } else if (result.length < _limit) {
       total = result.length
@@ -14600,15 +14662,44 @@ class Bot<T extends UserSchema = UserSchema> {
     const skipCount =
       Object.keys(dataGridInput).length === 0 &&
       !(typeof skip === 'number' && skip > 0)
-    const request = skipCount
-      ? await hedgeDCABotDb.readData(search, undefined, options, true, false)
-      : await hedgeDCABotDb.readData(search, undefined, options, true, true)
+    // Spec 330: the computed live-uPnL sort pages by ids, then reads them.
+    const live = isLiveUnrealizedSort(dataGridInput)
+      ? await pageByLiveUnrealized({
+          userId,
+          search,
+          rows: hedgeDCABotDb,
+          deals: this.dcaDealsDb,
+          combo: false,
+          sort: dataGridInput.sortModel?.[0]?.sort,
+          skip,
+          limit: _limit,
+          hedge: true,
+        })
+      : null
+    if (live && !live.ok) {
+      return { status: StatusEnum.notok, reason: live.reason, data: null }
+    }
+    const request = live
+      ? await hedgeDCABotDb.readData(
+          { ...search, _id: { $in: live.ids } },
+          undefined,
+          { ...options, sort: undefined, skip: undefined, limit: live.ids.length },
+          true,
+          false,
+        )
+      : skipCount
+        ? await hedgeDCABotDb.readData(search, undefined, options, true, false)
+        : await hedgeDCABotDb.readData(search, undefined, options, true, true)
     if (request.status === StatusEnum.notok) {
       return request
     }
-    const result = request.data.result
+    const result = live
+      ? inIdOrder(request.data.result, live.ids)
+      : request.data.result
     let total: number
-    if (!skipCount) {
+    if (live) {
+      total = live.total
+    } else if (!skipCount) {
       total = (request.data as unknown as { count: number }).count
     } else if (result.length < _limit) {
       total = result.length
@@ -14692,15 +14783,43 @@ class Bot<T extends UserSchema = UserSchema> {
     const skipCount =
       Object.keys(dataGridInput).length === 0 &&
       !(typeof skip === 'number' && skip > 0)
-    const request = skipCount
-      ? await this.dcaBotDb.readData(search, undefined, options, true, false)
-      : await this.dcaBotDb.readData(search, undefined, options, true, true)
+    // Spec 330: the computed live-uPnL sort pages by ids, then reads them.
+    const live = isLiveUnrealizedSort(dataGridInput)
+      ? await pageByLiveUnrealized({
+          userId,
+          search,
+          rows: this.dcaBotDb,
+          deals: this.dcaDealsDb,
+          combo: false,
+          sort: dataGridInput.sortModel?.[0]?.sort,
+          skip,
+          limit: effectiveLimit,
+        })
+      : null
+    if (live && !live.ok) {
+      return { status: StatusEnum.notok, reason: live.reason, data: null }
+    }
+    const request = live
+      ? await this.dcaBotDb.readData(
+          { ...search, _id: { $in: live.ids } },
+          undefined,
+          { ...options, sort: undefined, skip: undefined, limit: live.ids.length },
+          true,
+          false,
+        )
+      : skipCount
+        ? await this.dcaBotDb.readData(search, undefined, options, true, false)
+        : await this.dcaBotDb.readData(search, undefined, options, true, true)
     if (request.status === StatusEnum.notok) {
       return request
     }
-    const result = request.data.result
+    const result = live
+      ? inIdOrder(request.data.result, live.ids)
+      : request.data.result
     let total: number
-    if (!skipCount) {
+    if (live) {
+      total = live.total
+    } else if (!skipCount) {
       total = (request.data as unknown as { count: number }).count
     } else if (result.length < effectiveLimit) {
       total = result.length
