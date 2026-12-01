@@ -29,6 +29,7 @@ import type { Socket } from 'socket.io-client'
 import utils from '.'
 import { resolveConnection } from './credentials'
 import logger from './logger'
+import { PING_PREFIX } from '../fillFailsafe/probe'
 import { BalanceFailureLog } from './balanceFailureLog'
 import {
   botEventDb,
@@ -639,10 +640,7 @@ const setCoinbaseTimer = async (
   coinsbaseTimer.set(
     key,
     setInterval(
-      () => (
-        logger.debug(`Coinbase timer trigger for ${uuid}`),
-        updateUserBalance(user, uuid, undefined, ec)
-      ),
+      () => updateUserBalance(user, uuid, undefined, ec),
       coinbaseTimeout,
     ),
   )
@@ -662,10 +660,7 @@ const setHyperliquidTimer = async (
   hyperliquidTimer.set(
     key,
     setInterval(
-      () => (
-        logger.debug(`Hyperliquid timer trigger for ${uuid}`),
-        refreshSharedWalletLeg(user._id.toString(), uuid, ec)
-      ),
+      () => refreshSharedWalletLeg(user._id.toString(), uuid, ec),
       hyperliquidTimeout,
     ),
   )
@@ -685,10 +680,7 @@ const setBitgetTimer = async (
   bitgetTimer.set(
     key,
     setInterval(
-      () => (
-        logger.debug(`Bitget timer trigger for ${uuid}`),
-        refreshSharedWalletLeg(user._id.toString(), uuid, ec)
-      ),
+      () => refreshSharedWalletLeg(user._id.toString(), uuid, ec),
       bitgetTimeout,
     ),
   )
@@ -953,9 +945,12 @@ const connectUserBalance = async (
           }
         })
         streamsSet.add(e.uuid)
-        redisClient?.subscribe(`userStreamInfo${e.uuid}`, (msg) =>
-          logger.debug('socket connect on start | ', msg),
-        )
+        redisClient?.subscribe(`userStreamInfo${e.uuid}`, (msg) => {
+          // The fill failsafe pings this channel for every account.
+          if (!`${msg}`.startsWith(PING_PREFIX)) {
+            logger.debug('socket connect on start | ', msg)
+          }
+        })
 
         if (redisClient) {
           redisClient.subscribe(e.uuid, async (msg) => {

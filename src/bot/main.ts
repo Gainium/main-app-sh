@@ -3763,7 +3763,7 @@ class MainBot<T extends IMainBot> {
         }
       }
       if (count) {
-        this.handleLog(
+        this.handleDebug(
           `Update exchange info for ${count} pairs ${this.data?.exchange}`,
         )
         this.afterUpdateExchangeInfo(updatedPairs)
@@ -6992,7 +6992,7 @@ class MainBot<T extends IMainBot> {
      */
     missingAsZero = false,
   ): Promise<Map<string, FreeAsset[0]> | undefined> {
-    this.handleLog('Check assets start')
+    this.handleDebug('Check assets start')
     const asset: Map<string, FreeAsset[0]> = new Map()
     // A balance READ that failed is not a balance of zero. Callers score a
     // missing entry as `?? 0`, so answering an unreadable account with an

@@ -1,4 +1,11 @@
 import {
+  provesShortfall,
+  settingsSignature,
+  shortfallRememberable,
+  shortfallRounding,
+  type KnownShortfall,
+} from './dca/knownShortfall'
+import {
   HeldOutOfBandOrder,
   sameHeldOrders,
 } from './outOfBandRetry'
@@ -1379,6 +1386,10 @@ function createDCABotHelper<
     openNewDealTimer: Map<string, NodeJS.Timeout> = new Map()
     /** Spec 152: pair → balance re-checks already scheduled since its refusal */
     newDealBalanceRetries: Map<string, number> = new Map()
+    /** Pair → the spot shortfall its last stored-balance check proved */
+    knownShortfalls: Map<string, KnownShortfall> = new Map()
+    /** Deals whose `already closing by TP` skip is already logged */
+    closingByTpLogged: Set<string> = new Set()
     /** Close deal timers */
     closeDealTimer: Map<string, NodeJS.Timeout | null> = new Map()
 
@@ -20189,6 +20200,22 @@ function createDCABotHelper<
       return this.checkBalance(symbol, 1, 'whole', 'live', claimMargin)
     }
 
+    /** Whether nothing but price and settings can lower what a deal requires. */
+    private canRememberShortfall(
+      settings: Parameters<typeof shortfallRememberable>[0] &
+        Parameters<typeof this.shortSpotFundingMode>[0],
+    ): boolean {
+      return (
+        !this.futures &&
+        !this.combo &&
+        !this.scaleAr &&
+        !this.tpAr &&
+        !this.slAr &&
+        !this.shortSpotFundingMode(settings, true) &&
+        shortfallRememberable(settings)
+      )
+    }
+
     async checkBalance(
       symbol: string,
       /** the deal's size multiple of the configured size (1 = as configured) */
@@ -20317,6 +20344,35 @@ function createDCABotHelper<
       if (latestPrice === 0) {
         this.handleDebug('Latest price is 0, bypass check balance')
         return result
+      }
+      // Stored gate only: a shortfall the last check proved and nothing since
+      // can have cured is answered without building the orders again.
+      const rememberable =
+        source === 'stored' &&
+        sizeMultiplier === 1 &&
+        this.canRememberShortfall(settings)
+      const signature = rememberable ? settingsSignature(settings) : ''
+      const known = rememberable ? this.knownShortfalls?.get(symbol) : undefined
+      if (known) {
+        const free =
+          balance.get(this.isLong ? ed.quoteAsset.name : ed.baseAsset.name)
+            ?.free ?? 0
+        if (
+          provesShortfall(known, {
+            at: Date.now(),
+            settings: signature,
+            price: latestPrice,
+            free,
+          })
+        ) {
+          return {
+            status: false,
+            required: known.required,
+            available: Math.min(free, known.available),
+            price: latestPrice,
+          }
+        }
+        this.knownShortfalls?.delete(symbol)
       }
       const base = await this.getBaseOrder(
         symbol,
@@ -20505,6 +20561,21 @@ function createDCABotHelper<
         available = Math.max(0, available - claimed)
       }
       if (requiredAmount / leverage > available) {
+        if (rememberable && +ed.baseAsset.step > 0) {
+          this.knownShortfalls?.set(symbol, {
+            at: Date.now(),
+            settings: signature,
+            price: latestPrice,
+            required: requiredAmount,
+            available,
+            rounding: shortfallRounding(
+              1 + usedGrids.length,
+              +ed.baseAsset.step,
+              latestPrice,
+              this.isLong,
+            ),
+          })
+        }
         return {
           status: false,
           required: requiredAmount / leverage,
@@ -22351,7 +22422,7 @@ function createDCABotHelper<
       }
       const skipRange = skip && !dynamic
       if (await this.checkMaxDeals(this.botId, symbol)) {
-        this.handleLog(`Open new deal ${symbol}`)
+        this.handleDebug(`Open new deal ${symbol}`)
         if (
           ed &&
           (skipRange || (await this.checkInRange(symbol))) &&
@@ -22361,7 +22432,7 @@ function createDCABotHelper<
             this.data.previousStatus === BotStatusEnum.closed
           )
         ) {
-          this.handleLog(
+          this.handleDebug(
             `Bot status is ${this.data?.status}, close after tp ${this.closeAfterTpFilled}`,
           )
           let checkBalance = await this.checkBalanceGate(symbol, true)
@@ -27160,7 +27231,7 @@ function createDCABotHelper<
        */
       floors?: MinOrderViolation[],
     ): Promise<Grid[]> {
-      this.handleLog('Generate initial deal orders')
+      this.handleDebug('Generate initial deal orders')
       const ed = await this.getExchangeInfo(_symbol)
       if (this.data && ed) {
         const settings = await this.getAggregatedSettings(deal)
@@ -27822,7 +27893,7 @@ function createDCABotHelper<
       filterSl = true,
     ): Promise<Grid[]> {
       if (this.data && this.orders) {
-        this.handleLog(`Generate current deal orders @ ${price}`)
+        this.handleDebug(`Generate current deal orders @ ${price}`)
         if (initialOrders.length > 0) {
           const settings = await this.getAggregatedSettings(deal)
           initialOrders = [
@@ -33010,6 +33081,7 @@ function createDCABotHelper<
       this.dealsDCALevelCheck.delete(dealId)
       this.dealsForIndicatorUnpnl.delete(dealId)
       this.dealsForTPLevelCheck.delete(dealId)
+      this.closingByTpLogged?.delete(`${dealId}`)
       this.dealsDCAByMarket.delete(dealId)
       this.dealsByMarketProcessing.forEach((key) => {
         if (key.includes(dealId)) {
@@ -36066,14 +36138,17 @@ function createDCABotHelper<
         }
         if (deal.closeByTp) {
           // Info, not debug: this is the line that names a stuck `closeByTp`,
-          // and debug is off on prod — the latch below was invisible in every
-          // archived log. It only fires once the price has reached the target,
-          // so the volume is bounded by real trigger events.
-          this.handleLog(
-            `Deal ${deal.deal._id} already closing by TP, skip TP level ${v} at price ${price}`,
-          )
+          // and debug is off on prod. Once per close in flight: every tick past
+          // the target comes through here.
+          if (!this.closingByTpLogged?.has(`${d}`)) {
+            this.closingByTpLogged?.add(`${d}`)
+            this.handleLog(
+              `Deal ${deal.deal._id} already closing by TP, skip TP level ${v} at price ${price}`,
+            )
+          }
           continue
         }
+        this.closingByTpLogged?.delete(`${d}`)
         if (v) {
           const trigger = this.isLong ? price >= v : price <= v
           this.handleDebug(

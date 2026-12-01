@@ -551,7 +551,7 @@ class MongoCrud<T = any> {
             )
           }
           const update = await this.model.findOneAndUpdate(search, data, {
-            new: true,
+            returnDocument: 'after',
             lean: true,
             upsert,
           })
