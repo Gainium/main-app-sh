@@ -745,6 +745,11 @@ class BotMonitor {
       value: math.round(valueCurrent || val, 2),
       valueChange: valueChangeUsd,
       valueChangePerc: valueChange,
+      // Spec 327: stored so large accounts can sort grid lists by it on the
+      // server. Same formula as the dashboard's Unrealized P&L cell.
+      unrealizedPnl: notUseValueChange
+        ? 0
+        : math.round(valueChangeUsd - (bot.profit?.totalUsd || 0), 2),
       avgDaily,
       avgDailyPerc,
       annualizedReturn,

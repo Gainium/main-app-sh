@@ -3042,6 +3042,8 @@ export type GridLiveStats = {
   value: number
   valueChange: number
   valueChangePerc: number
+  /** Spec 327: valueChange − profit.totalUsd (USD). */
+  unrealizedPnl?: number
   avgDaily: number
   avgDailyPerc: number
   annualizedReturn: number

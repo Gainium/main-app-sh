@@ -866,6 +866,7 @@ const botSchema: Schema<BotSchema> = new Schema({
     value: Number,
     valueChange: Number,
     valueChangePerc: Number,
+    unrealizedPnl: Number,
     avgDaily: Number,
     avgDailyPerc: Number,
     annualizedReturn: Number,
