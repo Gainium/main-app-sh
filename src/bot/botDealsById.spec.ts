@@ -103,7 +103,10 @@ for (const kind of KINDS) {
       expect(reads).to.have.length(0)
     })
 
-    it('the resolver needs auth and passes the CALLER’s id', async () => {
+    it('the resolver needs auth and passes the CALLER’s id', async function () {
+      // The first `require` of `graphql/resolvers` compiles it under ts-node,
+      // which alone takes ~30s on a loaded machine — past mocha's 20s default.
+      this.timeout(180000)
       const calls: any[] = []
       const fakeBot = {
         [kind.method]: async (...args: any[]) => {

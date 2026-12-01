@@ -12,6 +12,20 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    # The suite talks to Redis (pub/sub, locks, caches). Under CI the offline
+    # stub in testing/offlineRedis.cjs steps aside, so without this service every
+    # Redis-touching test waits on the client's reconnect ladder and the run
+    # stalls past any useful time.
+    services:
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
 

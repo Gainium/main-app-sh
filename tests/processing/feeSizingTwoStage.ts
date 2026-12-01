@@ -124,6 +124,8 @@ async function makeBot(
   bot.stopList = new Set()
   bot.pendingOrdersList = new Map()
   bot.ordersInBetweenUpdates = new Set<string>()
+  bot.shortCloseBelowMinimum = new Map()
+  bot.shortCloseCarryInOrder = new Map()
 
   for (const [k, v] of [
     ['futures', false],

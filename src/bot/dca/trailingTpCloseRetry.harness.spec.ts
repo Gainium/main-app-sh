@@ -364,26 +364,29 @@ describe('trailing take profit close retry (spec 050)', () => {
   })
 
   describe('§6.3 nothing else closes the deal while a retry is outstanding', () => {
-    const retrying = {
+    // A function, not a constant: `describe` bodies run when mocha COLLECTS the
+    // suite, and in a full run more than TRAILING_RETRY_STALE_MS can pass
+    // before these tests execute, turning a "retrying" record into a stale one.
+    const retrying = () => ({
       status: 'retrying',
       attempts: 1,
       since: 1,
       lastAttempt: 2,
       nextAttempt: +new Date() + 30_000,
       reason: LOCKOUT,
-    }
+    })
 
     it('checkDealsStopLoss does not fire a second close', async () => {
       // The live tick is below the armed level — without the persisted state
       // this is a close. `closeBySl` is false, as it is after a restart.
-      const deal = makeDeal({ trailingClose: { ...retrying } })
+      const deal = makeDeal({ trailingClose: { ...retrying() } })
       const bot = track(makeBot(deal, ARMED_LEVEL - 1))
       await bot.checkDealsStopLoss(BOT_ID, SYMBOL)
       expect(bot.closes.length, 'a retry is already in flight').to.equal(0)
     })
 
     it('checkTrailing does not touch the armed level', async () => {
-      const deal = makeDeal({ trailingClose: { ...retrying } })
+      const deal = makeDeal({ trailingClose: { ...retrying() } })
       const bot = track(makeBot(deal, ARMED_LEVEL + 10))
       await bot.checkTrailing(BOT_ID, SYMBOL)
       expect(bot.full.deal.trailingLevel).to.equal(ARMED_LEVEL)
@@ -397,7 +400,7 @@ describe('trailing take profit close retry (spec 050)', () => {
       // `closeBySl`, and it must not be reintroduced in a durable field.
       const deal = makeDeal({
         trailingClose: {
-          ...retrying,
+          ...retrying(),
           nextAttempt: +new Date() - 3 * 24 * 60 * 60 * 1000,
         },
       })

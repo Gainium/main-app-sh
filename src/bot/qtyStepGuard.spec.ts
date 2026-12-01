@@ -275,14 +275,20 @@ describe('bug #664 — a refused quantity precision must be learned (spec 018)',
    * which does, and `getInstance()` retries a dead server forever. That is why
    * these tests passed on a dev box (Redis listening on :6379, so the client
    * resolves even when it then fails NOAUTH) and timed out at 20s each on CI,
-   * whose `test.yml` declares no `services:`. Snapshotted rather than asserted
-   * `=== undefined` so that a client built by an EARLIER spec file in the same
-   * mocha process is not misreported as this suite's doing.
+   * when no Redis is reachable. A client built by an EARLIER spec file in the
+   * same mocha process is detached for the suite and restored afterwards, so
+   * it is neither misreported as this suite's doing nor consulted by it.
    */
   let redisInstanceAtStart: unknown
 
   before(() => {
     redisInstanceAtStart = RedisClient._instance
+    // Detach a client an EARLIER spec file left connected. `QtyStepGuard`
+    // persists to and hydrates from Redis whenever `_instance.isReady`, and
+    // `resetForTests()` clears only the in-process Map — so with a live Redis
+    // (CI's service container) one test's lesson leaks into the next. This
+    // suite tests the in-process behaviour; restored in `after`.
+    RedisClient._instance = undefined as any
   })
 
   beforeEach(() => {
@@ -310,12 +316,14 @@ describe('bug #664 — a refused quantity precision must be learned (spec 018)',
     AuthFailureGuard.check = originalAuthCheck
     AuthFailureGuard.record = originalAuthRecord
     AuthFailureGuard.claimAlert = originalAuthClaimAlert
+    const instanceAtEnd = RedisClient._instance
+    RedisClient._instance = redisInstanceAtStart as any
     // Restores first, assertion last: a failure here must not leak the stubs
     // into whichever spec file mocha runs next.
     expect(
-      RedisClient._instance,
+      instanceAtEnd,
       'this suite constructed a Redis client — it will hang on CI, where no Redis is running',
-    ).to.equal(redisInstanceAtStart)
+    ).to.equal(undefined)
   })
 
   describe('§4.1 recognising the refusal', () => {
