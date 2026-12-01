@@ -161,6 +161,7 @@ describe('venue-cancelled safety order is placed back (spec 247)', () => {
         'noteVenueCancel',
         'flushVenueCanceled',
         'replaceVenueCanceledBatch',
+        'mayPlaceBack',
       ]) {
         bot[m] = proto[m].bind(bot)
       }
@@ -318,6 +319,50 @@ describe('venue-cancelled safety order is placed back (spec 247)', () => {
       const bot = buildBot({ currentOrders: [] })
       expect(await bot.replaceVenueCanceled(canceled())).to.equal(false)
       expect(bot.placed).to.have.length(0)
+    })
+
+    /** Spec 339: a stopped bot still manages the deals it left open. */
+    const flush = async (
+      opts: Parameters<typeof buildBot>[0] & {
+        status: string
+        blockPriceCheck?: boolean
+      },
+    ) => {
+      const bot = buildBot(opts)
+      const proto = MainBot.prototype as any
+      for (const m of ['noteVenueCancel', 'flushVenueCanceled', 'isOwnCancel']) {
+        bot[m] = proto[m].bind(bot)
+      }
+      bot.replaceVenueCanceledBatch = proto.replaceVenueCanceledBatch.bind(bot)
+      // FakeBase has no `mayPlaceBack`: give the engine's `super` the real one.
+      Object.getPrototypeOf(Helper.prototype).mayPlaceBack = proto.mayPlaceBack
+      bot.scheduleVenueCanceled = () => undefined
+      bot.shouldProceed = () => true
+      bot.data.status = opts.status
+      bot.blockPriceCheck = opts.blockPriceCheck ?? false
+      bot.noteVenueCancel(canceled())
+      await bot.flushVenueCanceled()
+      return bot.placed.length
+    }
+
+    for (const status of ['open', 'range', 'closed', 'error', 'monitoring']) {
+      it(`places the level back on an open deal of a bot in status ${status}`, async () => {
+        expect(await flush({ status })).to.equal(1)
+      })
+    }
+    it('an archived bot places nothing', async () => {
+      expect(await flush({ status: 'archive' })).to.equal(0)
+    })
+    it('a stopped bot places nothing on a deal that is not open', async () => {
+      expect(await flush({ status: 'closed', dealStatus: 'closed' })).to.equal(0)
+    })
+    it('a stopped bot places nothing on a deal that is closing', async () => {
+      expect(await flush({ status: 'closed', closeBySl: true })).to.equal(0)
+    })
+    it('a stop that closes the deals places nothing', async () => {
+      expect(await flush({ status: 'closed', blockPriceCheck: true })).to.equal(
+        0,
+      )
     })
   })
 })

@@ -1881,6 +1881,21 @@ function createComboBotHelper<
       this.scheduleClosedMinigridSweep(closedId)
     }
     /**
+     * A grid order of a closed minigrid whose accepted cancel is still answered
+     * as NEW (a read-back that lags the cancel, as on Bitget) stays tracked, so
+     * the venue's own report or the sweep 5 s later finishes it. Dropped, its
+     * row stayed NEW for good. Spec 339 §4.
+     */
+    protected override keepsUnconfirmedCancelTracked(order: Order): boolean {
+      if (order.typeOrder !== TypeOrderEnum.dealGrid || !order.minigridId) {
+        return super.keepsUnconfirmedCancelTracked(order)
+      }
+      const minigrid = this.getMinigrid(order.minigridId)
+      return (
+        !minigrid || minigrid.schema.status === ComboMinigridStatusEnum.closed
+      )
+    }
+    /**
      * Cancel every grid order still resting for a minigrid that has closed.
      * Spec 259.
      */
@@ -3255,6 +3270,8 @@ function createComboBotHelper<
         !level ||
         !deal ||
         deal.deal.status !== DCADealStatusEnum.open ||
+        deal.closeBySl ||
+        deal.closeByTp ||
         findMinigrid?.schema.status === ComboMinigridStatusEnum.closed
       ) {
         return false

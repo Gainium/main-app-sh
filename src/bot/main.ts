@@ -2359,6 +2359,19 @@ class MainBot<T extends IMainBot> {
     )
   }
 
+  /**
+   * May this bot put `order` back on the book now? A running bot may. A
+   * stopped one may not, unless the engine still manages what the order
+   * belongs to: a stopped DCA / Combo bot keeps trading the deals it left
+   * open. Spec 339.
+   */
+  protected mayPlaceBack(_order: Order): boolean {
+    return (
+      this.data?.status === BotStatusEnum.open ||
+      this.data?.status === BotStatusEnum.range
+    )
+  }
+
   /** Hand each queued venue cancel to the engine. Spec 247. */
   protected async flushVenueCanceled(): Promise<void> {
     // A level held after a refusal is the retry pass's to send, on its own
@@ -2368,21 +2381,21 @@ class MainBot<T extends IMainBot> {
       (o) => !held?.has(marketClosedLevelKey(o)),
     )
     this.venueCanceledOrders?.clear()
-    if (!queued.length || !this.data) {
+    if (!queued.length || !this.data || !this.shouldProceed()) {
       return
     }
-    if (
-      this.data.status !== BotStatusEnum.open &&
-      this.data.status !== BotStatusEnum.range
-    ) {
+    const wanted = queued.filter((o) => this.mayPlaceBack(o))
+    if (wanted.length < queued.length) {
+      this.handleLog(
+        `${queued.length - wanted.length} order(s) cancelled on the exchange are not placed again: the bot is ${this.data.status} and does not manage them`,
+      )
+    }
+    if (!wanted.length) {
       return
     }
-    if (!this.shouldProceed()) {
-      return
-    }
-    const placed = await this.replaceVenueCanceledBatch(this.botId, queued)
+    const placed = await this.replaceVenueCanceledBatch(this.botId, wanted)
     this.handleLog(
-      `Placed ${placed}/${queued.length} order(s) again after exchange cancels`,
+      `Placed ${placed}/${wanted.length} order(s) again after exchange cancels`,
     )
   }
 
@@ -2674,19 +2687,15 @@ class MainBot<T extends IMainBot> {
     }
     // `error` is soft: the refusal being retried is what raised it, and the
     // placement pass clears it once the venue accepts (spec 271).
-    if (
-      this.data.status !== BotStatusEnum.open &&
-      this.data.status !== BotStatusEnum.range &&
-      this.data.status !== BotStatusEnum.error
-    ) {
+    const wanted = queued.filter(
+      (o) => this.data?.status === BotStatusEnum.error || this.mayPlaceBack(o),
+    )
+    if (!wanted.length || !this.shouldProceed()) {
       return
     }
-    if (!this.shouldProceed()) {
-      return
-    }
-    const placed = await this.replaceVenueCanceledBatch(this.botId, queued)
+    const placed = await this.replaceVenueCanceledBatch(this.botId, wanted)
     this.handleLog(
-      `Sent ${placed}/${queued.length} order(s) again after a closed-market or balance refusal`,
+      `Sent ${placed}/${wanted.length} order(s) again after a closed-market or balance refusal`,
     )
   }
 
@@ -3094,17 +3103,13 @@ class MainBot<T extends IMainBot> {
     symbol: string,
     price: number,
   ): Promise<void> {
-    if (
-      !this.data ||
-      (this.data.status !== BotStatusEnum.open &&
-        this.data.status !== BotStatusEnum.range) ||
-      !this.shouldProceed()
-    ) {
+    const wanted = due.filter((o) => this.mayPlaceBack(o))
+    if (!wanted.length || !this.data || !this.shouldProceed()) {
       return
     }
-    const placed = await this.replaceVenueCanceledBatch(this.botId, due)
+    const placed = await this.replaceVenueCanceledBatch(this.botId, wanted)
     this.handleLog(
-      `${symbol} at ${price}: sent ${placed}/${due.length} order(s) held out of the price band`,
+      `${symbol} at ${price}: sent ${placed}/${wanted.length} order(s) held out of the price band`,
     )
   }
 
@@ -7728,10 +7733,9 @@ class MainBot<T extends IMainBot> {
     if (
       !this.data ||
       !this.exchange ||
-      (this.data.status !== BotStatusEnum.open &&
-        this.data.status !== BotStatusEnum.range) ||
       !this.shouldProceed() ||
       !unconfirmed() ||
+      !this.mayPlaceBack(unconfirmed() as Order) ||
       this.unknownOrderInFlight?.has(clientOrderId)
     ) {
       return

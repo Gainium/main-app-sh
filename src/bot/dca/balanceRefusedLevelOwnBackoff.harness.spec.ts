@@ -98,6 +98,7 @@ const queueBot = () => {
     'flushMarketClosed',
     'flushVenueCanceled',
     'replaceVenueCanceledBatch',
+    'mayPlaceBack',
   ]) {
     bot[m] = proto[m].bind(bot)
   }

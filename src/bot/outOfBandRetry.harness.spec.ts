@@ -108,6 +108,7 @@ describe('orders held out of the price band (spec 250)', () => {
         'checkOutOfBandOrders',
         'flushOutOfBand',
         'replaceVenueCanceledBatch',
+        'mayPlaceBack',
       ]) {
         bot[m] = proto[m].bind(bot)
       }

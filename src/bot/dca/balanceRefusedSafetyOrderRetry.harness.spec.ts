@@ -138,6 +138,7 @@ describe('safety order refused for balance is retried (spec 271)', () => {
         'noteMarketClosedRefusal',
         'flushMarketClosed',
         'replaceVenueCanceledBatch',
+        'mayPlaceBack',
       ]) {
         bot[m] = proto[m].bind(bot)
       }

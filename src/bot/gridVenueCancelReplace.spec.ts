@@ -122,6 +122,9 @@ const buildBot = (
     noteVenueCancel(o: any) {
       return (MainBot.prototype as any).noteVenueCancel.call(this, o)
     }
+    mayPlaceBack(o: any) {
+      return (MainBot.prototype as any).mayPlaceBack.call(this, o)
+    }
     flushVenueCanceled() {
       return (MainBot.prototype as any).flushVenueCanceled.call(this)
     }

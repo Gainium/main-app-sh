@@ -31118,6 +31118,33 @@ function createDCABotHelper<
       this.saveDeal(findDeal, { heldOrders: held })
     }
 
+    /**
+     * A bot that was stopped leaving its deals open, or is in its soft `error`
+     * status, still manages those deals, so their orders go back like a
+     * running bot's. Not while a stop that closes the deals is under way
+     * (`blockPriceCheck`), and not once archived. Spec 339.
+     */
+    protected override mayPlaceBack(order: Order): boolean {
+      if (super.mayPlaceBack(order)) {
+        return true
+      }
+      const status = this.data?.status
+      if (
+        this.blockPriceCheck ||
+        (status !== BotStatusEnum.closed &&
+          status !== BotStatusEnum.error &&
+          status !== BotStatusEnum.monitoring)
+      ) {
+        return false
+      }
+      const findDeal = order.dealId ? this.getDeal(`${order.dealId}`) : undefined
+      return (
+        findDeal?.deal.status === DCADealStatusEnum.open &&
+        !findDeal.closeBySl &&
+        !findDeal.closeByTp
+      )
+    }
+
     protected override replacesVenueCancel(order: Order): boolean {
       return (
         order.typeOrder === TypeOrderEnum.dealRegular &&

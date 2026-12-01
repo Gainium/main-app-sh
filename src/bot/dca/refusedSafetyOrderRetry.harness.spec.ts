@@ -168,6 +168,7 @@ describe('refused safety order: band and closed market (spec 248)', () => {
         'noteMarketClosedRefusal',
         'flushMarketClosed',
         'replaceVenueCanceledBatch',
+        'mayPlaceBack',
       ]) {
         bot[m] = proto[m].bind(bot)
       }

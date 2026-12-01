@@ -374,6 +374,28 @@ describe('a venue cancel-all empties a combo minigrid for good (spec 179)', () =
     expect(placed).to.have.length(0)
   })
 
+  it('keeps and re-places the levels of a deal a stopped bot left open (spec 339)', async () => {
+    const { bot, placed, report } = buildBot()
+    bot.data.status = 'closed'
+    await report(bot, canceled(83262.4, OrderSideEnum.buy))
+    expect(placed).to.have.length(1)
+  })
+
+  it('a deal that is closing gets no level back (spec 339)', async () => {
+    const { bot, deal, placed, report } = buildBot()
+    ;(deal as any).closeByTp = true
+    await report(bot, canceled(83262.4, OrderSideEnum.buy))
+    expect(placed).to.have.length(0)
+  })
+
+  it('a grid order of a closed minigrid stays tracked while its cancel reads NEW (spec 339 §4)', () => {
+    const { bot, minigrid } = buildBot()
+    const o = liveOrder(83262.4, OrderSideEnum.buy)
+    expect(bot.keepsUnconfirmedCancelTracked(o)).to.equal(false)
+    minigrid.schema.status = 'closed'
+    expect(bot.keepsUnconfirmedCancelTracked(o)).to.equal(true)
+  })
+
   it('wasRestingWhenCanceled boundary', () => {
     expect(
       wasRestingWhenCanceled({
