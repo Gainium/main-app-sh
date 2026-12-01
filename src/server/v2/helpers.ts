@@ -180,6 +180,14 @@ export const findConflictingFuturesPosition = async (
   }
 }
 
+/** Machine-readable, so a client can add its own link to the Exchanges page. */
+export const NO_EXCHANGE_CODE = 'NO_EXCHANGE_CONNECTED'
+
+export const noExchangeReason = (paperContext: boolean): string =>
+  paperContext
+    ? 'No paper trading exchange is set up on this account. Add one on the Exchanges page of the Gainium dashboard, then try again.'
+    : 'No live exchange is connected to this account. Connect one on the Exchanges page of the Gainium dashboard, then try again, or use paper trading.'
+
 /**
  * Common validation helper for bot creation
  * Validates exchangeUUID, fetches user data, finds exchange, and verifies paper/real context
@@ -214,6 +222,7 @@ export const validateBotCreationContext = async <
         status: StatusEnum.notok,
         reason: 'Input cannot be an empty object',
       })
+      return { valid: false }
     }
   } catch {
     res.status(400).json({
@@ -222,16 +231,7 @@ export const validateBotCreationContext = async <
     })
   }
 
-  // 1. Validate exchangeUUID is provided FIRST
-  if (!input.exchangeUUID) {
-    res.status(400).json({
-      status: StatusEnum.notok,
-      reason: 'exchangeUUID is required',
-    })
-    return { valid: false }
-  }
-
-  // 2. Get user document
+  // 1. Get user document
   const userResult = await userDb.readData({ _id: userId })
   if (userResult.status !== StatusEnum.ok || !userResult.data?.result) {
     res.status(500).json({
@@ -242,6 +242,27 @@ export const validateBotCreationContext = async <
   }
 
   const userData = userResult.data.result
+
+  // 2. Nothing to trade on: say that, rather than naming a missing or unknown
+  // UUID the caller has no way to supply.
+  if (
+    !userData.exchanges?.some((ex) => isPaper(ex.provider) === paperContext)
+  ) {
+    res.status(400).json({
+      status: StatusEnum.notok,
+      code: NO_EXCHANGE_CODE,
+      reason: noExchangeReason(paperContext),
+    })
+    return { valid: false }
+  }
+
+  if (!input.exchangeUUID) {
+    res.status(400).json({
+      status: StatusEnum.notok,
+      reason: 'exchangeUUID is required',
+    })
+    return { valid: false }
+  }
 
   // 3. Find exchange in user's exchanges
   const exchange = userData.exchanges?.find(
