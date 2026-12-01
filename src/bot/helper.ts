@@ -2876,6 +2876,10 @@ function createBotHelper<
       this.lockTpSlCheck = false
       this.lockProcessQueueMethod = false
       this.lastFilled = null
+      // A rebuilt ladder starts a new fill sequence. Left over from the old
+      // one, a same-side fill at or inside the last price is read as stale by
+      // `isLastOrder` and nothing is placed in answer to it (spec 342).
+      this.lastOrder = { time: 0, price: 0, side: OrderSideEnum.buy }
       this.userStreamInitialStart = true
       this.blockCheck = false
       this.ignoreErrors = false
