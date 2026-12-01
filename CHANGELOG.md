@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.136.57] - 2026-12-01
+
+### Added
+
+- Grid bot live stats now also store the bot's unrealized P&L, so bot lists can be sorted by it on the server
+
 ## [1.136.56] - 2026-11-30
 
 ### Fixed
