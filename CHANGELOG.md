@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.136.58] - 2026-12-01
+
+### Fixed
+
+- Webhook signals on futures bots accept TradingView perpetual tickers (`BTCUSDT.P`) as the symbol. The suffix never resolves to a dated contract
+
 ## [1.136.57] - 2026-12-01
 
 ### Added
