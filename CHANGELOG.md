@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.136.65] - 2026-12-01
+
+### Changed
+
+- Kraken Futures: a fill report that cannot be delivered or states no fee is now logged
+
 ## [1.136.64] - 2026-12-01
 
 ### Fixed
