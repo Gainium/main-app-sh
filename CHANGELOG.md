@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.136.61] - 2026-12-01
+
+### Fixed
+
+- A take profit that closes at market and is refused by the exchange is now retried after a growing cooldown, instead of only after a restart
+
 ## [1.136.60] - 2026-12-01
 
 ### Changed
