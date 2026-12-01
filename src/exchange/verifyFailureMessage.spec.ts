@@ -19,6 +19,22 @@ import {
 } from './verifyFailureMessage'
 import { CoinbaseKeysType, ExchangeEnum, TradeTypeEnum } from '../../types'
 
+// Both shapes are verbatim from prod `Edit exchange verify response` lines: the
+// connector's base64 decode of the secret throws before any request is sent.
+const KRAKEN_BARE_REASON =
+  '{"status":"NOTOK","reason":"Invalid character","data":null,"usage":null}'
+const KRAKEN_WRAPPED_REASON = JSON.stringify({
+  status: 'NOTOK',
+  reason:
+    'Failed to sign request: Invalid API credentials detected.\n\n' +
+    '⚠️  PLEASE CHECK YOUR API KEY AND SECRET:\n' +
+    '   - Ensure your API Secret is a valid base64-encoded string\n' +
+    '   - Kraken provides API secrets in base64 format\n\n' +
+    'Original error: Invalid character\n' +
+    'Stack trace: InvalidCharacterError: Invalid character\n    at atob (node:buffer:1300:13)',
+  data: null,
+})
+
 // 88 chars of base64 with '==' padding — the shape of a CDP Ed25519 export.
 const ED25519_SECRET = `${'A'.repeat(43)}${'b'.repeat(43)}==`
 const EC_PEM_SECRET =
@@ -60,7 +76,8 @@ describe('verifyFailureMessage', () => {
       isEd25519Guidance(
         interpretVerifyFailure(
           coinbaseCtx({
-            reason: 'Coinbase catch {"status":"NOTOK","reason":"401","data":null}',
+            reason:
+              'Coinbase catch {"status":"NOTOK","reason":"401","data":null}',
             key: 'a1b2c3d4-0000-0000-0000-000000000000',
             secret: ED25519_SECRET,
             keysType: CoinbaseKeysType.legacy,
@@ -84,7 +101,9 @@ describe('verifyFailureMessage', () => {
   it('ES256 error without the shape → ECDSA guidance', () => {
     expect(
       isEd25519Guidance(
-        interpretVerifyFailure(coinbaseCtx({ reason: ES256_REASON, secret: 'short' })),
+        interpretVerifyFailure(
+          coinbaseCtx({ reason: ES256_REASON, secret: 'short' }),
+        ),
       ),
     ).to.equal(true)
   })
@@ -135,6 +154,62 @@ describe('verifyFailureMessage', () => {
     })
     it('keeps the ES256 evidence', () => {
       expect(full.includes('asymmetric key when using ES256')).to.equal(true)
+    })
+  })
+
+  describe('kraken secret that is not base64', () => {
+    const cases = [
+      ['bare "Invalid character"', KRAKEN_BARE_REASON],
+      ['"Failed to sign request" wrapper', KRAKEN_WRAPPED_REASON],
+    ] as const
+    for (const [label, reason] of cases) {
+      it(`${label}, futures → format guidance + Futures-key hint, no "Kraken replied"`, () => {
+        const full = buildVerifyFailureReason({
+          provider: ExchangeEnum.krakenUsdm,
+          tradeType: TradeTypeEnum.futures,
+          reason,
+        })
+        expect(
+          /^This API secret is not in Kraken's format/.test(full),
+        ).to.equal(true)
+        expect(full.includes('Kraken Futures needs its own API key')).to.equal(
+          true,
+        )
+        expect(full.includes('Kraken replied')).to.equal(false)
+        expect(full.includes('Stack trace')).to.equal(false)
+        expect(full.includes('Invalid character')).to.equal(false)
+      })
+      it(`${label}, spot → format guidance without the Futures hint`, () => {
+        const full = buildVerifyFailureReason({
+          provider: ExchangeEnum.kraken,
+          tradeType: TradeTypeEnum.spot,
+          reason,
+        })
+        expect(
+          /^This API secret is not in Kraken's format/.test(full),
+        ).to.equal(true)
+        expect(full.includes('Kraken Futures')).to.equal(false)
+        expect(full.includes('Kraken replied')).to.equal(false)
+      })
+    }
+    it('a real Kraken refusal still quotes Kraken', () => {
+      const full = buildVerifyFailureReason({
+        provider: ExchangeEnum.krakenUsdm,
+        tradeType: TradeTypeEnum.futures,
+        reason: '{"status":"NOTOK","reason":"authenticationError","data":null}',
+      })
+      expect(full.includes('Kraken replied: "authenticationError"')).to.equal(
+        true,
+      )
+    })
+    it('the same text on another venue is not claimed by the Kraken rule', () => {
+      expect(
+        interpretVerifyFailure({
+          provider: ExchangeEnum.binance,
+          tradeType: TradeTypeEnum.spot,
+          reason: KRAKEN_BARE_REASON,
+        }),
+      ).to.equal(undefined)
     })
   })
 })

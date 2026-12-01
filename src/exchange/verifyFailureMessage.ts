@@ -35,6 +35,8 @@ import {
  *
  * That ordering is the whole safety argument. Never "improve" this by dropping
  * the original once a rule matches.
+ * (The one exception is not a venue answer at all: a Kraken secret that fails
+ * to base64-decode on our side — see isKrakenLocalSigningFailure.)
  *
  * SELF-HOSTED
  * -----------
@@ -224,6 +226,25 @@ const looksLikeEd25519CoinbaseSecret = (secret?: string): boolean => {
   return !s.includes('-----BEGIN') && /^[A-Za-z0-9+/]{86}(==)?$/.test(s)
 }
 
+/**
+ * True when a Kraken verify failed BEFORE any request left our side: Kraken
+ * secrets are base64, the connector decodes the secret to sign the request,
+ * and a secret that is not valid base64 throws there. The connector reports
+ * that either as the bare decoder error ("Invalid character") or wrapped in
+ * its own "Failed to sign request: … Stack trace: …" text (InvalidCredentials
+ * Error). Neither is Kraken's wording, so `buildVerifyFailureReason` must not
+ * present it as "Kraken replied".
+ */
+const isKrakenLocalSigningFailure = (
+  provider: ExchangeEnum,
+  said?: string,
+): boolean =>
+  family(provider).startsWith('kraken') &&
+  matches(
+    said,
+    /invalid character|invalidcredentialserror|failed to sign request|valid base64/i,
+  )
+
 /** The Binance permission flag this trade type actually needs. */
 const binanceRequiredFlag = (
   tradeType: TradeTypeEnum,
@@ -329,6 +350,17 @@ export const interpretVerifyFailure = (
   }
 
   if (provider.startsWith('kraken')) {
+    if (isKrakenLocalSigningFailure(ctx.provider, said)) {
+      const futures =
+        ctx.provider === ExchangeEnum.krakenUsdm ||
+        ctx.provider === ExchangeEnum.krakenCoinm ||
+        ctx.tradeType === TradeTypeEnum.futures
+      return `This API secret is not in Kraken's format, so the request could not be signed and never reached Kraken. It is most likely truncated, or the key and secret were pasted into each other's fields. Copy the secret again in full from Kraken and try again.${
+        futures
+          ? ' Kraken Futures needs its own API key, created in the Kraken Futures API settings — a Kraken spot key will not work here.'
+          : ''
+      }`
+    }
     if (matches(said, /eapi:invalid key|authenticationerror/i)) {
       return 'Kraken did not accept this key and secret. Check that both were copied in full — a Kraken secret is long and easy to truncate — and that the key has not been deleted.'
     }
@@ -411,6 +443,12 @@ export const buildVerifyFailureReason = (ctx: VerifyFailureContext): string => {
   const exchangeSaid = extractExchangeReason(ctx.reason)
   const guidance = interpretVerifyFailure(ctx, exchangeSaid)
   const head = guidance ?? `API keys not valid for ${ctx.tradeType}.`
+  // The one case where there is no venue answer to quote: the secret failed
+  // to decode on our side, so "Kraken replied" would be false and the text is
+  // the connector's own (with a stack trace), not ground truth from Kraken.
+  if (guidance && isKrakenLocalSigningFailure(ctx.provider, exchangeSaid)) {
+    return guidance
+  }
   return exchangeSaid
     ? `${head}\n\n${venueLabel(ctx.provider)} replied: "${exchangeSaid}"`
     : head
