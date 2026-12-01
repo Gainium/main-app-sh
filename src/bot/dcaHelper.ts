@@ -2291,6 +2291,46 @@ function createDCABotHelper<
       await this.reportUncoveredAfterRefusal(dealId, symbol, reason)
     }
 
+    /**
+     * Spec 328. A single-target take profit closes at market: `checkTPLevel`
+     * sets `closeByTp` and hands the close to `closeDealById`. When the venue
+     * refuses it for good, nothing else releases that flag — only a fill or a
+     * worker restart does — so every later tick stopped at the `already
+     * closing by TP` guard and the close was never asked for again, even once
+     * the account could fund it.
+     *
+     * Release it here, where the refusal is final (this also covers a refusal
+     * reached through this method's own fire-and-forget slippage retry, which
+     * `checkTPLevel` has stopped waiting for). Never without a cooldown: the
+     * refusal is recorded in `tpCloseBackoff` first, and `checkTPLevel`
+     * consults it before it sets the flag again, so the close is retried on the
+     * 1 → 15 min ladder spec 004 gives the multi-target path — not once a tick.
+     *
+     * Only for a close the TP level check started: any other trigger, or a deal
+     * whose flag is not set, is left exactly as it was.
+     */
+    protected async releaseRefusedTpLevelClose(
+      dealId: string,
+      reason: string,
+      closeTrigger?: DCACloseTriggerEnum,
+    ) {
+      if (closeTrigger !== DCACloseTriggerEnum.tp) {
+        return
+      }
+      const live = this.getDeal(dealId)
+      if (!live?.closeByTp || live.deal.status !== DCADealStatusEnum.open) {
+        return
+      }
+      const state = await tpCloseBackoff.record([this.botId, dealId], reason)
+      live.closeByTp = false
+      this.saveDeal(live)
+      this.handleLog(
+        `Deal ${dealId} TP level market close refused (${reason}) — released closeByTp; next attempt after ${new Date(
+          state.until,
+        ).toISOString()} (attempt ${state.attempt})`,
+      )
+    }
+
     /** The deal's own resting take profit(s), reduce-funds orders excluded. */
     protected restingTakeProfits(dealId: string) {
       return this.getOrdersByStatusAndDealId({
@@ -10807,6 +10847,13 @@ function createDCABotHelper<
                           dealId,
                           symbol.pair,
                           `${result}`,
+                        )
+                        // Spec 328 — same two gates: nothing can still be in
+                        // flight for this close.
+                        await this.releaseRefusedTpLevelClose(
+                          dealId,
+                          `${result}`,
+                          closeTrigger,
                         )
                       }
                     }
@@ -23381,7 +23428,9 @@ function createDCABotHelper<
       // Scoped to that caller rather than fixed by clearing the flag: the flag
       // is also what keeps `checkDealsStopLoss` off the deal, and the level that
       // just fired is still registered, so clearing it re-sends the refused
-      // close on the next price tick. Spec §4.2.
+      // close on the next price tick. Spec §4.2. (Spec 328 does release the
+      // single-target TP level flag after the restore, but only behind
+      // `tpCloseBackoff`, which `checkTPLevel` asks before it re-sends.)
       if (!opts?.afterTerminalCloseRefusal) {
         if (deal?.closeBySl) {
           this.endMethod(_id)
