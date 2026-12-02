@@ -71,9 +71,12 @@ const tp = (symbol: string, dealId: string, price: number): Row => ({
   dealId,
 })
 
-/** A Binance band already learned for each pair, as after the first refusal. */
+/**
+ * A Binance band already learned for each pair, as after the first refusal
+ * (spec 283 §4: the pair's filter band, kept under the side key).
+ */
 const learnBand = (symbol: string) =>
-  store.set(`outOfBandBand:binance:${symbol}:SELL`, '0.2')
+  store.set(`outOfBandBandBySide:binance:${symbol}:SELL`, '0.2')
 
 const build = (DCA: any, market: { price: number }) => {
   const bot: any = Object.create(DCA.prototype)

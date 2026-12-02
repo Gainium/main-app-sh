@@ -46,26 +46,46 @@ export function bandFractionFromReason(reason: string): number | null {
  */
 export const DEFAULT_UNNAMED_BAND = 0.2
 
+/**
+ * The band the pair's own filter allows an order ahead of the price on `side`
+ * (a sell up to `up` times the price, a buy down to `down` times it), as a
+ * fraction, or null when the pair carries no usable filter.
+ */
+export function bandFromPairFilter(
+  side: string,
+  priceMultiplier?: { up?: number; down?: number } | null,
+): number | null {
+  const sell = `${side}`.toUpperCase() === 'SELL'
+  const m = sell ? Number(priceMultiplier?.up) : Number(priceMultiplier?.down)
+  const fromPair = sell ? m - 1 : 1 - m
+  return Number.isFinite(fromPair) && fromPair > 0
+    ? Math.min(fromPair, 0.99)
+    : null
+}
+
+/**
+ * `band` holds the refused order itself. `pairBand` is the band to remember
+ * for every order on the pair and side: the pair's filter, uncapped by this
+ * one refusal (Binance measures against its 5-minute average, so a refusal
+ * inside the filter says nothing lasting about the pair). Null without a
+ * filter: a default band is a guess and is never remembered for the pair, or
+ * it would hold orders the venue takes.
+ */
 export function bandForUnnamedRefusal(opts: {
   side: string
   price: number
   market: number
   priceMultiplier?: { up?: number; down?: number } | null
-}): { band: number; fromFilter: boolean } | null {
+}): { band: number; fromFilter: boolean; pairBand: number | null } | null {
   const { side, price, market, priceMultiplier } = opts
   if (!isAheadOfMarket(side, price, market)) {
     return null
   }
   const refused = Math.abs(price - market) / market
-  const sell = `${side}`.toUpperCase() === 'SELL'
-  const m = sell ? Number(priceMultiplier?.up) : Number(priceMultiplier?.down)
-  const fromPair = sell ? m - 1 : 1 - m
-  const fromFilter = Number.isFinite(fromPair) && fromPair > 0
-  const band = Math.min(
-    fromFilter ? Math.min(fromPair, 0.99) : DEFAULT_UNNAMED_BAND,
-    refused,
-  )
-  return band > 0 ? { band, fromFilter } : null
+  const pairBand = bandFromPairFilter(side, priceMultiplier)
+  const fromFilter = pairBand !== null
+  const band = Math.min(pairBand ?? DEFAULT_UNNAMED_BAND, refused)
+  return band > 0 ? { band, fromFilter, pairBand } : null
 }
 
 /**
@@ -110,9 +130,14 @@ const bandCache = new Map<string, { band: number | null; at: number }>()
 /**
  * A band that differs by side (Binance's `PERCENT_PRICE_BY_SIDE`) is kept per
  * side; `get` reads the side's own band first, then a band for both sides.
+ * Side bands live under their own prefix: the `outOfBandBand:<ex>:<pair>:<SIDE>`
+ * keys written before them hold the 20% default guess, not the pair's filter,
+ * and are never read (they expire on their own TTL).
  */
 const bandKey = (exchange: string, symbol: string, side?: string) =>
-  `outOfBandBand:${exchange}:${symbol}${side ? `:${`${side}`.toUpperCase()}` : ''}`
+  side
+    ? `outOfBandBandBySide:${exchange}:${symbol}:${`${side}`.toUpperCase()}`
+    : `outOfBandBand:${exchange}:${symbol}`
 
 export const VenuePriceBand = {
   async record(
@@ -131,41 +156,48 @@ export const VenuePriceBand = {
     }
   },
 
+  /**
+   * `filterBand`, asked only when a side band is saved, is the pair's current
+   * filter for that side: it wins over the saved copy, which can be up to the
+   * key's TTL old.
+   */
   async get(
     exchange: string,
     symbol: string,
     side?: string,
+    filterBand?: () => Promise<number | null>,
   ): Promise<number | null> {
     if (side) {
-      const own = await this.get(
-        `${exchange}`,
-        `${symbol}:${`${side}`.toUpperCase()}`,
-      )
+      const own = await readBand(bandKey(exchange, symbol, side))
       if (own) {
-        return own
+        const current = filterBand ? await filterBand().catch(() => null) : null
+        return current ?? own
       }
     }
-    const key = bandKey(exchange, symbol)
-    const cached = bandCache.get(key)
-    if (cached && Date.now() - cached.at < BAND_CACHE_MS) {
-      return cached.band
-    }
-    let band: number | null = null
-    try {
-      const redis = await RedisClient.getInstance()
-      const v = Number(await redis.get(key))
-      band = v > 0 && v < 1 ? v : null
-    } catch {
-      band = cached?.band ?? null
-    }
-    bandCache.set(key, { band, at: Date.now() })
-    return band
+    return readBand(bandKey(exchange, symbol))
   },
 
   /** Tests only. */
   resetCache() {
     bandCache.clear()
   },
+}
+
+async function readBand(key: string): Promise<number | null> {
+  const cached = bandCache.get(key)
+  if (cached && Date.now() - cached.at < BAND_CACHE_MS) {
+    return cached.band
+  }
+  let band: number | null = null
+  try {
+    const redis = await RedisClient.getInstance()
+    const v = Number(await redis.get(key))
+    band = v > 0 && v < 1 ? v : null
+  } catch {
+    band = cached?.band ?? null
+  }
+  bandCache.set(key, { band, at: Date.now() })
+  return band
 }
 
 /**

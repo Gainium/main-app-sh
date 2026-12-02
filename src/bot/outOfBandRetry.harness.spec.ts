@@ -202,11 +202,14 @@ describe('orders held out of the price band (spec 250)', () => {
  * (c) a SHORT METUSDT deal's take profit BUY 0.0858 with the price near 0.227
  *     (bidMultiplierDown 0.5).
  * Drives the REAL `sendOrderToExchange` and, for the take profits, the real
- * DCA engine's re-plan, over a Map-backed fake Redis. Spot connector exchange
- * info carries no price band, so the default band applies.
+ * DCA engine's re-plan, over a Map-backed fake Redis. The spot connector maps
+ * PERCENT_PRICE_BY_SIDE to `priceMultiplier` (ask up, bid down); `pairFilter`
+ * sets it per case, and without it the default band applies.
  */
 const PERCENT = 'Filter failure: PERCENT_PRICE_BY_SIDE'
 const store = new Map<string, string>()
+/** The pair's band filter in its exchange info (connector priceMultiplier). */
+let pairFilter: { up: number; down: number } | undefined
 const fakeRedis = {
   get: async (k: string) => store.get(k) ?? null,
   set: async (k: string, v: string) => {
@@ -376,6 +379,7 @@ const wire = (bot: any, market: { price: number }, venue: { fn: Venue }) => {
       priceAssetPrecision: 4,
       baseAsset: { maxMarketAmount: 1e12, precision: 3, step: 0.001 },
       quoteAsset: { minAmount: 1, precision: 8 },
+      priceMultiplier: pairFilter,
     }),
     getLatestPrice: async () => market.price,
     shouldProceed: () => true,
@@ -415,6 +419,7 @@ describe('Binance percent-price refusals are held and placed in range (spec 283)
   })
   beforeEach(() => {
     store.clear()
+    pairFilter = undefined
     VenuePriceBand.resetCache()
     ;(RedisClient as any).getInstance = async () => fakeRedis
   })
@@ -423,7 +428,7 @@ describe('Binance percent-price refusals are held and placed in range (spec 283)
     // BEBUSDT sell 232.93 at 151: 54% refused, no filter -> 20%
     expect(
       bandForUnnamedRefusal({ side: 'SELL', price: 232.93, market: 151 }),
-    ).to.deep.equal({ band: 0.2, fromFilter: false })
+    ).to.deep.equal({ band: 0.2, fromFilter: false, pairBand: null })
     // a filter (connector priceMultiplier) wins: a sell is capped by `up`
     const f = bandForUnnamedRefusal({
       side: 'SELL',
@@ -433,6 +438,17 @@ describe('Binance percent-price refusals are held and placed in range (spec 283)
     })
     expect(f?.fromFilter).to.equal(true)
     expect(f?.band).to.be.closeTo(0.05, 1e-9)
+    expect(f?.pairBand).to.be.closeTo(0.05, 1e-9)
+    // spec 283 §4: the pair's band is its filter, uncapped by one refusal
+    // (Binance measures from its 5-minute average, not the last price)
+    const near = bandForUnnamedRefusal({
+      side: 'SELL',
+      price: 112,
+      market: 100,
+      priceMultiplier: { up: 1.2, down: 0.8 },
+    })
+    expect(near?.band).to.be.closeTo(0.12, 1e-9)
+    expect(near?.pairBand).to.be.closeTo(0.2, 1e-9)
     // refused at 12% away: the band is below 12% whatever the default says
     expect(
       bandForUnnamedRefusal({ side: 'BUY', price: 88, market: 100 })?.band,
@@ -468,6 +484,8 @@ describe('Binance percent-price refusals are held and placed in range (spec 283)
       })
 
     it('one notice, nothing sent while out of range, one send in range, no burst after a restart', async () => {
+      // Binance's BEBUSDT filter: bidMultiplierDown 0.8
+      pairFilter = { up: 1.2, down: 0.8 }
       const market = { price: 151 }
       const venue = { fn: refusePercent }
       const bot = build(market, venue)
@@ -475,9 +493,13 @@ describe('Binance percent-price refusals are held and placed in range (spec 283)
       await settleAll()
       expect(bot.venueCalls).to.have.length(1)
       expect(bot.outOfBandOrders?.size).to.equal(1)
-      expect(store.get('outOfBandBand:binance:BEBUSDT:BUY')).to.equal('0.2')
+      // spec 283 §4: the pair's filter band is remembered, under the side key
+      expect(
+        Number(store.get('outOfBandBandBySide:binance:BEBUSDT:BUY')),
+      ).to.be.closeTo(0.2, 1e-9)
+      expect(store.has('outOfBandBand:binance:BEBUSDT:BUY')).to.equal(false)
       expect(bot.warns.some((w: string) => /no price band filter/.test(w))).to
-        .be.true
+        .be.false
       expect(bot.notices).to.have.length(1)
       expect(bot.notices[0].subType).to.equal(orderWaitingForPrice)
       expect(bot.notices[0].setError).to.equal(false)
@@ -517,6 +539,77 @@ describe('Binance percent-price refusals are held and placed in range (spec 283)
       reloaded.checkOutOfBandOrders('BEBUSDT', 129)
       await settleAll()
       expect(reloaded.venueCalls).to.have.length(1)
+    })
+
+    it('spec 283 §4: without a filter the default band holds the order but is never remembered for the pair', async () => {
+      const market = { price: 151 }
+      const venue = { fn: refusePercent }
+      const bot = build(market, venue)
+      expect(await bot.sendOrderToExchange(so(), true)).to.equal(PERCENT)
+      await settleAll()
+      expect(bot.outOfBandOrders?.size).to.equal(1)
+      expect(bot.warns.some((w: string) => /no price band filter/.test(w))).to
+        .be.true
+      expect([...store.keys()].filter((k) => /^outOfBandBand/.test(k))).to.deep.equal([])
+
+      // a restart asks the venue again: no 30-day guess stands in its way
+      VenuePriceBand.resetCache()
+      venue.fn = acceptAll
+      const reloaded = build(market, venue)
+      const r = await reloaded.sendOrderToExchange(so(), true)
+      await settleAll()
+      expect(r).to.not.match(/^Held: /)
+      expect(reloaded.venueCalls).to.have.length(1)
+    })
+
+    describe('spec 283 §4: SUNUSDT take profit 0.02168 at 0.0141, askMultiplierUp 2', () => {
+      const tp = () =>
+        binanceOrder({
+          symbol: 'SUNUSDT',
+          side: 'SELL',
+          price: 0.02168,
+          typeOrder: TypeOrderEnum.dealTP,
+          dealId: 'deal-sun',
+          qty: '1000',
+        })
+      const buildTp = () => {
+        const venue = { fn: acceptAll }
+        const bot = build({ price: 0.0141 }, venue)
+        bot.holdsTakeProfitOutOfBand = (o: any) =>
+          o.typeOrder === TypeOrderEnum.dealTP
+        return bot
+      }
+
+      it('a band saved by the old default is ignored: the take profit is sent', async () => {
+        pairFilter = { up: 2, down: 0.5 }
+        store.set('outOfBandBand:binance:SUNUSDT:SELL', '0.2')
+        const bot = buildTp()
+        const r = await bot.sendOrderToExchange(tp(), true)
+        await settleAll()
+        expect(r).to.not.match(/^Held: /)
+        expect(bot.venueCalls).to.have.length(1)
+        expect(+bot.venueCalls[0].price).to.equal(0.02168)
+        expect(bot.outOfBandOrders?.size ?? 0).to.equal(0)
+      })
+
+      it('the pair filter wins over a saved side band: the take profit is sent', async () => {
+        pairFilter = { up: 2, down: 0.5 }
+        store.set('outOfBandBandBySide:binance:SUNUSDT:SELL', '0.2')
+        const bot = buildTp()
+        const r = await bot.sendOrderToExchange(tp(), true)
+        await settleAll()
+        expect(r).to.not.match(/^Held: /)
+        expect(bot.venueCalls).to.have.length(1)
+      })
+
+      it('control: a saved side band with no filter still holds it', async () => {
+        store.set('outOfBandBandBySide:binance:SUNUSDT:SELL', '0.2')
+        const bot = buildTp()
+        const r = await bot.sendOrderToExchange(tp(), true)
+        await settleAll()
+        expect(r).to.match(/^Held: /)
+        expect(bot.venueCalls).to.have.length(0)
+      })
     })
 
     it('an order other Binance filters refuse is not held (LOT_SIZE)', async () => {
@@ -616,7 +709,9 @@ describe('Binance percent-price refusals are held and placed in range (spec 283)
       stillOut: number
       inRange: number
       strategy: string
+      filter: { up: number; down: number }
     }) => {
+      pairFilter = o.filter
       const market = { price: o.market }
       const venue = { fn: refusePercent }
       const deal = {
@@ -697,6 +792,7 @@ describe('Binance percent-price refusals are held and placed in range (spec 283)
         stillOut: 190,
         inRange: 200,
         strategy: 'LONG',
+        filter: { up: 1.2, down: 0.8 },
       })
     })
 
@@ -706,9 +802,11 @@ describe('Binance percent-price refusals are held and placed in range (spec 283)
         side: 'BUY',
         tpPrice: 0.0858,
         market: 0.227,
-        stillOut: 0.11,
-        inRange: 0.104,
+        // Binance's METUSDT filter (bidMultiplierDown 0.5): a 50% band
+        stillOut: 0.2,
+        inRange: 0.15,
         strategy: 'SHORT',
+        filter: { up: 2, down: 0.5 },
       })
     })
 

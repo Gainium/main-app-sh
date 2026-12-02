@@ -142,6 +142,7 @@ import {
   OutOfBandNotice,
   VenuePriceBand,
   bandForUnnamedRefusal,
+  bandFromPairFilter,
   bandFractionFromReason,
   holdOutsideKnownBand,
   heldOutOfBandReason,
@@ -2720,6 +2721,7 @@ class MainBot<T extends IMainBot> {
       return
     }
     let band = bandFractionFromReason(reason)
+    let pairBand: number | null = band
     let side: string | undefined
     let market: number | undefined
     if (!band && isPriceBandRefusal(reason, false)) {
@@ -2745,6 +2747,10 @@ class MainBot<T extends IMainBot> {
       }
       band = found.band
       side = order.side
+      // The pair's band to remember is its own filter's, never the default
+      // guess nor this one refusal's distance: either would hold, for the
+      // key's whole TTL, orders on the pair that the venue takes.
+      pairBand = found.pairBand
     }
     if (!band) {
       return
@@ -2752,10 +2758,13 @@ class MainBot<T extends IMainBot> {
     // Remember the venue's band for the pair, so the next attempt at any
     // order outside it (a reload rebuilding the grid) is held here instead of
     // being refused again.
-    if (this.data?.exchange) {
-      VenuePriceBand.record(this.data.exchange, order.symbol, band, side).catch(
-        () => undefined,
-      )
+    if (this.data?.exchange && pairBand) {
+      VenuePriceBand.record(
+        this.data.exchange,
+        order.symbol,
+        pairBand,
+        side,
+      ).catch(() => undefined)
     }
     market ??= await this.getLatestPrice(order.symbol)
     this.holdOutOfBand(order, band, market)
@@ -11379,6 +11388,12 @@ class MainBot<T extends IMainBot> {
             this.data.exchange,
             order.symbol,
             order.side,
+            async () =>
+              bandFromPairFilter(
+                order.side,
+                (await this.getExchangeInfo(order.symbol).catch(() => null))
+                  ?.priceMultiplier,
+              ),
           )
           if (band) {
             const market = await this.getLatestPrice(order.symbol)
