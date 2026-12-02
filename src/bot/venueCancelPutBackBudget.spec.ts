@@ -207,7 +207,7 @@ describe('spec 347: venuePutBackDecision', () => {
     expect(during.exhausted).to.equal(false)
     // After the hold, a fresh window, then a longer hold.
     let b2 = during.budget
-    let at = first.budget.heldUntil + 1
+    const at = first.budget.heldUntil + 1
     for (let i = 0; i < VENUE_PUT_BACK_LIMIT; i++) {
       const d = venuePutBackDecision(b2, at + i)
       expect(d.allowed).to.equal(true)
