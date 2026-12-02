@@ -27,7 +27,11 @@ import {
   StatusEnum,
   TypeOrderEnum,
 } from '../../types'
-import { GRID_SHORTFALL_HOLD_MS } from './combo/gridShortfallHold'
+import {
+  GRID_SHORTFALL_HOLD_MS,
+  closingLevelsOverCapacity,
+  restingClosingQty,
+} from './combo/gridShortfallHold'
 
 const BOT_ID = '000000000000000000000b66'
 const DEAL_ID = '000000000000000000000d66'
@@ -132,8 +136,10 @@ const buildBot = (venueQty: number | null) => {
     getDeal(id: string) {
       return id === DEAL_ID ? full : undefined
     }
+    /** Deal order rows the venue may still fill (spec 333 §1.1.2). */
+    resting: any[] = []
     getOrdersByStatusAndDealId() {
-      return []
+      return this.resting
     }
     async closeDealById(...args: any[]) {
       this.closes.push(args)
@@ -331,6 +337,149 @@ describe('combo grid levels refused against a smaller venue position (spec 266)'
       await refuse(bot, refusedOrder(0.2633, 'BUY'))
       expect(bot.probes).to.equal(0)
       expect(bot.events).to.have.length(0)
+    })
+  })
+
+  describe('spec 333: the hold outlives a fill', () => {
+    /** The deal fills one more closing-side-covered level: books and venue move together. */
+    const fill = (full: any, base = 278) => {
+      full.deal.currentBalances = { base, quote: 9 }
+      full.deal.levels = { complete: 15, all: 16 }
+    }
+    const ladder = (prices: number[]) => prices.map((p) => grid(p))
+    const row = (
+      id: string,
+      status = 'NEW',
+      executedQty = '0',
+      side = 'SELL',
+    ) => ({
+      clientOrderId: id,
+      dealId: DEAL_ID,
+      side,
+      status,
+      origQty: '19',
+      executedQty,
+      typeOrder: TypeOrderEnum.dealGrid,
+    })
+
+    it('§1.1.1/§1.1.2 a fill keeps the gap and withholds the farthest levels over the venue estimate', async () => {
+      const { bot, full } = buildBot(99)
+      await refuse(bot, refusedOrder(0.3237))
+      // venue 99 vs books 259: gap 160. One fill of 19: books 278, venue ~118.
+      fill(full)
+      const opening = grid(0.2633, OrderSideEnum.buy)
+      await place(bot, [
+        ...ladder([0.38, 0.32, 0.33, 0.34, 0.35, 0.36, 0.37]),
+        opening,
+      ])
+      // 118 / 19 = 6 levels; the farthest (0.38) is withheld, the buy goes out.
+      expect(sentPrices()).to.have.members([
+        0.32, 0.33, 0.34, 0.35, 0.36, 0.37, 0.2633,
+      ])
+      expect(bot.events).to.have.length(1)
+    })
+
+    it('§1.1.2 resting closing orders use up the capacity (remaining quantity only)', async () => {
+      const { bot } = buildBot(99)
+      await refuse(bot, refusedOrder(0.3237))
+      bot.resting = [
+        row('r1'),
+        row('r2'),
+        row('r3'),
+        row('r4', 'PARTIALLY_FILLED', '10'),
+        // Opening side and settled rows do not count.
+        row('r5', 'NEW', '0', 'BUY'),
+        row('r6', 'FILLED', '19'),
+      ]
+      // 99 − (19·3 + 9) = 33: one level fits.
+      await place(bot, ladder([0.33, 0.32]))
+      expect(sentPrices()).to.deep.equal([0.32])
+    })
+
+    it('§1.1.2/§1.1.4 orders the pass cancels free their capacity, and the cap stays', async () => {
+      const { bot } = buildBot(99)
+      await refuse(bot, refusedOrder(0.3237))
+      bot.resting = [row('r1'), row('r2'), row('r3'), row('r4')]
+      const cancel = ['r1', 'r2'].map((id) => ({
+        ...grid(0.34),
+        newClientOrderId: id,
+      }))
+      // 99 − 19·2 = 61: three levels fit, the fourth does not.
+      await place(bot, ladder([0.31, 0.32, 0.33, 0.35]), cancel)
+      expect(sentPrices()).to.deep.equal([0.31, 0.32, 0.33])
+      expect(bot.gridShortfallHolds.has(DEAL_ID)).to.equal(true)
+    })
+
+    it('§1.1.2 a closing take-profit in the same pass uses up capacity first', async () => {
+      const { bot } = buildBot(99)
+      await refuse(bot, refusedOrder(0.3237))
+      const tp = {
+        ...grid(0.3202, OrderSideEnum.sell, TypeOrderEnum.dealTP),
+        qty: 61,
+      }
+      await place(bot, [tp, ...ladder([0.32, 0.33, 0.34])])
+      // 99 − 61 = 38: two levels.
+      expect(sentPrices()).to.deep.equal([0.3202, 0.32, 0.33])
+    })
+
+    it('§1.1.3 a refusal after a fill probes again with no second warning, and refreshes the gap', async () => {
+      const { bot, full } = buildBot(99)
+      await refuse(bot, refusedOrder(0.3237))
+      expect(bot.probes).to.equal(1)
+      fill(full)
+      await refuse(bot, refusedOrder(0.33))
+      expect(bot.probes).to.equal(2)
+      expect(bot.events).to.have.length(1)
+      const hold = bot.gridShortfallHolds.get(DEAL_ID)
+      expect(hold.gap).to.equal(278 - 99)
+      // The fresh reading's exact level hold applies again.
+      await place(bot, ladder([0.33]))
+      expect(sentPrices()).to.deep.equal([])
+    })
+
+    it('§1.1.4 the hold still ends after GRID_SHORTFALL_HOLD_MS', async () => {
+      const { bot, full } = buildBot(99)
+      await refuse(bot, refusedOrder(0.3237))
+      fill(full)
+      bot.gridShortfallHolds.get(DEAL_ID).until = Date.now() - 1
+      await place(bot, ladder([0.32, 0.33, 0.34, 0.35, 0.36, 0.37, 0.38]))
+      expect(sentPrices()).to.have.length(7)
+    })
+
+    it('§1.1.5 a COIN-M deal is not capped', async () => {
+      const { bot, full } = buildBot(99)
+      await refuse(bot, refusedOrder(0.3237))
+      bot.coinm = true
+      fill(full)
+      await place(bot, ladder([0.32, 0.33, 0.34, 0.35, 0.36, 0.37, 0.38]))
+      expect(sentPrices()).to.have.length(7)
+    })
+
+    it('§1.1.5 an estimate at or below zero does not cap', async () => {
+      const { bot, full } = buildBot(99)
+      await refuse(bot, refusedOrder(0.3237))
+      fill(full, 150)
+      await place(bot, ladder([0.32, 0.33]))
+      expect(sentPrices()).to.deep.equal([0.32, 0.33])
+    })
+
+    it('§1.1.2 pure helpers: nearest level first per side, remaining quantity only', () => {
+      const lv = (price: number) => ({ price, qty: 19 })
+      const long = closingLevelsOverCapacity([lv(3), lv(1), lv(2)], 40, true)
+      expect(long.map((l) => l.price)).to.deep.equal([3])
+      const short = closingLevelsOverCapacity([lv(3), lv(1), lv(2)], 40, false)
+      expect(short.map((l) => l.price)).to.deep.equal([1])
+      expect(closingLevelsOverCapacity([lv(1)], 19, true)).to.deep.equal([])
+      expect(
+        restingClosingQty(
+          [
+            { clientOrderId: 'a', origQty: '19', executedQty: '4' },
+            { clientOrderId: 'b', origQty: '19', executedQty: '0' },
+            { clientOrderId: 'c', origQty: 'x', executedQty: '0' },
+          ],
+          new Set(['b']),
+        ),
+      ).to.equal(15)
     })
   })
 })

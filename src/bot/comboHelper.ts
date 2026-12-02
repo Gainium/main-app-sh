@@ -130,9 +130,12 @@ import {
   dealPositionFingerprint,
   gridLevelKey,
   isVenueShortfall,
+  closingLevelsOverCapacity,
+  restingClosingQty,
   venueShortfallMessage,
   type GridShortfallHold,
 } from './combo/gridShortfallHold'
+import { unsettledClosingRows } from './combo/closeSettle'
 import { orderPassedLevels } from './combo/passedLevelOrder'
 import {
   dealFreeFunds,
@@ -4122,7 +4125,8 @@ function createComboBotHelper<
       // deal records; this level is one more it cannot take.
       const level = gridLevelKey(order)
       const hold = this.validGridShortfallHold(deal)
-      if (hold) {
+      // Spec `333` §1.1.3: after a fill the reading is stale; probe again.
+      if (hold && hold.fingerprint === dealPositionFingerprint(deal.deal)) {
         hold.levels.add(level)
         return
       }
@@ -4197,14 +4201,15 @@ function createComboBotHelper<
       }
       const levels = this.gridShortfallRefused?.get(dealId) ?? new Set<string>()
       const until = Date.now() + GRID_SHORTFALL_HOLD_MS
+      const dealQty = Math.abs(dealBase ?? 0)
       ;(this.gridShortfallHolds ??= new Map()).set(dealId, {
         fingerprint: dealPositionFingerprint(deal.deal),
         until,
         levels,
+        gap: dealQty - heldQty,
       })
       const symbol = deal.deal.symbol.symbol
       const exchange = `${this.data?.exchange ?? ''}`
-      const dealQty = Math.abs(dealBase ?? 0)
       this.handleLog(
         `Deal ${dealId}: ${exchange} holds ${heldQty} ${symbol}, the deal records ${dealQty} — not re-sending ${levels.size} refused grid level(s) until ${new Date(until).toISOString()} or the deal's position changes`,
       )
@@ -4234,8 +4239,9 @@ function createComboBotHelper<
     }
 
     /**
-     * Spec `266` §1.1.5: the deal's hold, or nothing once its position or
-     * completed levels changed or its time ran out.
+     * Spec `266` §1.1.5: the deal's hold, or nothing once its time ran out.
+     * Spec `333`: a fill no longer ends it; callers compare the fingerprint
+     * where only the exact refused levels depend on it.
      */
     private validGridShortfallHold(
       deal: FullDeal<ExcludeDoc<ComboDealsSchema>>,
@@ -4245,10 +4251,7 @@ function createComboBotHelper<
       if (!hold) {
         return
       }
-      if (
-        hold.until <= Date.now() ||
-        hold.fingerprint !== dealPositionFingerprint(deal.deal)
-      ) {
+      if (hold.until <= Date.now()) {
         this.gridShortfallHolds.delete(dealId)
         return
       }
@@ -4259,7 +4262,9 @@ function createComboBotHelper<
      * Spec `266` §1.1.3/§1.1.5. Drops the held closing levels from a placement
      * pass; everything else goes to the parent unchanged. A pass that cancels
      * a closing grid order changes the resting reduce-only total, so it ends
-     * the hold instead.
+     * the exact level hold instead.
+     * Spec `333` §1.1.2: then caps the closing levels at what the venue
+     * position is estimated to cover, nearest the price first.
      */
     protected override async placeOrdersHoldingDealLock(
       botId: string,
@@ -4271,35 +4276,66 @@ function createComboBotHelper<
       orders = await this.orderPassedGridLevels(symbol, dealId, orders)
       const deal = this.getDeal(dealId)
       const hold = deal ? this.validGridShortfallHold(deal) : undefined
-      if (hold) {
+      if (deal && hold) {
         const closingSide = this.isLong ? OrderSideEnum.sell : OrderSideEnum.buy
         const isClosingGrid = (g: Grid) =>
           g.type === TypeOrderEnum.dealGrid && g.side === closingSide
         if (orders.cancel.some(isClosingGrid)) {
-          this.gridShortfallHolds.delete(dealId)
-        } else {
-          const held = orders.new.filter(
-            (g) => isClosingGrid(g) && hold.levels.has(gridLevelKey(g)),
+          hold.levels.clear()
+        }
+        // Spec `266` §1.1.3: the exact refused levels, while the reading is current.
+        const exact = hold.fingerprint === dealPositionFingerprint(deal.deal)
+        const held = orders.new.filter(
+          (g) => isClosingGrid(g) && exact && hold.levels.has(gridLevelKey(g)),
+        )
+        // Spec `333` §1.1.2: a fill moves the venue and the books together.
+        const estimate =
+          Math.abs(deal.deal.currentBalances?.base ?? 0) - hold.gap
+        if (!this.coinm && Number.isFinite(estimate) && estimate > 0) {
+          const cancelled = new Set(
+            orders.cancel.map((g) => g.newClientOrderId),
           )
-          if (held.length) {
-            const heldIds = new Set(held.map((g) => g.newClientOrderId))
-            for (const g of held) {
-              if (g.minigridId) {
-                this.pendingOrdersList.set(
-                  g.minigridId,
-                  (this.pendingOrdersList.get(g.minigridId) ?? []).filter(
-                    (o) => o.newClientOrderId !== g.newClientOrderId,
-                  ),
-                )
-              }
+          const resting = restingClosingQty(
+            unsettledClosingRows(
+              this.getOrdersByStatusAndDealId({
+                dealId,
+                status: ['NEW', 'PARTIALLY_FILLED'],
+              }),
+              dealId,
+              closingSide,
+            ),
+            cancelled,
+          )
+          const otherClosing = orders.new
+            .filter((g) => g.side === closingSide && !isClosingGrid(g))
+            .reduce((acc, g) => acc + Math.abs(+g.qty || 0), 0)
+          const heldSet = new Set(held)
+          held.push(
+            ...closingLevelsOverCapacity(
+              orders.new.filter((g) => isClosingGrid(g) && !heldSet.has(g)),
+              estimate - resting - otherClosing,
+              this.isLong,
+            ),
+          )
+        }
+        if (held.length) {
+          const heldIds = new Set(held.map((g) => g.newClientOrderId))
+          for (const g of held) {
+            if (g.minigridId) {
+              this.pendingOrdersList.set(
+                g.minigridId,
+                (this.pendingOrdersList.get(g.minigridId) ?? []).filter(
+                  (o) => o.newClientOrderId !== g.newClientOrderId,
+                ),
+              )
             }
-            this.handleDebug(
-              `Deal ${dealId}: ${held.length} grid level(s) not sent, the exchange holds less than the deal records (until ${new Date(hold.until).toISOString()})`,
-            )
-            orders = {
-              ...orders,
-              new: orders.new.filter((g) => !heldIds.has(g.newClientOrderId)),
-            }
+          }
+          this.handleDebug(
+            `Deal ${dealId}: ${held.length} grid level(s) not sent, the exchange holds less than the deal records (until ${new Date(hold.until).toISOString()})`,
+          )
+          orders = {
+            ...orders,
+            new: orders.new.filter((g) => !heldIds.has(g.newClientOrderId)),
           }
         }
       }
