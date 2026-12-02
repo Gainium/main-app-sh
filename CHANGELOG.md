@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.137.5] - 2026-12-02
+
+### Added
+
+- getOrder accepts noAutoRetry to ask the venue once, with no automatic retry
+
 ## [1.137.4] - 2026-12-02
 
 ### Fixed
