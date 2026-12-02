@@ -3093,6 +3093,9 @@ function createComboBotHelper<
           })
         ) {
           await this.settlePartialBaseEntry(order, order.dealId)
+        } else if (this.unsettledBaseEntries?.has(order.clientOrderId)) {
+          // A reposition held the re-placement for this answer. Spec 350 §4.3.
+          this.replaceHeldBaseEntry(order)
         } else {
           this.checkUnfilledBaseEntryCancel(order)
         }

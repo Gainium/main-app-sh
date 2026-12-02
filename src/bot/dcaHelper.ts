@@ -13615,6 +13615,40 @@ function createDCABotHelper<
                 if (outcome.booked) {
                   return
                 }
+                // The venue accepted the cancel and still lists the order
+                // live after the spec 125 re-reads. It can still fill, so a
+                // new base order on top of it would be a second entry whose
+                // fills the deal never books: `cancelOrderOnExchange` dropped
+                // the row, and the stream report is then discarded. Track it
+                // again and ask once more on the next tick. Spec 350 §4.1.
+                // Not when the stream already reported its end during this
+                // cancel: spec 217 below books that report.
+                if (
+                  !this.repositionCancelReports.get(find.clientOrderId) &&
+                  outcome.settled &&
+                  !isSettledBaseEntryAnswer(outcome.settled.status) &&
+                  deal?.deal.status === DCADealStatusEnum.start
+                ) {
+                  if (!this.getOrderFromMap(find.clientOrderId)) {
+                    this.setOrder(find)
+                  }
+                  this.handleLog(
+                    `${id} cancel not confirmed by the exchange yet (${outcome.settled.status}). Waiting for its final state before placing a new base order`,
+                  )
+                  const dealTimer = this.dealTimersMap.get(find.dealId)
+                  if (dealTimer) {
+                    this.armBaseRepositionTick(
+                      dealTimer,
+                      find.dealId,
+                      symbol,
+                      find.clientOrderId,
+                    )
+                    this.dealTimersMap.set(find.dealId, dealTimer)
+                  }
+                  return
+                }
+                // Ended unfilled: nothing is left to wait for. Spec 350 §4.4.
+                this.unsettledBaseEntries?.delete(find.clientOrderId)
               } else if (cancelBase?.status === 'FILLED') {
                 return this.handleUnknownOrder(cancelBase)
               }
@@ -31126,6 +31160,8 @@ function createDCABotHelper<
           })
         ) {
           await this.settlePartialBaseEntry(order, order.dealId)
+        } else if (this.unsettledBaseEntries?.has(order.clientOrderId)) {
+          this.replaceHeldBaseEntry(order)
         } else {
           this.checkUnfilledBaseEntryCancel(order)
         }
@@ -31740,6 +31776,43 @@ function createDCABotHelper<
       )
       this.dropBaseEntryTimers(order.dealId)
       this.armCanceledBaseEntryDealCancel(order.dealId, order.clientOrderId)
+    }
+
+    /**
+     * The venue's final answer for a base order whose reposition cancel it had
+     * accepted but not yet carried out: it ended with nothing filled. The
+     * reposition arm held the re-placement for this answer, so place the
+     * base order now, once. Spec 350 §4.3.
+     */
+    replaceHeldBaseEntry(order: Order) {
+      this.unsettledBaseEntries?.delete(order.clientOrderId)
+      const deal = order.dealId ? this.getDeal(order.dealId) : undefined
+      if (
+        !order.dealId ||
+        !deal ||
+        deal.deal.status !== DCADealStatusEnum.start ||
+        +(order.executedQty || '0') > 0 ||
+        this.liveBaseEntries(order.dealId) > 0
+      ) {
+        return
+      }
+      this.handleLog(
+        `Base order ${order.clientOrderId} of deal ${order.dealId} canceled by the exchange with nothing filled. Create new one`,
+      )
+      this.placeBaseOrder(
+        this.botId,
+        order.symbol,
+        order.dealId,
+        false,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        deal.deal.dynamicAr,
+        deal.deal.sizes,
+        deal.deal.orderSizeType,
+      )
     }
 
     /** `dealStart` rows of the deal still resting on the venue. */

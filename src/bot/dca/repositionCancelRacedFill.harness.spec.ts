@@ -85,6 +85,7 @@ type Raised = {
   warns: string[]
   reads: number
   cancels: number
+  armed: string[]
 }
 
 /**
@@ -104,6 +105,7 @@ const buildBot = (opts: {
     warns: [],
     reads: 0,
     cancels: 0,
+    armed: [],
   }
   const deal = {
     deal: {
@@ -216,6 +218,13 @@ const buildBot = (opts: {
     raised.remainders.push({ qty, total })
   }
   bot.checkUnfilledBaseEntryCancel = () => undefined
+  // The next reposition tick, captured instead of a real timer.
+  bot.armBaseRepositionTick = (
+    _t: unknown,
+    _d: string,
+    _s: string,
+    id: string,
+  ) => raised.armed.push(id)
   bot.emit = () => true
   bot.handleLog = () => undefined
   bot.handleDebug = () => undefined
@@ -297,6 +306,74 @@ describe('a reposition cancel that races a partial fill (spec 133)', function ()
     expect(raised.reads).to.be.greaterThan(0)
     expect(raised.reads).to.be.lessThan(30)
     expect(bot.unsettledBaseEntries.has(CLIENT_ORDER_ID)).to.equal(true)
+    // Spec 350 §4.1: the order may still fill, so nothing is placed on top.
+    expect(raised.replaced, 'no second base order').to.equal(0)
+    expect(bot.orders.has(CLIENT_ORDER_ID), 'still tracked').to.equal(true)
+  })
+
+  it('spec 350 §4.1/§4.2 a venue that still lists it live, then fills it: hold, then book it once', async () => {
+    const bot = buildBot({
+      cancelAnswer: ['NEW', '0'],
+      laterAnswer: ['NEW', '0'],
+    })
+    await tick(bot)
+    const raised = bot.raised as Raised
+    expect(raised.replaced, 'no second base order while it is live').to.equal(
+      0,
+    )
+    expect(bot.orders.has(CLIENT_ORDER_ID), 'still tracked').to.equal(true)
+    expect(raised.armed, 'the same order is asked again').to.deep.equal([
+      CLIENT_ORDER_ID,
+    ])
+    // The venue fills it a minute later; the stream report reaches the bot.
+    const filled = {
+      ...bot.orders.get(CLIENT_ORDER_ID),
+      status: 'FILLED',
+      executedQty: '1030',
+    }
+    await bot.processFilledOrder(filled)
+    expect(raised.booked, 'one deal entry').to.have.length(1)
+    expect(raised.replaced, 'no second placement').to.equal(0)
+  })
+
+  it('spec 350 §4.3 a held order the venue then cancels unfilled: re-place once', async () => {
+    const bot = buildBot({
+      cancelAnswer: ['NEW', '0'],
+      laterAnswer: ['NEW', '0'],
+    })
+    bot.liveBaseEntries = () => 0
+    await tick(bot)
+    const raised = bot.raised as Raised
+    expect(raised.replaced).to.equal(0)
+    const canceled = {
+      ...bot.orders.get(CLIENT_ORDER_ID),
+      status: 'CANCELED',
+      executedQty: '0',
+    }
+    bot.orders.delete(CLIENT_ORDER_ID)
+    await bot.processCanceledOrder(canceled, Date.now(), false)
+    expect(raised.replaced, 're-placed once').to.equal(1)
+    expect(bot.unsettledBaseEntries.has(CLIENT_ORDER_ID)).to.equal(false)
+    await bot.processCanceledOrder(canceled, Date.now(), false)
+    expect(raised.replaced, 'a duplicate report does not re-place').to.equal(1)
+  })
+
+  it('spec 350 §4.4 the next tick learns it ended unfilled: re-place and clear the mark', async () => {
+    const bot = buildBot({
+      cancelAnswer: ['NEW', '0'],
+      laterAnswer: ['NEW', '0'],
+    })
+    await tick(bot)
+    expect((bot.raised as Raised).replaced).to.equal(0)
+    // The venue has now ended it.
+    bot.exchange.cancelOrder = async () => ({
+      status: StatusEnum.ok,
+      reason: '',
+      data: venueRow('CANCELED', '0'),
+    })
+    await tick(bot)
+    expect((bot.raised as Raised).replaced).to.equal(1)
+    expect(bot.unsettledBaseEntries.has(CLIENT_ORDER_ID)).to.equal(false)
   })
 
   it('§4.5 a reconcile that finds our own cancelled base row FILLED short marks it engine-settled', async () => {
