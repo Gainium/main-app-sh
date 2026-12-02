@@ -106,6 +106,10 @@ function fakeHost(opts: {
       }
       return held[key] ? [`deal-${key}`] : []
     },
+    openDealCount: async (legIds) =>
+      Object.entries(held)
+        .filter(([k, n]) => n && legIds.includes(k.split(':')[0]))
+        .reduce((a, [, n]) => a + n, 0),
     findNewDeal: async (legId, symbol) => deals.get(`${legId}:${symbol}`),
     lastLegError: async () =>
       opts.openFails ? 'Account has insufficient balance' : undefined,
@@ -203,6 +207,60 @@ describe('spec 347 — Signal Bot webhook', () => {
     const outcomes = [...logs.values()].map((l) => l.outcome)
     expect(outcomes).to.deep.equal(['executed', 'duplicate'])
     expect([...logs.values()].every((l) => l.finishedAt)).to.equal(true)
+  })
+
+  it('max open deals counts both sides together', async () => {
+    const { host, calls, logs } = fakeHost({
+      container: { maxOpenDeals: 1 },
+      held: { [`${LONG}:ETHUSDT`]: 1 },
+    })
+    const reply = await new SignalWebhookService(host).process(
+      strategy('flat', 'short'),
+    )
+    await drain()
+    expect(reply.status).to.equal(StatusEnum.notok)
+    expect(reply.reason).to.match(/Max open deals is 1/)
+    expect(calls).to.have.length(0)
+    expect([...logs.values()][0].outcome).to.equal('refused')
+  })
+
+  it('max open deals: a reversal into a full bot still closes, then skips the open', async () => {
+    const { host, calls, logs } = fakeHost({
+      container: { maxOpenDeals: 1 },
+      held: { [`${LONG}:ETHUSDT`]: 1, [`${SHORT}:BTCUSDT`]: 1 },
+    })
+    await new SignalWebhookService(host).process(strategy('short', 'long'))
+    await drain()
+    expect(calls.map((c) => c.method)).to.deep.equal(['closeDealBySignal'])
+    const log = [...logs.values()][0]
+    expect(log.outcome).to.equal('partial')
+    expect(log.reason).to.match(/no new deal was opened on BTCUSDT/)
+  })
+
+  it('max open deals: a reversal frees its own slot', async () => {
+    const { host, calls, logs } = fakeHost({
+      container: { maxOpenDeals: 1 },
+      held: { [`${SHORT}:BTCUSDT`]: 1 },
+    })
+    await new SignalWebhookService(host).process(strategy('short', 'long'))
+    await drain()
+    expect(calls.map((c) => c.method)).to.deep.equal([
+      'closeDealBySignal',
+      'openDealBySignal',
+    ])
+    expect([...logs.values()][0].outcome).to.equal('executed')
+  })
+
+  it('max open deals: two pairs at once cannot both take the last slot', async () => {
+    const { host, calls } = fakeHost({ container: { maxOpenDeals: 1 } })
+    const svc = new SignalWebhookService(host)
+    const [a, b] = await Promise.all([
+      svc.process(strategy('flat', 'long')),
+      svc.process(strategy('flat', 'long', { symbol: 'ETHUSDT' })),
+    ])
+    await drain()
+    expect(calls.filter((c) => c.method === 'openDealBySignal')).to.have.length(1)
+    expect([a.status, b.status].sort()).to.deep.equal([StatusEnum.notok, StatusEnum.ok].sort())
   })
 
   it('the same signal_id on another pair is not a duplicate', async () => {
@@ -534,12 +592,19 @@ describe('spec 347 — reviewing signals', () => {
     )
     await svc.process(strategy('flat', 'long')) // duplicate
     await drain()
-    expect(notes.map((n) => [n.last.outcome, n.problem])).to.deep.equal([
-      ['executed', false],
-      ['refused', true],
-      ['duplicate', false],
-    ])
-    expect(notes[0].last).to.deep.include({ at: NOW, symbol: 'BTCUSDT' })
+    // Different pairs run in parallel: no order between them.
+    expect(
+      notes.map((n) => [n.last.outcome, n.problem]).sort(),
+    ).to.deep.equal(
+      [
+        ['executed', false],
+        ['refused', true],
+        ['duplicate', false],
+      ].sort(),
+    )
+    expect(
+      notes.find((n) => n.last.outcome === 'executed')!.last,
+    ).to.deep.include({ at: NOW, symbol: 'BTCUSDT' })
   })
 
   it('accepted then refused by the exchange: failed, with the reason and a notice', async () => {

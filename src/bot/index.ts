@@ -8841,6 +8841,16 @@ class Bot<T extends UserSchema = UserSchema> {
             ? res.data.result.map((d) => `${d._id}`)
             : undefined
         },
+        openDealCount: async (legIds) => {
+          const res = await this.dcaDealsDb.countData({
+            botId: { $in: legIds },
+            status: {
+              $in: [DCADealStatusEnum.open, DCADealStatusEnum.start],
+            },
+            isDeleted: { $ne: true },
+          })
+          return res.status === StatusEnum.ok ? res.data.result : undefined
+        },
         findNewDeal: async (legId, symbol, since) => {
           const res = await this.dcaDealsDb.readData(
             {
@@ -8940,6 +8950,7 @@ class Bot<T extends UserSchema = UserSchema> {
       status: doc.status,
       exchange: long?.exchange ?? short?.exchange ?? '',
       futures: !!(long ?? short)?.settings?.futures,
+      maxOpenDeals: +((long ?? short)?.settings?.maxNumberOfOpenDeals ?? 0) || 0,
       signalSettings: doc.signalSettings as SignalBotSettings,
       long: toLeg(long),
       short: toLeg(short),

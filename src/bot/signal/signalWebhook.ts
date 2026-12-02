@@ -100,6 +100,11 @@ export type SignalContainer = {
   exchange: string
   signalSettings: SignalBotSettings
   futures: boolean
+  /**
+   * Max open deals for the whole bot (both sides together); undefined or 0 =
+   * no limit. Each leg also carries it, but a leg only counts its own side.
+   */
+  maxOpenDeals?: number
   long?: SignalLeg
   short?: SignalLeg
 }
@@ -121,6 +126,8 @@ export interface SignalWebhookHost extends SignalLogStore {
   claim(key: string): Promise<boolean>
   /** Ids of the leg's open + opening deals on the pair; undefined = unreadable. */
   heldDeals(legId: string, symbol: string): Promise<string[] | undefined>
+  /** Open + opening deals of these legs on every pair; undefined = unreadable. */
+  openDealCount(legIds: string[]): Promise<number | undefined>
   /** The deal the leg created on the pair at or after `since`, if any. */
   findNewDeal(
     legId: string,
@@ -182,6 +189,20 @@ export function signalRoutingRefusal(
 }
 
 const pairMutex = new IdMutex()
+
+/**
+ * Opens dispatched but not yet confirmed, per Signal Bot. Signals for
+ * different pairs run in parallel, so the max-open-deals check counts these
+ * too: two alerts at once can't both take the last free slot.
+ */
+const pendingOpens = new Map<string, number>()
+const reserveOpen = (id: string, n: number) =>
+  pendingOpens.set(id, (pendingOpens.get(id) ?? 0) + n)
+const releaseOpen = (id: string) => {
+  const left = (pendingOpens.get(id) ?? 0) - 1
+  if (left > 0) pendingOpens.set(id, left)
+  else pendingOpens.delete(id)
+}
 
 export class SignalWebhookService {
   constructor(private host: SignalWebhookHost) {}
@@ -395,10 +416,53 @@ export class SignalWebhookService {
       reply(ok(plan.reason, test ? { test: true } : null))
       return
     }
-    const planText = [...warnings, ...plan.steps.map(describeStep)]
+    // Max open deals is for the whole bot, long and short together.
+    let steps = plan.steps
+    let limitReason: string | undefined
+    const opens = steps.filter((s) => s.kind === 'open').length
+    const max = container.maxOpenDeals
+    if (opens && max && max > 0) {
+      const total = await host.openDealCount([
+        container.long.id,
+        container.short.id,
+      ])
+      if (total === undefined) {
+        const reason = 'Could not read the open deals; nothing was sent.'
+        if (test) return refuse(reason, pair)
+        await log.finish('failed', { reason, plan: warnings, symbol: pair })
+        host.notice({ uuid, action, kind: 'refused', reason, receivedAt })
+        reply(notOk("Could not read the bot's open deals, please retry."))
+        return
+      }
+      const closedFirst = steps
+        .filter((s) => s.kind === 'close')
+        .reduce((n, s) => n + heldIds[s.side].length, 0)
+      const after =
+        total + (pendingOpens.get(container.id) ?? 0) - closedFirst
+      if (after + opens > max) {
+        const why = `This bot already holds ${total} open deal${
+          total === 1 ? '' : 's'
+        } and its Max open deals is ${max}, so no new deal was opened on ${pair}.`
+        const firstOpen = steps.findIndex((s) => s.kind === 'open')
+        // Keep what comes before the open (a reversal's close); drop the
+        // wait that only existed for the open.
+        steps = steps
+          .slice(0, firstOpen)
+          .filter((s, i, a) => !(s.kind === 'settle' && i === a.length - 1))
+        if (!steps.length) return refuse(why, pair, 'refused', warnings)
+        limitReason = why
+      }
+    }
+    const planText = [
+      ...warnings,
+      ...steps.map(describeStep),
+      ...(limitReason ? [`skip open: ${limitReason}`] : []),
+    ]
     if (test) {
       await log.finish('test', {
-        reason: 'Test signal: nothing was traded.',
+        reason: limitReason
+          ? `Test signal: nothing was traded. ${limitReason}`
+          : 'Test signal: nothing was traded.',
         plan: planText,
         dealIds: [...heldIds.long, ...heldIds.short],
         symbol: pair,
@@ -408,10 +472,34 @@ export class SignalWebhookService {
       )
       return
     }
-    const port = this.legPort(container, pair, heldIds, receivedAt)
-    const result = await runSignalPlan(plan.steps, port, () =>
-      reply(ok(null, { plan: planText })),
-    )
+    const basePort = this.legPort(container, pair, heldIds, receivedAt)
+    let reserved = steps.filter((s) => s.kind === 'open').length
+    reserveOpen(container.id, reserved)
+    const port: SignalLegPort = {
+      ...basePort,
+      confirmOpen: async (side) => {
+        try {
+          return await basePort.confirmOpen(side)
+        } finally {
+          if (reserved > 0) {
+            reserved--
+            releaseOpen(container.id)
+          }
+        }
+      },
+    }
+    const result = await runSignalPlan(steps, port, () =>
+      reply(ok(limitReason ?? null, { plan: planText })),
+    ).finally(() => {
+      while (reserved > 0) {
+        reserved--
+        releaseOpen(container.id)
+      }
+    })
+    if (limitReason && result.outcome === 'executed') {
+      result.outcome = 'partial'
+      result.reason = limitReason
+    }
     if (result.outcome !== 'executed') {
       // Accepted, then failed: the same notice path as a refusal.
       host.notice({
