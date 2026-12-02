@@ -18,13 +18,8 @@ export type GridShortfallHold = {
   /** {@link dealPositionFingerprint} when the hold was taken. */
   fingerprint: string
   until: number
-  /** {@link gridLevelKey} of every held level (exact refusals, spec `266`). */
+  /** {@link gridLevelKey} of every held level. */
   levels: Set<string>
-  /**
-   * Spec `333` §1.1.1: |recorded base| − venue quantity at the reading. A fill
-   * moves both by the same amount, so this outlives the fingerprint.
-   */
-  gap: number
 }
 
 /**
@@ -64,60 +59,6 @@ export const isVenueShortfall = (
   return venueQty < recorded - recorded * 1e-9
 }
 
-/**
- * Spec `333` §1.1.2: what the deal's resting closing orders still take of the
- * position — origQty less executedQty, skipping `excludeIds` (orders the pass
- * cancels). Non-numeric quantities read as 0.
- */
-export const restingClosingQty = (
-  rows: {
-    clientOrderId?: string | null
-    origQty?: string | number | null
-    executedQty?: string | number | null
-  }[],
-  excludeIds: Set<string>,
-): number =>
-  rows.reduce((acc, o) => {
-    if (o.clientOrderId && excludeIds.has(o.clientOrderId)) {
-      return acc
-    }
-    const orig = Number(o.origQty)
-    const done = Number(o.executedQty)
-    if (!Number.isFinite(orig)) {
-      return acc
-    }
-    return acc + Math.max(0, orig - (Number.isFinite(done) ? done : 0))
-  }, 0)
-
-/**
- * Spec `333` §1.1.2: the closing levels that do NOT fit in `capacity`, filling
- * it nearest the price first (a long closes upward: lowest sell first; a short
- * closes downward: highest buy first).
- */
-export const closingLevelsOverCapacity = <
-  T extends { price: number; qty: number },
->(
-  levels: T[],
-  capacity: number,
-  isLong: boolean,
-): T[] => {
-  const ordered = [...levels].sort((a, b) =>
-    isLong ? a.price - b.price : b.price - a.price,
-  )
-  const tolerance = Math.abs(capacity) * 1e-9
-  const over: T[] = []
-  let used = 0
-  for (const l of ordered) {
-    const qty = Math.abs(+l.qty || 0)
-    if (used + qty > capacity + tolerance) {
-      over.push(l)
-      continue
-    }
-    used += qty
-  }
-  return over
-}
-
 /** What the user reads, once per episode (spec `266` §1.1.2). */
 export const venueShortfallMessage = ({
   dealId,
@@ -134,6 +75,6 @@ export const venueShortfallMessage = ({
 }): string =>
   `${exchange} holds a ${venueQty} ${symbol} position, but deal ${dealId} records ${dealQty}. ` +
   `${exchange} refuses the deal's remaining grid sell orders because they would close more than the position it holds. ` +
-  `The bot will only send the grid orders that position can cover, and checks the position again when the exchange refuses one. ` +
+  `The bot will stop re-sending those orders until the deal's position changes. ` +
   `Nothing about the deal was changed: its position, average price and profit are as before. ` +
   `Check the position on the exchange.`
