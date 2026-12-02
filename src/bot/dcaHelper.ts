@@ -4468,6 +4468,15 @@ function createDCABotHelper<
       }
     }
     /**
+     * Spec `352`. The part of the deal's fees already taken out of its
+     * `profit.total` before the close. A DCA deal books no profit until it
+     * closes, so nothing: the combo helper overrides this for the grid fills
+     * it books net of their own fee.
+     */
+    async getFeeNettedIntoProfit(_deal: ExcludeDoc<Deal>): Promise<number> {
+      return 0
+    }
+    /**
      * The deal's total fee, in the deal's profit currency.
      *
      * Per order this prefers the fee the VENUE reported over the
@@ -5622,7 +5631,12 @@ function createDCABotHelper<
           // its profit. Booked, they turned a deal that lost on the price move
           // into a stored gain counted by the bot and the user profit totals.
           // What it realised before the close (combo grid levels) stays.
-          const bookedComm = isProfitUnknown(findDeal.deal) ? 0 : commDeal
+          // Spec `352`. A combo grid fill is booked into `profit.total` already
+          // net of its own fee, so only the fees not netted yet are taken here.
+          // `commission` still lists the fees of every fill.
+          const bookedComm = isProfitUnknown(findDeal.deal)
+            ? 0
+            : commDeal - (await this.getFeeNettedIntoProfit(findDeal.deal))
           const commUsd =
             bookedComm * (!profitBase ? 1 : findDeal.deal.lastPrice) * rate
           findDeal.deal.profit.total -= bookedComm

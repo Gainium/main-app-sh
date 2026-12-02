@@ -138,6 +138,8 @@ import {
 } from './combo/gridShortfallHold'
 import { unsettledClosingRows } from './combo/closeSettle'
 import { orderPassedLevels } from './combo/passedLevelOrder'
+import { gridFeeNettedIntoProfit } from './combo/gridFeeNetted'
+import type { NettedFeeRow } from './combo/gridFeeNetted'
 import {
   dealFreeFunds,
   fitLevelsToVenueMinimum,
@@ -1105,6 +1107,31 @@ function createComboBotHelper<
         rests: false,
         fills: Array.isArray(found) ? found.length > 0 : !!found,
       }
+    }
+    /**
+     * Spec `352`. The grid fills' fees `updateMinigrid` already netted into
+     * this deal's `profit.total`: one combo transaction row per booked fill,
+     * written only by `createTransaction`, so a fill that was never booked
+     * keeps its fee in the close. If the rows cannot be read, nothing is
+     * treated as netted: the close takes every fee, as it did before.
+     */
+    override async getFeeNettedIntoProfit(deal: ExcludeDoc<Deal>) {
+      const rows = await this.transactionsDb.readData(
+        { botId: this.botId, userId: this.userId, dealId: `${deal._id}` },
+        { side: 1, feeBase: 1, feeQuote: 1, priceBuy: 1, priceSell: 1 },
+        {},
+        true,
+      )
+      if (rows.status === StatusEnum.notok) {
+        this.handleWarn(
+          `Deal ${deal._id} close: grid transactions unreadable, every fee is taken (${rows.reason})`,
+        )
+        return 0
+      }
+      return gridFeeNettedIntoProfit(
+        (rows.data?.result ?? []) as NettedFeeRow[],
+        !!(await this.profitBase(deal)),
+      )
     }
     private async loadTransactions() {
       this.handleLog('Start finding transactions')
