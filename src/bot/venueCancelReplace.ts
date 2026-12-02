@@ -126,3 +126,94 @@ export const venueCanceledSafetyLevel = <L extends LadderLevel>(input: {
   )
   return alreadyResting ? undefined : level
 }
+
+/**
+ * Put-backs a level gets inside {@link VENUE_PUT_BACK_WINDOW_MS} before the
+ * engine stops placing it back. A one-off cancel (a daily cancel-all, the
+ * account owner) uses one. A venue that evicts the level each time it is
+ * placed back uses them up, and the level is left to the fill / reconcile
+ * path. Spec 347.
+ */
+export const VENUE_PUT_BACK_LIMIT = 3
+export const VENUE_PUT_BACK_WINDOW_MS = 10 * 60_000
+/** Longest hold after the budget is used up; holds double up to it. */
+export const VENUE_PUT_BACK_MAX_HOLD_MS = 6 * 3600_000
+
+export type VenuePutBackBudget = {
+  /** When this level was put back, inside the current window. */
+  at: number[]
+  /** No put-back before this, ms epoch. */
+  heldUntil: number
+  /** Holds in a row; each doubles the next. */
+  holds: number
+}
+
+/**
+ * The level a venue-cancelled order stood for: deal, Combo minigrid, side,
+ * price and quantity. The client order id is new on every put-back, so it
+ * cannot be the key. Spec 347.
+ */
+export const venuePutBackLevelKey = (order: {
+  dealId?: string | null
+  minigridId?: string | null
+  side?: string
+  typeOrder?: string
+  origPrice?: string | number
+  price?: string | number
+  origQty?: string | number
+}): string =>
+  [
+    order.dealId ?? '',
+    order.minigridId ?? '',
+    order.typeOrder ?? '',
+    `${order.side}`.toUpperCase(),
+    Number(order.origPrice) || Number(order.price),
+    Number(order.origQty),
+  ].join('|')
+
+/** Quiet for {@link VENUE_PUT_BACK_MAX_HOLD_MS}: forgotten. Spec 347. */
+export const isVenuePutBackStale = (
+  budget: VenuePutBackBudget,
+  now: number,
+): boolean =>
+  now - Math.max(budget.heldUntil, ...budget.at) > VENUE_PUT_BACK_MAX_HOLD_MS
+
+/**
+ * May this level be put back now? `exhausted` is true only on the call that
+ * starts a hold, so the caller tells the user once per hold, not per cancel.
+ * A level quiet for {@link VENUE_PUT_BACK_MAX_HOLD_MS} starts over. Spec 347.
+ */
+export const venuePutBackDecision = (
+  prev: VenuePutBackBudget | undefined,
+  now: number,
+): { allowed: boolean; exhausted: boolean; budget: VenuePutBackBudget } => {
+  const fresh = !prev || isVenuePutBackStale(prev, now)
+  const holds = fresh ? 0 : prev.holds
+  const heldUntil = fresh ? 0 : prev.heldUntil
+  if (now < heldUntil) {
+    return {
+      allowed: false,
+      exhausted: false,
+      budget: { at: prev?.at ?? [], heldUntil, holds },
+    }
+  }
+  const at = (fresh ? [] : prev.at).filter(
+    (t) => now - t < VENUE_PUT_BACK_WINDOW_MS,
+  )
+  if (at.length < VENUE_PUT_BACK_LIMIT) {
+    return {
+      allowed: true,
+      exhausted: false,
+      budget: { at: [...at, now], heldUntil, holds },
+    }
+  }
+  const hold = Math.min(
+    VENUE_PUT_BACK_WINDOW_MS * 2 ** holds,
+    VENUE_PUT_BACK_MAX_HOLD_MS,
+  )
+  return {
+    allowed: false,
+    exhausted: true,
+    budget: { at: [], heldUntil: now + hold, holds: holds + 1 },
+  }
+}

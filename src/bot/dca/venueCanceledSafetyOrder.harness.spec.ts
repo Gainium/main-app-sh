@@ -159,6 +159,7 @@ describe('venue-cancelled safety order is placed back (spec 247)', () => {
         'isOwnCancel',
         'noteOwnCancel',
         'noteVenueCancel',
+        'takeVenuePutBack',
         'flushVenueCanceled',
         'replaceVenueCanceledBatch',
         'mayPlaceBack',
@@ -330,7 +331,12 @@ describe('venue-cancelled safety order is placed back (spec 247)', () => {
     ) => {
       const bot = buildBot(opts)
       const proto = MainBot.prototype as any
-      for (const m of ['noteVenueCancel', 'flushVenueCanceled', 'isOwnCancel']) {
+      for (const m of [
+        'noteVenueCancel',
+        'takeVenuePutBack',
+        'flushVenueCanceled',
+        'isOwnCancel',
+      ]) {
         bot[m] = proto[m].bind(bot)
       }
       bot.replaceVenueCanceledBatch = proto.replaceVenueCanceledBatch.bind(bot)
@@ -354,7 +360,9 @@ describe('venue-cancelled safety order is placed back (spec 247)', () => {
       expect(await flush({ status: 'archive' })).to.equal(0)
     })
     it('a stopped bot places nothing on a deal that is not open', async () => {
-      expect(await flush({ status: 'closed', dealStatus: 'closed' })).to.equal(0)
+      expect(await flush({ status: 'closed', dealStatus: 'closed' })).to.equal(
+        0,
+      )
     })
     it('a stopped bot places nothing on a deal that is closing', async () => {
       expect(await flush({ status: 'closed', closeBySl: true })).to.equal(0)

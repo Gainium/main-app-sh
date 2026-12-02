@@ -278,7 +278,11 @@ import Rabbit from '../db/rabbit'
 import { RunWithDelay } from '../utils/delay'
 import {
   VENUE_CANCEL_REPLACE_DELAY_MS,
+  type VenuePutBackBudget,
   isVenueCancelToReplace,
+  isVenuePutBackStale,
+  venuePutBackDecision,
+  venuePutBackLevelKey,
 } from './venueCancelReplace'
 import BotSharedData, { type StreamData } from './shared'
 import SharedStream from './sharedStream'
@@ -2340,11 +2344,55 @@ class MainBot<T extends IMainBot> {
     if (!this.replacesVenueCancel(order)) {
       return
     }
+    if (
+      !this.venueCanceledOrders?.has(order.clientOrderId) &&
+      !this.takeVenuePutBack(order)
+    ) {
+      return
+    }
     ;(this.venueCanceledOrders ??= new Map()).set(order.clientOrderId, order)
     this.handleLog(
       `Order ${order.clientOrderId} (${order.typeOrder}) was cancelled on the exchange after resting, it will be placed again`,
     )
     this.scheduleVenueCanceled(this.botId)
+  }
+
+  /** Put-backs per level, by {@link venuePutBackLevelKey}. Spec 347. */
+  protected venuePutBacks?: Map<string, VenuePutBackBudget>
+
+  /**
+   * Spend one put-back of this level's budget. A venue that cancels the level
+   * every time it is placed back uses it up: the level is then left to the
+   * fill / reconcile path, and the user is told once per hold. Spec 347.
+   */
+  protected takeVenuePutBack(order: Order): boolean {
+    const now = Date.now()
+    const budgets = (this.venuePutBacks ??= new Map())
+    const key = venuePutBackLevelKey(order)
+    const { allowed, exhausted, budget } = venuePutBackDecision(
+      budgets.get(key),
+      now,
+    )
+    budgets.set(key, budget)
+    for (const [k, b] of budgets) {
+      if (isVenuePutBackStale(b, now)) {
+        budgets.delete(k)
+      }
+    }
+    if (allowed) {
+      return true
+    }
+    const price = +order.origPrice || +order.price
+    this.handleLog(
+      `Order ${order.clientOrderId} (${order.typeOrder} ${order.side} ${price}) was cancelled on the exchange again, not placing it back until ${new Date(budget.heldUntil).toISOString()}`,
+    )
+    if (exhausted && budget.holds === 1) {
+      this.postUserNotice(
+        `The exchange keeps cancelling the ${`${order.side}`.toLowerCase()} order at ${price} ${order.symbol} as soon as it is placed. The bot stopped placing it back for now and places it again after its next fill.`,
+        order.symbol,
+      ).catch(() => undefined)
+    }
+    return false
   }
 
   /** One pass per burst of venue cancels. Spec 247. */
