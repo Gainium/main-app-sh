@@ -8658,7 +8658,20 @@ function createDCABotHelper<
           BotStatusEnum.error,
           BotStatusEnum.monitoring,
         ] as string[]
-        const botFields = { _id: 1, status: 1, settings: 1 } as const
+        const botFields = {
+          _id: 1,
+          status: 1,
+          settings: 1,
+          parentBotId: 1,
+        } as const
+        // Spec 347: the two legs of one Signal Bot never hold both sides of a
+        // pair (a reversal closes first), so a leg never warns about its
+        // sibling; and another Signal Bot's leg only trades when a signal
+        // tells it to, so it counts through its open deals, not by running.
+        const ownSignalParent =
+          this.data?.settings?.type === DCATypeEnum.signal
+            ? this.data?.parentBotId
+            : undefined
         const bots: OpposingSpotBot[] = []
         for (const db of [dcaBotDb, comboBotDb] as const) {
           const res = await (db as typeof dcaBotDb).readData(
@@ -8678,11 +8691,20 @@ function createDCABotHelper<
           for (const b of res.status === StatusEnum.ok
             ? (res.data?.result ?? [])
             : []) {
+            const signalLeg = b.settings?.type === DCATypeEnum.signal
+            if (
+              signalLeg &&
+              ownSignalParent &&
+              `${(b as { parentBotId?: string }).parentBotId}` ===
+                `${ownSignalParent}`
+            ) {
+              continue
+            }
             bots.push({
               botId: `${b._id}`,
               name: b.settings?.name,
               pairs: [b.settings?.pair ?? []].flat(),
-              running: running.includes(`${b.status}`),
+              running: !signalLeg && running.includes(`${b.status}`),
             })
           }
         }

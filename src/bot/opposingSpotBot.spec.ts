@@ -299,6 +299,38 @@ for (const [name, get] of [
       expect(f.paperContext).to.deep.equal({ $ne: true })
     })
 
+    it('spec 347: a Signal Bot leg never warns about its sibling leg', async () => {
+      stubDb({
+        dcaBots: [
+          shortBot({
+            status: 'open',
+            parentBotId: 'container',
+            settings: { name: 'Sig', pair: [PAIR], strategy: StrategyEnum.short, type: 'signal' },
+          }),
+        ],
+      })
+      const bot = buildBot(get(), { botType })
+      bot.data.parentBotId = 'container'
+      bot.data.settings.type = 'signal'
+      expect(await bot.warnOpposingSpotBots()).to.deep.equal([])
+      expect(bot.reports).to.have.length(0)
+    })
+
+    it('spec 347: another Signal Bot leg counts only while it holds a deal', async () => {
+      const sig = shortBot({
+        status: 'open',
+        parentBotId: 'other-container',
+        settings: { name: 'Sig', pair: [PAIR], strategy: StrategyEnum.short, type: 'signal' },
+      })
+      stubDb({ dcaBots: [sig] })
+      const idle = buildBot(get(), { botType })
+      expect(await idle.warnOpposingSpotBots()).to.deep.equal([])
+      sinon.restore()
+      stubDb({ dcaBots: [sig], dcaDeals: [shortDeal()] })
+      const holding = buildBot(get(), { botType })
+      expect(await holding.warnOpposingSpotBots()).to.deep.equal([PAIR])
+    })
+
     it('§4.7 a failed read is silence, never an error', async () => {
       sinon.stub(dcaBotDb as any, 'readData').rejects(new Error('down'))
       const bot = buildBot(get(), { botType })

@@ -181,15 +181,16 @@ export function readSignalId(value: unknown): string | undefined {
 
 /**
  * True when the TradingView `exchange` names a different venue than the bot's.
- * Only a warning: `BINANCE` vs `binanceUsdm` is the same venue.
+ * Only a warning: `BINANCE` vs `binanceUsdm` is the same venue, and so is
+ * `BINANCE` vs the paper account `paperBinanceUsdm`.
  */
 export function exchangeMismatch(
   tvExchange: unknown,
   botExchange: string,
 ): boolean {
   if (typeof tvExchange !== 'string' || isUnrendered(tvExchange)) return false
-  const tv = compact(tvExchange)
-  const bot = compact(botExchange)
+  const tv = compact(tvExchange).replace(/^PAPER/, '')
+  const bot = compact(botExchange).replace(/^PAPER/, '')
   if (!tv || !bot) return false
   return !(bot.startsWith(tv) || tv.startsWith(bot))
 }
