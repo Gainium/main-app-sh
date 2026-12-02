@@ -8924,6 +8924,7 @@ class Bot<T extends UserSchema = UserSchema> {
             id: `${b._id}`,
             uuid: b.uuid,
             strategy: b.settings.strategy,
+            status: b.status,
             pairs: [b.settings.pair].flat().map((p) => {
               const sym =
                 b.symbol instanceof Map

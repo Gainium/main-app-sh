@@ -87,6 +87,8 @@ export type SignalLeg = {
   id: string
   uuid: string
   strategy: StrategyEnum
+  /** The leg's own status: a leg can fail to start while its bot shows open. */
+  status?: string
   pairs: { symbol: string; baseAsset?: string; quoteAsset?: string }[]
   /** The leg's base order size and unit, for an add without a size. */
   entry?: { qty: string; asset: string }
@@ -303,6 +305,12 @@ export class SignalWebhookService {
       return refuse('Signal Bot is missing a leg; edit and save the bot.')
     }
     for (const leg of legs) {
+      if (leg.status && !legActive(leg.status)) {
+        const side = leg.strategy === StrategyEnum.short ? 'short' : 'long'
+        return refuse(
+          `The ${side} side of this Signal Bot is not running: it did not start (see the bot messages for why). Fix that, then stop and start the bot.`,
+        )
+      }
       if (!host.legRunning(leg.id)) {
         const ready = await host.awaitLegReady(
           leg.uuid,
@@ -633,6 +641,9 @@ export class SignalWebhookService {
     }
   }
 }
+
+const legActive = (status: string) =>
+  status === 'open' || status === 'range' || status === 'error'
 
 function stripUndefined<T extends object>(o: T): Partial<T> {
   return Object.fromEntries(

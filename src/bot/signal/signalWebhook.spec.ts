@@ -347,6 +347,20 @@ describe('spec 347 — Signal Bot webhook', () => {
     expect(calls).to.have.length(0)
   })
 
+  it('refuses, naming the side, when a leg did not start while the bot shows open', async () => {
+    const { host, calls, logs } = fakeHost({})
+    const c = (await host.findContainer(UUID))!
+    c.short = { ...c.short!, status: 'closed' }
+    const reply = await new SignalWebhookService(host).process(
+      strategy('flat', 'long'),
+    )
+    await drain()
+    expect(reply.status).to.equal(StatusEnum.notok)
+    expect(reply.reason).to.match(/short side of this Signal Bot is not running/)
+    expect(calls).to.have.length(0)
+    expect([...logs.values()][0].outcome).to.equal('refused')
+  })
+
   it('refuses when the Signal Bot is stopped or unknown', async () => {
     const stopped = fakeHost({ container: { status: 'closed' } })
     const r1 = await new SignalWebhookService(stopped.host).process(
