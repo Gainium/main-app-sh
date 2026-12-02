@@ -3287,7 +3287,7 @@ export interface DCABotSchema<
   indicatorsData?: IndicatorsData[]
   feeBalance?: number
   /**
-   * Combo SHORT spot only (spec 222): base, per symbol, that earlier closes
+   * SHORT spot only (combo: spec 222, DCA: spec 349): base, per symbol, that earlier closes
    * skipped below the venue minimum and the next close buys back.
    */
   shortCloseCarry?: { symbol: string; base: number }[]

@@ -32,7 +32,7 @@ const math = new MathHelper()
  * of price movement between sizing and placement cannot drop it back below.
  * Same factor as the grid swap order.
  */
-const MIN_NOTIONAL_HEADROOM = 1.005
+export const MIN_NOTIONAL_HEADROOM = 1.005
 
 export type FundingInput = {
   /**

@@ -13,6 +13,7 @@ import {
   FundingTrade,
   HEDGE_FUNDING_ACTIONS,
   hedgeShortSellFits,
+  MIN_NOTIONAL_HEADROOM,
   planFunding,
   planHedgeLegDealFunding,
   planHedgeLegFunding,
@@ -9698,6 +9699,9 @@ function createDCABotHelper<
       sl = false,
       // Spec 015 §7 — see getTPOrder's own param doc.
       forceFullFeeSizing = false,
+      // Spec `349`. A split close sizes one order it then places in slices, so
+      // a plain DCA one leaves the carry alone. Combo is unchanged.
+      dcaShortCarry = true,
     ) {
       const symbol = await this.getExchangeInfo(findDeal.deal.symbol.symbol)
       const priceRequest = await this.getLatestPrice(symbol?.pair ?? '')
@@ -9724,9 +9728,9 @@ function createDCABotHelper<
           slSource,
           priceRequest,
           forceFullFeeSizing,
-          // Spec `222`. `getTPOrder` applies it only to combo SHORT spot
-          // closes with profit in quote.
-          this.combo
+          // Spec `222`, spec `349`. `getTPOrder` applies it only to SHORT
+          // spot closes with profit in quote.
+          this.combo || (dcaShortCarry && !this.isLong && !this.futures)
             ? carriedBase(
                 this.data?.shortCloseCarry,
                 findDeal.deal.symbol.symbol,
@@ -9769,16 +9773,44 @@ function createDCABotHelper<
               true,
             )
             if (tpOrder.qty * tpOrder.price > quote && quote) {
+              const uncapped = tpOrder.qty
               tpOrder.qty = this.math.round(
                 quote / tpOrder.price,
                 precision,
                 true,
               )
-              if (
+              const dealId = `${findDeal.deal._id}`
+              const refused =
                 (tpOrder.qty < symbol.baseAsset.minAmount ||
                   tpOrder.qty * tpOrder.price < symbol.quoteAsset.minAmount) &&
                 this.botType !== BotType.combo
-              ) {
+              // Spec `349` §4.4. The cut comes out of the carry in the order
+              // first; a refusal leaves none in it and owes what the deal
+              // still holds.
+              if (!this.combo && this.shortCloseCarryInOrder.has(dealId)) {
+                const inOrder = Math.max(
+                  0,
+                  (this.shortCloseCarryInOrder.get(dealId) ?? 0) -
+                    (uncapped - tpOrder.qty),
+                )
+                if (refused || inOrder <= 0) {
+                  this.shortCloseCarryInOrder.delete(dealId)
+                } else {
+                  this.shortCloseCarryInOrder.set(dealId, inOrder)
+                }
+              }
+              if (refused && dcaShortCarry && !this.combo) {
+                const owed = this.math.round(
+                  findDeal.deal.initialBalances.base -
+                    findDeal.deal.currentBalances.base,
+                  precision,
+                  true,
+                )
+                if (owed > 0) {
+                  this.shortCloseBelowMinimum.set(dealId, owed)
+                }
+              }
+              if (refused) {
                 return this.handleErrors(
                   `Cannot place TP order, because its amount would be lower than exchange minimum`,
                   'prepate close order',
@@ -15266,17 +15298,33 @@ function createDCABotHelper<
           // ABOVE the market, so the take-profit it projects is above the one
           // the deal really gets, and an entry that only clears the minimum at
           // that fiction leaves a take-profit under it.
+          //
+          // Spec `349` §1.3. The take-profit is projected exactly as
+          // `getTPOrder` prices it — fee displacement and tick rounding
+          // included — and the entry is raised to the smallest quantity whose
+          // take-profit clears the minimum, with spec `332`'s headroom for a
+          // fill below the price it was sized at. One base step, the raise
+          // this replaces, is worth a fraction of a cent on a cheap coin.
+          const projectedTpPrice = this.math.round(
+            notionalPrice * (1 - tpPerc) * tpPriceDisplacement(fee, false),
+            ed.priceAssetPrecision,
+          )
           if (
+            projectedTpPrice > 0 &&
             this.math.round(qty / feeFactor, precision, true) *
-              notionalPrice *
-              (1 - tpPerc) <
-            ed.quoteAsset.minAmount
+              projectedTpPrice <
+              ed.quoteAsset.minAmount
           ) {
-            qty = this.math.round(
-              qty + ed.baseAsset.step,
-              precision,
-              false,
-              true,
+            qty = Math.max(
+              qty,
+              this.math.round(
+                ((ed.quoteAsset.minAmount * MIN_NOTIONAL_HEADROOM) /
+                  projectedTpPrice) *
+                  feeFactor,
+                precision,
+                false,
+                true,
+              ),
             )
           }
         }
@@ -25077,6 +25125,47 @@ function createDCABotHelper<
                 ? Math.min(tpOrder.qty, qtyNew)
                 : Math.max(tpOrder.qty, qtyNew)
         }
+        // Spec `349` §1.5. A plain DCA spot SHORT close with profit in quote,
+        // sized on the close path, also buys back what earlier closes of this
+        // bot skipped below the minimum (spec `222`'s carry, combo's own path
+        // is above). Grossed up for the buy fee and bounded by what this
+        // deal's own quote pays for beyond its own buy-back (spec `309` §3:
+        // never the user's quote). Not on a take-profit ladder.
+        const carryDcaShortfall =
+          shortCloseCarry !== undefined &&
+          !this.combo &&
+          !this.isLong &&
+          !this.futures &&
+          !(await this.profitBase(deal))
+        const ownCloseQty = tpOrder.qty
+        let dcaCarryInOrder = 0
+        if (
+          carryDcaShortfall &&
+          shortCloseCarry > 0 &&
+          !settings.useMultiTp &&
+          tpOrder.price > 0
+        ) {
+          const fundable =
+            (((findDeal?.deal ?? deal)?.currentBalances.quote ?? 0) *
+              (1 - maxFee)) /
+              tpOrder.price -
+            ownCloseQty
+          const added = this.math.round(
+            Math.max(
+              0,
+              Math.min(
+                shortCloseCarry / (1 - maxFee),
+                Number.isFinite(fundable) ? fundable : 0,
+              ),
+            ),
+            precision,
+            true,
+          )
+          if (added > 0) {
+            tpOrder.qty = this.math.round(ownCloseQty + added, precision, true)
+            dcaCarryInOrder = Math.min(shortCloseCarry, added * (1 - maxFee))
+          }
+        }
         if (tpOrder.qty < symbol.baseAsset.minAmount && !this.futures) {
           tpOrder.qty = symbol.baseAsset.minAmount
         }
@@ -25189,6 +25278,11 @@ function createDCABotHelper<
             if (!dealId) {
               this.handleDebug(line)
               return [] as Grid[]
+            }
+            // Spec `349` §1.4. On the close path, the base this plain DCA spot
+            // SHORT still holds is owed: `closeDealById` carries it forward.
+            if (carryDcaShortfall && heldQty > 0) {
+              this.shortCloseBelowMinimum.set(dealId, heldQty)
             }
             // A zero holding right after the deal's own orders moved is a
             // transition, not a standing condition: a base order cancelled
@@ -25363,6 +25457,9 @@ function createDCABotHelper<
             )
             return []
           }
+        }
+        if (carryDcaShortfall && dealId && dcaCarryInOrder > 0) {
+          this.shortCloseCarryInOrder.set(dealId, dcaCarryInOrder)
         }
         this.handleDebug(
           `TP order. Base order size: ${boQty}, qty: ${tpOrder.qty}, origQty: ${origQty}, qtyBase: ${qtyBase}, price: ${tpOrder.price}`,
@@ -29403,7 +29500,13 @@ function createDCABotHelper<
       closeTrigger?: DCACloseTriggerEnum,
     ): Promise<boolean> {
       const ed = await this.getExchangeInfo(findDeal.deal.symbol.symbol)
-      const tpOrder = await this.prepareTpOrder(findDeal, false, stage === 'sl')
+      const tpOrder = await this.prepareTpOrder(
+        findDeal,
+        false,
+        stage === 'sl',
+        false,
+        false,
+      )
       if (!ed || !tpOrder || !(tpOrder.qty > 0)) {
         return false
       }
@@ -29627,7 +29730,13 @@ function createDCABotHelper<
       const fresh = this.getDeal(dealId)
       const ed = await this.getExchangeInfo(d.deal.symbol.symbol)
       const tpOrder = fresh
-        ? await this.prepareTpOrder(fresh, false, split.stage === 'sl')
+        ? await this.prepareTpOrder(
+            fresh,
+            false,
+            split.stage === 'sl',
+            false,
+            false,
+          )
         : undefined
       if (!fresh || !ed || !tpOrder || !(tpOrder.qty > 0)) {
         this.allowToPlaceOrders.delete(dealId)

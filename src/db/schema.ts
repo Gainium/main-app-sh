@@ -2191,6 +2191,8 @@ const comboBotSchema: Schema<ComboBotSchema> = new Schema({
 
 const dcaBotSchema: Schema<DCABotSchema> = new Schema({
   ...botCommon,
+  // Spec 349: base owed by spot SHORT closes skipped below the venue minimum.
+  shortCloseCarry: [{ _id: false, symbol: String, base: Number }],
   dealsReduceForBot: [
     {
       profit: Number,
