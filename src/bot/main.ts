@@ -8036,6 +8036,13 @@ class MainBot<T extends IMainBot> {
           find = (await this.ordersDb.readData({ clientOrderId: origId })).data
             ?.result
         }
+        if (find) {
+          // Spec 331 §1.1.3: the venue just named this order. A row still on
+          // the write-ahead placeholder (its placement answer was lost, or a
+          // re-send's write-ahead replaced it) records that id; a FILLED row
+          // left at '-1' cannot be looked up or reconciled by id later.
+          await this.adoptExchangeOrderId(find, request.data.orderId)
+        }
         if (find && this.partiallyFilledFilledSet?.has(origId)) {
           // A part-filled order already topped up at market by `buyRemainder`
           // holds the WHOLE entry: book fill + remainder, status FILLED. The

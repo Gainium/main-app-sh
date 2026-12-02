@@ -35551,6 +35551,21 @@ function createDCABotHelper<
                 )
                 continue
               }
+              // Spec 331: the claim below is released as soon as the send
+              // returns, but the deal moves on to its next level only once the
+              // fill is booked in the background. A tick in between found the
+              // same level and re-sent it under the same client order id: the
+              // write-ahead reverted the FILLED row to NEW / '-1', the venue
+              // answered "duplicate", and the take-profit resize was lost.
+              if (
+                this.getOrderFromMap(orderPrepared.clientOrderId)?.status ===
+                'FILLED'
+              ) {
+                this.handleDebug(
+                  `DCA By Market level ${value} for deal ${d} already filled as ${orderPrepared.clientOrderId}, waiting for the deal update`,
+                )
+                continue
+              }
               const orderResult = await this.sendOrderToExchange(
                 orderPrepared,
                 true,
