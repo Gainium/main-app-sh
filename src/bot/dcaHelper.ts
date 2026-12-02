@@ -365,7 +365,14 @@ import {
   toleratedLadderEnd,
 } from './dca/gridBreakpoints'
 import { resolveLevelClientOrderId } from './clientOrderIdReissue'
-import { notionalReasons } from './priceBandReprice'
+import {
+  isBelowMinNotionalRefusal,
+  notionalReasons,
+} from './priceBandReprice'
+import {
+  checksMinNotionalOnAveragePrice,
+  marketMinNotionalQty,
+} from './marketMinNotional'
 import { splitPendingFunds } from './dca/pendingFundsResend'
 import {
   missedLadderLevels,
@@ -23239,6 +23246,44 @@ function createDCABotHelper<
       }
     }
     /**
+     * Spec 332 §4.4. A by-market safety level the venue refused as below its
+     * minimum order value, on a venue that checks that minimum against a
+     * trailing average price: raise it in place to the head-room size and
+     * give it a fresh id (the refused one is written off, spec 221).
+     *
+     * @returns true when the level was raised and should be sent again;
+     *   false when the refusal is anything else, or the level is already at
+     *   the head-room size (reported as before, so this happens once).
+     */
+    private raiseMarketLevelAfterNotionalRefusal(
+      order: Grid,
+      reason: string,
+      ed: ClearPairsSchema,
+    ): boolean {
+      if (
+        this.coinm ||
+        !checksMinNotionalOnAveragePrice(this.data?.exchange) ||
+        !isBelowMinNotionalRefusal(reason)
+      ) {
+        return false
+      }
+      const raised = marketMinNotionalQty({
+        qty: order.qty,
+        price: order.price,
+        minNotional: ed.quoteAsset.minAmount,
+        step: ed.baseAsset.step,
+      })
+      if (raised === null) {
+        return false
+      }
+      this.handleLog(
+        `DCA By Market level ${order.price} refused below the exchange minimum at qty ${order.qty}, re-sending at ${raised}`,
+      )
+      order.qty = raised
+      this.reissueSpentLevelId(order)
+      return true
+    }
+    /**
      * Check new order in array of placed/pending orders
      *
      * @param {Grid} n order to find
@@ -27770,6 +27815,25 @@ function createDCABotHelper<
               )
             }
             floor.raisedQty = qty
+            // Spec 332: a level sent as a MARKET order to a venue that checks
+            // the minimum against a trailing average price gets head-room over
+            // it. Taken after the floor record, so the deal-refusal verdict is
+            // unchanged; levels already above the head-room keep their size.
+            if (
+              settings.dcaByMarket &&
+              !this.coinm &&
+              checksMinNotionalOnAveragePrice(this.data.exchange)
+            ) {
+              const raised = marketMinNotionalQty({
+                qty,
+                price,
+                minNotional: symbol.quoteAsset.minAmount,
+                step: symbol.baseAsset.step,
+              })
+              if (raised !== null) {
+                qty = raised
+              }
+            }
             if (settings.coinm && !this.isBitget) {
               const cont = (price * qty) / symbol.quoteAsset.minAmount
               if (cont < 1) {
@@ -35575,6 +35639,20 @@ function createDCABotHelper<
                   `DCA By Market level ${value} for deal ${d} processed with error ${orderResult}. Skipping remove from processing set.`,
                 )
                 if (typeof orderResult === 'string') {
+                  // Spec 332 §4.4: refused as below the minimum at the
+                  // venue's average price. Raise the level once and let the
+                  // next tick send it, instead of resending this size on
+                  // every restart.
+                  if (
+                    this.raiseMarketLevelAfterNotionalRefusal(
+                      order,
+                      orderResult,
+                      ed,
+                    )
+                  ) {
+                    this.dealsByMarketProcessing.delete(key)
+                    continue
+                  }
                   const setError = this.needToSendOrder(orderPrepared)
                   this.handleOrderErrors(
                     orderResult,
