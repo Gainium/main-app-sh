@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.137.9] - 2026-12-02
+
+### Fixed
+
+- Restored the combo grid fix that keeps closing levels withheld after the exchange refused them for a smaller position, instead of re-sending them (and having them refused again) after every fill. A mistaken revert had removed it from the source tree; running deployments were not affected.
+
 ## [1.137.8] - 2026-12-02
 
 ### Fixed
