@@ -1,6 +1,6 @@
 /**
- * The closed-trades list of the Trades page: closed DCA, terminal and combo
- * deals plus stopped grid bots, paged on the server as ONE list.
+ * The closed-trades list of the Trades page: closed DCA, terminal, combo and
+ * Signal Bot deals plus stopped grid bots, paged on the server as ONE list.
  *
  * Each source answers its first `skip + limit` sort keys and its count in one
  * `$facet`; the keys are merged here and only the page's documents are then
@@ -12,7 +12,7 @@
 import type { PipelineStage } from 'mongoose'
 import type { DataGridFilterInput } from '../../types'
 
-export type ClosedTradeKind = 'dca' | 'terminal' | 'combo' | 'grid'
+export type ClosedTradeKind = 'dca' | 'terminal' | 'combo' | 'grid' | 'signal'
 
 export type ClosedTradeKey = {
   kind: ClosedTradeKind

@@ -2089,6 +2089,8 @@ export const BotSchema = /* GraphQL */ `
     paperContext: Boolean
     terminal: Boolean
     dataGridInput: DataGridFilterInput
+    # hedgeDcaDealList only: Signal Bot deals instead of hedge DCA deals (spec 347).
+    signal: Boolean
   }
   type financialBacktest {
     netProfitTotal: Float
@@ -3781,6 +3783,11 @@ export const BotSchema = /* GraphQL */ `
     outcome: [String]
     symbol: String
     problemsOnly: Boolean
+    # Received between from and to (epoch ms); search matches pair, action,
+    # reason and signal id.
+    from: Float
+    to: Float
+    search: String
   }
   input markSignalLogSeenInput {
     botId: String!
@@ -5254,6 +5261,8 @@ export const BotSchema = /* GraphQL */ `
     terminal: [dcaDeal]
     combo: [comboDeal]
     grid: [fullBot]
+    # Spec 347: Signal Bot deals (both legs).
+    signal: [dcaDeal]
   }
   type closedTradeListResponse implements BasicResponse {
     status: Status

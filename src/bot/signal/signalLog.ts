@@ -189,18 +189,29 @@ export async function recordSignalRefusal(
   })
 }
 
+export type SignalLogFilters = {
+  outcome?: string[] | null
+  symbol?: string | null
+  problemsOnly?: boolean | null
+  /** Received at or after (epoch ms). */
+  from?: number | null
+  /** Received at or before (epoch ms). */
+  to?: number | null
+  /** Case-insensitive text in the pair, action, reason or signal id. */
+  search?: string | null
+}
+
+const escapeRegex = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
 /**
  * The `signalBotLog` query filter. Served by the `{botId, receivedAt}` index:
- * a bot's 30 days of rows are few, the outcome / pair conditions are residual.
+ * a bot's 30 days of rows are few, the outcome / pair / text conditions are
+ * residual.
  */
 export function signalLogFilter(
   botId: string,
   userId: string,
-  filters: {
-    outcome?: string[] | null
-    symbol?: string | null
-    problemsOnly?: boolean | null
-  } = {},
+  filters: SignalLogFilters = {},
 ): Record<string, unknown> {
   const out: Record<string, unknown> = { botId, userId }
   let outcomes = filters.outcome?.filter(Boolean) ?? []
@@ -213,5 +224,23 @@ export function signalLogFilter(
   }
   if (outcomes.length) out.outcome = { $in: outcomes }
   if (filters.symbol) out.symbol = `${filters.symbol}`
+  const from = Number(filters.from)
+  const to = Number(filters.to)
+  const received: Record<string, number> = {}
+  if (filters.from !== null && filters.from !== undefined && Number.isFinite(from))
+    received.$gte = from
+  if (filters.to !== null && filters.to !== undefined && Number.isFinite(to))
+    received.$lte = to
+  if (Object.keys(received).length) out.receivedAt = received
+  const search = `${filters.search ?? ''}`.trim().slice(0, 100)
+  if (search) {
+    const re = { $regex: escapeRegex(search), $options: 'i' }
+    out.$or = [
+      { symbol: re },
+      { action: re },
+      { reason: re },
+      { signalId: re },
+    ]
+  }
   return out
 }

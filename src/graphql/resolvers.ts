@@ -1397,6 +1397,9 @@ const resolvers = <
           outcome?: string[] | null
           symbol?: string | null
           problemsOnly?: boolean | null
+          from?: number | null
+          to?: number | null
+          search?: string | null
         }
       },
       { token, req }: InputRequest,
@@ -1417,6 +1420,9 @@ const resolvers = <
           outcome: input.outcome,
           symbol: input.symbol,
           problemsOnly: input.problemsOnly,
+          from: input.from,
+          to: input.to,
+          search: input.search,
         },
       )
     },
@@ -1531,12 +1537,13 @@ const resolvers = <
     hedgeDcaDealList: async (
       _parent: any,
       {
-        input: { dataGridInput, botId, exchange },
+        input: { dataGridInput, botId, exchange, signal },
       }: {
         input: {
           dataGridInput: DataGridFilterInput
           botId?: string
           exchange?: string
+          signal?: boolean
         }
       },
       { token, paperContext }: InputRequest,
@@ -1551,6 +1558,7 @@ const resolvers = <
         dataGridInput,
         botId,
         exchange,
+        signal,
       )
     },
     closedTradeList: async (
@@ -4507,6 +4515,9 @@ const resolvers = <
             paperContext: paperContext ? { $eq: true } : { $ne: true },
             // @ts-ignore
             parentBotId: { $exists: true },
+            // Spec 347: Signal Bot deals are not hedge DCA deals.
+            // @ts-ignore
+            type: { $ne: 'signal' },
           },
         },
         { $limit: 500 },

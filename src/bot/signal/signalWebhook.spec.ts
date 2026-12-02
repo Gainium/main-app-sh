@@ -764,4 +764,20 @@ describe('spec 347 — signal log store helpers', () => {
       }).outcome,
     ).to.deep.equal({ $in: ['failed'] })
   })
+
+  it('signalBotLog filters: received range and text search', () => {
+    const f = signalLogFilter('b', 'u', { from: 1000, to: 2000 })
+    expect(f.receivedAt).to.deep.equal({ $gte: 1000, $lte: 2000 })
+    expect(signalLogFilter('b', 'u', { from: 0 }).receivedAt).to.deep.equal({
+      $gte: 0,
+    })
+    expect(signalLogFilter('b', 'u', { to: null }).receivedAt).to.equal(
+      undefined,
+    )
+    const s = signalLogFilter('b', 'u', { search: ' btc.usdt ' })
+    const or = s.$or as { symbol: { $regex: string; $options: string } }[]
+    expect(or).to.have.length(4)
+    expect(or[0].symbol).to.deep.equal({ $regex: 'btc\\.usdt', $options: 'i' })
+    expect(signalLogFilter('b', 'u', { search: '   ' }).$or).to.equal(undefined)
+  })
 })

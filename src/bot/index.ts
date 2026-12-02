@@ -42,6 +42,7 @@ import {
 import {
   recordSignalRefusal,
   signalLogFilter,
+  type SignalLogFilters,
   type SignalLogStore,
 } from './signal/signalLog'
 import {
@@ -216,6 +217,7 @@ import {
   type ClosedTradeKey,
   type ClosedTradeKind,
 } from './closedTradeList'
+import { hedgeDealTypeScope } from './signal/signalDealScope'
 import RabbitClient from '../db/rabbit'
 import {
   botDb,
@@ -2092,10 +2094,17 @@ class Bot<T extends UserSchema = UserSchema> {
         : { $nin: [DCATypeEnum.terminal] },
       parentBotId: { $exists: false },
     })
-    const [dca, terminal, combo] = await Promise.all([
+    // Spec 347: Signal Bot deals (both legs) are their own kind — never DCA.
+    const signalScope = {
+      paperContext: context,
+      type: { $eq: DCATypeEnum.signal },
+      parentBotId: { $exists: true },
+    }
+    const [dca, terminal, combo, signal] = await Promise.all([
       this.dealListSearch(user, false, dealScope(false), dealInput),
       this.dealListSearch(user, false, dealScope(true), dealInput),
       this.dealListSearch(user, true, dealScope(false), dealInput),
+      this.dealListSearch(user, false, signalScope, dealInput),
     ])
     const grid = await buildDealListFilter(
       withStatuses(dataGridFilter, CLOSED_GRID_STATUSES),
@@ -2143,6 +2152,11 @@ class Bot<T extends UserSchema = UserSchema> {
         kind: 'combo',
         run: keysOf(this.comboDealsDb as unknown as typeof this.dcaDealsDb),
         match: [{ $match: combo.search }],
+      },
+      {
+        kind: 'signal',
+        run: keysOf(this.dcaDealsDb),
+        match: [{ $match: signal.search }],
       },
       {
         kind: 'grid',
@@ -2205,7 +2219,8 @@ class Bot<T extends UserSchema = UserSchema> {
       })
     }
     const gridIds = idsOf('grid')
-    const [dcaRows, terminalRows, comboRows, gridRows] = await Promise.all([
+    const [dcaRows, terminalRows, comboRows, gridRows, signalRows] =
+      await Promise.all([
       withBotNames(this.dcaDealsDb, this.dcaBotDb, idsOf('dca')),
       withBotNames(this.dcaDealsDb, this.dcaBotDb, idsOf('terminal')),
       withBotNames(
@@ -2221,6 +2236,7 @@ class Bot<T extends UserSchema = UserSchema> {
             true,
           )
         : null,
+      withBotNames(this.dcaDealsDb, this.dcaBotDb, idsOf('signal')),
     ])
     return {
       status: StatusEnum.ok,
@@ -2231,6 +2247,7 @@ class Bot<T extends UserSchema = UserSchema> {
         dca: dcaRows,
         terminal: terminalRows,
         combo: comboRows,
+        signal: signalRows,
         grid:
           gridRows?.status === StatusEnum.ok
             ? gridRows.data.result.map(withWorkingTimeTotal)
@@ -2323,6 +2340,7 @@ class Bot<T extends UserSchema = UserSchema> {
     dataGridFilter?: DataGridFilterInput,
     botId?: string,
     exchange?: string,
+    signal?: boolean,
   ) {
     const userId = user._id.toString()
 
@@ -2339,7 +2357,6 @@ class Bot<T extends UserSchema = UserSchema> {
       },
       userId,
       paperContext: paperContext ? { $eq: true } : { $ne: true },
-      type: { $ne: DCATypeEnum.terminal },
       ...filter,
     }
     if (filter.$and?.length || filter.$or?.length) {
@@ -2356,6 +2373,9 @@ class Bot<T extends UserSchema = UserSchema> {
     if (exchange) {
       s.exchangeUUID = exchange
     }
+    // Spec 347: Signal Bot legs are hedge DCA legs in storage, but their deals
+    // are listed apart — only with `signal`, and never as hedge DCA deals.
+    s.type = hedgeDealTypeScope(signal)
 
     const request = await this.dcaDealsDb.readData(
       { ...s, parentBotId: { $exists: true } },
@@ -5279,11 +5299,7 @@ class Bot<T extends UserSchema = UserSchema> {
     botId: string,
     page = 0,
     pageSize = 50,
-    filters: {
-      outcome?: string[] | null
-      symbol?: string | null
-      problemsOnly?: boolean | null
-    } = {},
+    filters: SignalLogFilters = {},
   ) {
     if (!(await this.isSignalBot(userId, botId))) {
       return this.entityNotFound('Bot')
