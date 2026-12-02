@@ -30,6 +30,7 @@ import {
   type SignalDealOverrides,
 } from './signalDealOverrides'
 import { nextLadderLevel } from './dca/ladderLevels'
+import { executedFillQty } from './dca/executedFill'
 import { shouldDiscardUnbuiltBaseEntry } from './dca/unbuiltBaseEntry'
 import {
   pickRestoreBaseEntry,
@@ -2745,9 +2746,11 @@ function createComboBotHelper<
         order.botId === this.botId &&
         (!findDeal || findDeal.deal.status === DCADealStatusEnum.closed)
       ) {
+        // Spec 334: what the order executed, not its planned size. A safety
+        // order the close cancelled part-filled lands here too.
         await this.sellRemainder(
           dealId,
-          +order.origQty,
+          executedFillQty(order),
           +order.price,
           false,
           findDeal,
