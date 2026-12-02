@@ -55,6 +55,15 @@ import {
   type SignalWebhookHost,
 } from './signal/signalWebhook'
 import { findLegProblem, legProblemOf } from './signal/legProblem'
+import { isTestSignal } from './signal/signalPayload'
+import { effectivePairFilters, type SignalMarket } from './signal/signalPairs'
+import {
+  REDACTED,
+  newSignalSecret,
+  openSignalSecret,
+  sealSignalSecret,
+  signalSecretRefusal,
+} from './signal/signalSecret'
 import { buyDialogEventsFor } from './buyDialogEvent'
 import {
   isStoppedForNewDeals,
@@ -4908,7 +4917,12 @@ class Bot<T extends UserSchema = UserSchema> {
     },
     paperContext: boolean,
     /** Spec 347: a Signal Bot container. Only `createSignalBot` passes it. */
-    container?: { kind: HedgeBotKind; signalSettings?: SignalBotSettings },
+    container?: {
+      kind: HedgeBotKind
+      signalSettings?: SignalBotSettings
+      /** Encrypted (`sealSignalSecret`). */
+      signalSecret?: string
+    },
   ) {
     // Spec 139 §2.4: one position per side of a hedge bot is follow-up
     // work — a leg never runs as a single-position bot.
@@ -5100,7 +5114,8 @@ class Bot<T extends UserSchema = UserSchema> {
       return { status: StatusEnum.notok as const, reason: error, data: null }
     }
     const futures = !!input.settings.futures
-    return await this.createHedgeDcaBot(
+    const secret = newSignalSecret()
+    const created = await this.createHedgeDcaBot(
       userId,
       {
         long: buildSignalLegSettings(
@@ -5116,8 +5131,15 @@ class Bot<T extends UserSchema = UserSchema> {
       {
         kind: 'signal',
         signalSettings: resolveSignalSettings(input.signalSettings, futures),
+        signalSecret: sealSignalSecret(secret),
       },
     )
+    if (created.status === StatusEnum.ok && created.data) {
+      // The owner's create answer carries the secret in clear (for the
+      // alert message), never the stored ciphertext.
+      ;(created.data as { signalSecret?: string }).signalSecret = secret
+    }
+    return created
   }
 
   /**
@@ -5157,8 +5179,12 @@ class Bot<T extends UserSchema = UserSchema> {
         data: null,
       }
     }
+    // Spec 347: pairs come from the signal. A save keeps the pairs the legs
+    // already hold; the form edits the filters, not the pair list.
+    const heldPairs = [long.settings.pair].flat().filter(Boolean)
     const full: SignalBotInput = {
       ...input,
+      pair: heldPairs,
       exchange: long.exchange,
       exchangeUUID: long.exchangeUUID,
     }
@@ -5173,10 +5199,13 @@ class Bot<T extends UserSchema = UserSchema> {
         baseAsset: _b,
         quoteAsset: _q,
         vars,
+        pair,
         ...settings
       } = buildSignalLegSettings(full, strategy)
       return {
         ...settings,
+        // A leg with no pair yet keeps none (a save may not empty a pair list).
+        ...(pair.length ? { pair } : {}),
         id,
         vars,
       } as unknown as Partial<ComboBotSettings> & {
@@ -5278,6 +5307,79 @@ class Bot<T extends UserSchema = UserSchema> {
       { _id: 1 },
     )
     return res.status === StatusEnum.ok && !!res.data.result
+  }
+
+  /**
+   * Spec 347: a Signal Bot's secret in clear. A bot created before secrets
+   * existed gets one here, on its first read (atomic: two readers at once
+   * keep the same one). undefined only when the store cannot be read.
+   */
+  public async ensureSignalSecret(
+    containerId: string,
+  ): Promise<string | undefined> {
+    const read = async () =>
+      (
+        await hedgeDCABotDb.readData(
+          { _id: containerId, kind: 'signal' },
+          { signalSecret: 1 },
+        )
+      )?.data?.result as { signalSecret?: string } | undefined | null
+    const doc = await read()
+    if (!doc) return undefined
+    const current = openSignalSecret(doc.signalSecret)
+    if (current) return current
+    await hedgeDCABotDb.updateData(
+      {
+        _id: containerId,
+        kind: 'signal',
+        $or: [
+          { signalSecret: { $exists: false } },
+          { signalSecret: null },
+          { signalSecret: '' },
+        ],
+      } as any,
+      { $set: { signalSecret: sealSignalSecret(newSignalSecret()) } },
+    )
+    return openSignalSecret((await read())?.signalSecret)
+  }
+
+  /** Spec 347: the owner's Signal Bot secret (shown in the Alert message tab). */
+  public async getSignalBotSecret(
+    userId: string,
+    botId: string,
+  ): Promise<string | undefined> {
+    if (!(await this.isSignalBot(userId, botId))) return undefined
+    return this.ensureSignalSecret(botId)
+  }
+
+  /**
+   * Spec 347: replace a Signal Bot's secret. The old one stops working at
+   * once: every signal is checked against the stored secret.
+   */
+  public async regenerateSignalSecret(userId: string, botId: string) {
+    if (!(await this.isSignalBot(userId, botId))) {
+      return this.entityNotFound('Bot')
+    }
+    const secret = newSignalSecret()
+    const res = await hedgeDCABotDb.updateData(
+      { _id: botId, userId, kind: 'signal' },
+      { $set: { signalSecret: sealSignalSecret(secret) } },
+    )
+    if (res.status === StatusEnum.notok) return res
+    logger.info(`${loggerPrefix} Signal Bot ${botId} secret regenerated`)
+    return { status: StatusEnum.ok as const, reason: null, data: secret }
+  }
+
+  /**
+   * Spec 347: why a signal to this Signal Bot is refused for its secret, or
+   * undefined when the secret matches. Checked by the API before the signal
+   * is routed, so the secret never reaches a bot service, a queue or a log.
+   */
+  protected async signalSecretRefusal(
+    containerId: string,
+    sent: unknown,
+  ): Promise<string | undefined> {
+    return signalSecretRefusal(sent, await this.ensureSignalSecret(containerId))
   }
 
   /** Spec 347: the user opened the Signal log — clear the problem badge. */
@@ -8967,6 +9069,9 @@ class Bot<T extends UserSchema = UserSchema> {
             args,
           })
         },
+        markets: (exchange) => this.signalMarkets(exchange),
+        addPair: (containerId, market) =>
+          this.addSignalPair(containerId, market),
         notice: (n) => this.noticeWebhookSignal(n),
         ...this.signalLogStore,
         sleep: (ms) => utils.sleep(ms),
@@ -8974,6 +9079,115 @@ class Bot<T extends UserSchema = UserSchema> {
       this.signalService = new SignalWebhookService(host)
     }
     return this.signalService
+  }
+
+  /** Spec 347: markets per exchange for pair resolution, cached 60 s. */
+  private signalMarketCache = new Map<
+    string,
+    { at: number; markets: SignalMarket[] }
+  >()
+
+  /** Spec 347: the exchange's markets (the pairs collection the bot form uses). */
+  protected async signalMarkets(
+    exchange: string,
+  ): Promise<SignalMarket[] | undefined> {
+    const cached = this.signalMarketCache.get(exchange)
+    if (cached && Date.now() - cached.at < 60_000) return cached.markets
+    const res = await this.pairsDb.readData(
+      { exchange: exchange as ExchangeEnum },
+      { pair: 1, 'baseAsset.name': 1, 'quoteAsset.name': 1 },
+      {},
+      true,
+    )
+    if (res.status !== StatusEnum.ok) return undefined
+    const markets = res.data.result
+      .filter((p) => p.pair && p.baseAsset?.name && p.quoteAsset?.name)
+      .map((p) => ({
+        symbol: p.pair,
+        baseAsset: p.baseAsset.name,
+        quoteAsset: p.quoteAsset.name,
+      }))
+    this.signalMarketCache.set(exchange, { at: Date.now(), markets })
+    return markets
+  }
+
+  /**
+   * Spec 347: add a market to both sides of a Signal Bot on its first signal.
+   * Serialised per Signal Bot, so two new pairs at once each see the other's
+   * add (both end up in the bot). Each side is saved like any pair change
+   * (`changeDCABot`, which reloads a running side), then this waits until
+   * both sides trade the pair, so the open that follows finds it.
+   */
+  @IdMute(mutex, (containerId: string) => `signalAddPair${containerId}`)
+  protected async addSignalPair(
+    containerId: string,
+    market: SignalMarket,
+  ): Promise<void> {
+    const res = await hedgeDCABotDb.readData(
+      { _id: containerId, kind: 'signal', isDeleted: { $ne: true } },
+      {},
+      { populate: 'bots' },
+    )
+    const doc = res?.data?.result
+    if (!doc) throw new Error('Signal Bot not found; the pair was not added.')
+    const legs = (doc.bots ?? []) as unknown as ClearDCABotSchema[]
+    for (const leg of legs) {
+      const pairs = [leg.settings.pair].flat().filter(Boolean)
+      if (pairs.includes(market.symbol)) continue
+      const saved = await this.changeDCABot(
+        { id: `${leg._id}`, pair: [...pairs, market.symbol] },
+        doc.userId,
+        !!doc.paperContext,
+        false,
+      )
+      if (!saved || saved.status !== StatusEnum.ok) {
+        throw new Error(
+          `Could not add ${market.symbol} to the bot: ${
+            saved?.reason ?? 'the save failed'
+          }`,
+        )
+      }
+    }
+    if (!market.symbol.includes('.') && !market.symbol.startsWith('$')) {
+      await hedgeDCABotDb.updateData(
+        { _id: containerId },
+        {
+          $set: {
+            [`symbol.${market.symbol}`]: {
+              symbol: market.symbol,
+              baseAsset: market.baseAsset,
+              quoteAsset: market.quoteAsset,
+            },
+          },
+        } as any,
+      )
+    }
+    this.handleLog(
+      `Signal Bot ${containerId}: added pair ${market.symbol} from a signal`,
+    )
+    // Both running sides must have reloaded with the pair before an open.
+    for (const leg of legs) {
+      const legId = `${leg._id}`
+      if (!this.dcaBots.some((b) => b.id === legId)) continue
+      let ready = false
+      for (let i = 0; i < 60 && !ready; i++) {
+        ready = !!(await Promise.race([
+          this.callBotFunctionFromMeta<boolean>(
+            legId,
+            BotType.dca,
+            'signalPairReady',
+            market.symbol,
+          ),
+          utils.sleep(5_000).then(() => false),
+        ]))
+        if (!ready) await utils.sleep(500)
+      }
+      if (!ready) {
+        throw new Error(
+          `Added ${market.symbol} to the bot, but its ${leg.settings.strategy} side did not finish reloading in time; the deal was not opened. The next signal opens it.`,
+        )
+      }
+    }
   }
 
   /** A running-or-not Signal Bot container and its legs, by container uuid. */
@@ -9022,6 +9236,11 @@ class Bot<T extends UserSchema = UserSchema> {
       exchange: long?.exchange ?? short?.exchange ?? '',
       futures: !!(long ?? short)?.settings?.futures,
       maxOpenDeals: +((long ?? short)?.settings?.maxNumberOfOpenDeals ?? 0) || 0,
+      coinm: !!(long ?? short)?.settings?.coinm,
+      pairFilters: effectivePairFilters(
+        doc.signalSettings,
+        [(long ?? short)?.settings?.pair ?? []].flat(),
+      ),
       signalSettings: doc.signalSettings as SignalBotSettings,
       long: toLeg(long),
       short: toLeg(short),
@@ -11011,6 +11230,37 @@ class Bot<T extends UserSchema = UserSchema> {
             status: StatusEnum.notok as const,
             reason: refusal,
             data: null,
+          }
+        }
+        // Spec 347: a Signal Bot signal must carry the bot's secret. Checked
+        // here, then the value is replaced, so the secret never reaches a bot
+        // service, a queue, a log or the signal log.
+        if (target?.signal && d && typeof d === 'object') {
+          const sent = (d as { secret?: unknown }).secret
+          if (sent !== undefined) {
+            ;(d as { secret?: unknown }).secret = REDACTED
+          }
+          if (target.signal === 'container' && target.containerId) {
+            const bad = await this.signalSecretRefusal(
+              target.containerId,
+              sent,
+            )
+            if (bad) {
+              await this.recordSignalRoutingRefusal(target, d, bad)
+              if (!isTestSignal(d)) {
+                this.noticeWebhookSignal({
+                  uuid: `${d.uuid}`,
+                  action: `${d.action}`,
+                  kind: 'refused',
+                  reason: bad,
+                  receivedAt,
+                })
+              }
+              this.handleWarn(
+                `Webhook ${String(d.action)} for ${d.uuid} refused: ${bad}`,
+              )
+              return { status: StatusEnum.notok as const, reason: bad, data: null }
+            }
           }
         }
         byType.find(([t]) => t === target?.type)?.[1].push(d)

@@ -119,7 +119,13 @@ export function mountTradeSignalParser(
       log(
         `[trade_signal] unparsable body from ${req.ip ?? 'unknown'}: ${
           err.message
-        } | body starts: ${JSON.stringify(rawTradeSignalSnippet(req))}`,
+        } | body starts: ${JSON.stringify(
+          // Spec 347: a Signal Bot secret never reaches the server log.
+          `${rawTradeSignalSnippet(req) ?? ''}`.replace(
+            /("secret"\s*:\s*")[^"]*("?)/g,
+            '$1[redacted]$2',
+          ),
+        )}`,
       )
       res.status(400).send({
         status: StatusEnum.notok,

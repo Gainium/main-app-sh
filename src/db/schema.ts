@@ -3590,7 +3590,14 @@ const hedgeDcaBotSchema = new Schema<HedgeBotSchema>({
     reverseOnOpposite: Boolean,
     maxSignalAgeSec: Number,
     sizeFromSignal: Boolean,
+    pairsFromSignal: Boolean,
+    quoteFilter: [String],
+    allowPairs: [String],
+    blockPairs: [String],
   },
+  // Spec 347: the Signal Bot's webhook secret, encrypted at rest
+  // (`utils/crypto` encrypt). Never selected unless asked for by name.
+  signalSecret: { type: String, select: false },
   lastSignal: {
     at: Number,
     outcome: String,

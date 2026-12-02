@@ -23050,6 +23050,18 @@ function createDCABotHelper<
       }
     }
     /**
+     * Spec 347: true once this bot has loaded with `symbol` in its pairs. A
+     * Signal Bot adds a pair on its first signal (a settings save, which
+     * reloads the bot) and opens the deal only after this answers true. Runs
+     * in the bot's method queue, so it answers after the reload.
+     */
+    public async signalPairReady(symbol: string): Promise<boolean> {
+      if (!this.loadingComplete) return false
+      const settings = await this.getAggregatedSettings()
+      return !!settings.pair?.includes(symbol)
+    }
+
+    /**
      * Open deal by signal if settings are specified
      */
     @IdMute(

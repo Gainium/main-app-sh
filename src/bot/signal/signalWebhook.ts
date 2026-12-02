@@ -35,7 +35,6 @@ import {
   DEFAULT_MAX_SIGNAL_AGE_SEC,
   exchangeMismatch,
   isUnrendered,
-  matchSignalPair,
   readSignalId,
   isTestSignal,
   signalPairKey,
@@ -43,6 +42,11 @@ import {
   type SignalSide,
 } from './signalPayload'
 import { describeStep, type HeldPosition } from './signalPlanTypes'
+import {
+  resolveSignalPair,
+  type SignalMarket,
+  type SignalPairFilters,
+} from './signalPairs'
 import {
   deferred,
   runSignalPlan,
@@ -107,6 +111,10 @@ export type SignalContainer = {
    * no limit. Each leg also carries it, but a leg only counts its own side.
    */
   maxOpenDeals?: number
+  /** COIN-M futures: pairs share the base asset, not the quote. */
+  coinm?: boolean
+  /** The filters new pairs must pass (`effectivePairFilters`). */
+  pairFilters?: SignalPairFilters
   long?: SignalLeg
   short?: SignalLeg
 }
@@ -146,6 +154,13 @@ export interface SignalWebhookHost extends SignalLogStore {
   lastLegError(legId: string, since: number): Promise<string | undefined>
   /** Post a worker method to the leg. Throws when the leg is not running. */
   callLeg(legId: string, method: string, args: unknown[]): Promise<void>
+  /** The exchange's markets; undefined = unreadable. */
+  markets(exchange: string): Promise<SignalMarket[] | undefined>
+  /**
+   * Add a market to both sides of the Signal Bot (serialised per bot) and
+   * wait until both trade it. Throws with a reason the user can read.
+   */
+  addPair(containerId: string, market: SignalMarket): Promise<void>
   notice(notice: WebhookSignalNotice): void
   sleep(ms: number): Promise<void>
 }
@@ -353,14 +368,23 @@ export class SignalWebhookService {
         'Field "symbol" is empty or was not filled ("{{ticker}}" left as text).',
       )
     }
-    const pair = matchSignalPair(data.symbol, container.long.pairs)
-    if (!pair) {
-      return refuse(
-        `Pair "${symbolText}" is not in this bot's pairs (${container.long.pairs
-          .map((p) => p.symbol)
-          .join(', ')}). Add it to the bot first.`,
-      )
-    }
+    // Spec 347: pairs come from the signal. A pair the bot holds is used as
+    // is; a new one must be a market of the exchange and pass the filters,
+    // and is added to both sides before its first open.
+    const resolved = resolveSignalPair(
+      data.symbol,
+      container.long.pairs,
+      await host.markets(container.exchange).catch(() => undefined),
+      container.pairFilters ?? {},
+      { exchange: container.exchange, coinm: container.coinm },
+    )
+    if (resolved.kind === 'refused') return refuse(resolved.reason)
+    const pair =
+      resolved.kind === 'held' ? resolved.pair : resolved.market.symbol
+    const newMarket = resolved.kind === 'new' ? resolved.market : undefined
+    /** A held pair the filters now exclude: it may close, never open. */
+    const filteredReason =
+      resolved.kind === 'held' ? resolved.filtered : undefined
     const signalId = readSignalId(data.signal_id)
     await log.open(pair, signalId)
     if (!manual && !signalId) {
@@ -501,6 +525,26 @@ export class SignalWebhookService {
           limitReason = why
         }
       }
+      if (filteredReason && steps.some((s) => s.kind === 'open')) {
+        const firstOpen = steps.findIndex((s) => s.kind === 'open')
+        steps = steps
+          .slice(0, firstOpen)
+          .filter((s, i, a) => !(s.kind === 'settle' && i === a.length - 1))
+        if (!steps.length) {
+          return refuse(filteredReason, pair, 'refused', warnings)
+        }
+        limitReason = `${filteredReason} The open was skipped.`
+      }
+      if (newMarket) {
+        const firstOpen = steps.findIndex((s) => s.kind === 'open')
+        if (firstOpen >= 0) {
+          steps = [
+            ...steps.slice(0, firstOpen),
+            { kind: 'addPair', symbol: newMarket.symbol },
+            ...steps.slice(firstOpen),
+          ]
+        }
+      }
       planText = [
         ...warnings,
         ...steps.map(describeStep),
@@ -603,6 +647,17 @@ export class SignalWebhookService {
       (side === 'long' ? container.long : container.short)!.id
     return {
       heldDealIds: (side) => heldIds[side],
+      addPair: async (symbol) => {
+        const market = (await host.markets(container.exchange))?.find(
+          (m) => m.symbol === symbol,
+        )
+        if (!market) {
+          throw new Error(
+            `Could not read the market ${symbol} on ${container.exchange}; the pair was not added.`,
+          )
+        }
+        await host.addPair(container.id, market)
+      },
       confirmOpen: async (side) => {
         const id = legId(side)
         for (let i = 0; i < Math.max(1, SIGNAL_OPEN_CONFIRM.attempts); i++) {

@@ -185,7 +185,11 @@ import Exchange from '../exchange/exchange'
 import ExchangeChooser from '../exchange/exchangeChooser'
 import { updateOkxEuPairs } from '../utils/cron/exchange'
 import { getLeverageBracketsCached } from '../utils/leverageBracketCache'
-import { ExchangeKeyPermissions, OKXSource } from '../../types'
+import {
+  ExchangeKeyPermissions,
+  OKXSource,
+  type SignalBotSettings,
+} from '../../types'
 import {
   cancelOrderOnExchange,
   closeOrderAndRecordCancel,
@@ -1377,13 +1381,34 @@ const resolvers = <
           data: null,
         }
       }
-      return await Bot.getBot(
+      const res = await Bot.getBot(
         BotType.hedgeDca,
         userId,
         input.id,
         token === 'demo',
         paperContext,
       )
+      if (res?.status === StatusEnum.ok && res.data) {
+        const data = res.data as unknown as {
+          signalSettings?: SignalBotSettings
+          bots?: { settings?: { pair?: string[] } }[]
+          signalSecret?: string | null
+        }
+        // A bot saved before pairs came from the signal: its pairs are its
+        // allow list, so the form shows them there.
+        if (data.signalSettings && !data.signalSettings.pairsFromSignal) {
+          data.signalSettings = {
+            ...data.signalSettings,
+            allowPairs: [data.bots?.[0]?.settings?.pair ?? []].flat(),
+          }
+        }
+        // The secret is the owner's only (never the demo / shared view).
+        data.signalSecret =
+          token === 'demo'
+            ? null
+            : ((await Bot.getSignalBotSecret(userId, input.id)) ?? null)
+      }
+      return res
     },
     signalBotLog: async (
       _parent: any,
@@ -8083,6 +8108,23 @@ const resolvers = <
         user.data._id.toString(),
         input,
         paperContext,
+      )
+    },
+    regenerateSignalSecret: async (
+      _parent: any,
+      { input }: { input: { botId: string } },
+      { token, req }: InputRequest,
+    ) => {
+      if (token === 'demo' || !req.user?.authorized) {
+        return errorAccess()
+      }
+      const user = await findUser(token)
+      if (user.status === StatusEnum.notok) {
+        return user
+      }
+      return await Bot.regenerateSignalSecret(
+        user.data._id.toString(),
+        input?.botId,
       )
     },
     markSignalLogSeen: async (

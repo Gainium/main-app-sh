@@ -6850,6 +6850,8 @@ export interface HedgeBotSchema
   lastSignal?: SignalBotLastSignal
   /** Signal Bot: refused / failed / partial signals since the log was last seen. */
   unreadProblems?: number
+  /** Signal Bot: the webhook secret, encrypted (`select: false`). */
+  signalSecret?: string
   /** When `status` last changed (ms). Signal Bot: dates a leg's failed start. */
   statusAt?: number
 }
@@ -6886,6 +6888,18 @@ export type SignalBotSettings = {
   maxSignalAgeSec: number
   /** Manual mode: an enter's `size` sets the new deal's quote amount. */
   sizeFromSignal: boolean
+  /**
+   * Spec 347 (2026-12-02): pairs come from the signal and are added on first
+   * use. Set on every bot created or saved since; a bot without it keeps its
+   * stored pairs as its allow-list (the behaviour before).
+   */
+  pairsFromSignal?: boolean
+  /** Only pairs quoted in one of these assets (e.g. USDT). Empty = any. */
+  quoteFilter?: string[]
+  /** Only these pairs (exchange symbols). Empty = any. */
+  allowPairs?: string[]
+  /** Never these pairs (exchange symbols). */
+  blockPairs?: string[]
 }
 
 export type SignalLogOutcome =

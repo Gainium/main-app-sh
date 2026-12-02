@@ -14,6 +14,8 @@ export type SignalStep =
   /** `perc`: % of the position; `amount`: in the bot's entry size unit; neither: one base order. */
   | { kind: 'add'; side: SignalSide; perc?: number; amount?: number }
   | { kind: 'reduce'; side: SignalSide; perc: number }
+  /** Add a pair the bot does not trade yet to both sides (before its first open). */
+  | { kind: 'addPair'; symbol: string }
 
 export type SignalPlan =
   | { kind: 'steps'; steps: SignalStep[] }
@@ -39,6 +41,8 @@ export function describeStep(step: SignalStep): string {
       }`
     case 'reduce':
       return `reduce ${step.side} by ${round(step.perc)}%`
+    case 'addPair':
+      return `add pair ${step.symbol} to the bot`
   }
 }
 

@@ -44,7 +44,11 @@ export type SignalBotInput = {
   name: string
   exchange: ExchangeEnum
   exchangeUUID: string
-  pair: string[]
+  /**
+   * The pairs the legs hold. Pairs come from the signal (added on first use),
+   * so a new bot starts with none; the server keeps a saved bot's pairs.
+   */
+  pair?: string[]
   baseAsset?: string[]
   quoteAsset?: string[]
   vars?: BotVars | null
@@ -55,8 +59,6 @@ export type SignalBotInput = {
 /** Why a Signal Bot form cannot be saved, or undefined. */
 export function signalBotInputError(input: SignalBotInput): string | undefined {
   if (!input?.name?.trim()) return 'Name is required'
-  const pairs = [input.pair].flat().filter(Boolean)
-  if (!pairs.length) return 'Choose at least one pair'
   const s = input.settings
   if (!s || !(+s.baseOrderSize > 0)) {
     return 'Order size must be a positive number'
@@ -75,15 +77,49 @@ export function signalBotInputError(input: SignalBotInput): string | undefined {
   ) {
     return 'Max signal age must be 0 or more seconds'
   }
-  if (
-    s.maxNumberOfOpenDeals !== undefined &&
-    s.maxNumberOfOpenDeals !== '' &&
-    !(+s.maxNumberOfOpenDeals >= 0)
-  ) {
-    return 'Max open deals must be a number'
+  const maxError = maxOpenDealsError(s.maxNumberOfOpenDeals)
+  if (maxError) return maxError
+  for (const k of ['quoteFilter', 'allowPairs', 'blockPairs'] as const) {
+    const v = input.signalSettings?.[k]
+    if (v !== undefined && v !== null && !Array.isArray(v)) {
+      return `${k} must be a list`
+    }
   }
   return undefined
 }
+
+/** Default Max open deals of a new Signal Bot. */
+export const DEFAULT_SIGNAL_MAX_OPEN_DEALS = 1
+
+/**
+ * Max open deals is the bot's hard limit (both sides together): a whole
+ * number of 1 or more. Absent (undefined / null) = the default, 1. An empty
+ * field is an error, not "the number of pairs" (it used to store that).
+ */
+export function maxOpenDealsError(value: unknown): string | undefined {
+  if (value === undefined || value === null) return undefined
+  const text = `${value}`.trim()
+  if (!/^\d+$/.test(text) || !(+text >= 1)) {
+    return 'Max open deals must be a whole number of 1 or more'
+  }
+  return undefined
+}
+
+/** The stored Max open deals: the input, or 1 when absent. */
+export function resolveMaxOpenDeals(value: unknown): string {
+  return value === undefined || value === null
+    ? `${DEFAULT_SIGNAL_MAX_OPEN_DEALS}`
+    : `${Math.floor(+`${value}`.trim())}`
+}
+
+const cleanList = (v: unknown): string[] =>
+  Array.isArray(v)
+    ? [
+        ...new Set(
+          v.map((x) => `${x ?? ''}`.trim()).filter((x) => x && x.length <= 40),
+        ),
+      ].slice(0, 500)
+    : []
 
 /** The container's behaviour settings, defaults filled in. */
 export function resolveSignalSettings(
@@ -109,6 +145,12 @@ export function resolveSignalSettings(
       Math.floor(+pick('maxSignalAgeSec', DEFAULT_MAX_SIGNAL_AGE_SEC)) || 0,
     ),
     sizeFromSignal: !!pick('sizeFromSignal', false),
+    // Every bot created or saved since 2026-12-02 takes its pairs from the
+    // signal; the filters replace the old pair list.
+    pairsFromSignal: true,
+    quoteFilter: cleanList(pick('quoteFilter', [])).map((q) => q.toUpperCase()),
+    allowPairs: cleanList(pick('allowPairs', [])),
+    blockPairs: cleanList(pick('blockPairs', [])),
   }
 }
 
@@ -118,7 +160,7 @@ export function buildSignalLegSettings(
   strategy: StrategyEnum,
 ): CreateDCABotInput {
   const s = input.settings
-  const pairs = [input.pair].flat().filter(Boolean)
+  const pairs = (input.pair ?? []).filter(Boolean)
   const useTp = !!s.useTp && +(s.tpPerc ?? '') > 0
   const useSl = !!s.useSl && Math.abs(+(s.slPerc ?? '')) > 0
   const futures = !!s.futures
@@ -139,10 +181,7 @@ export function buildSignalLegSettings(
     orderSizeType: s.orderSizeType ?? OrderSizeTypeEnum.quote,
     startOrderType: s.startOrderType ?? OrderTypeEnum.market,
     startCondition: StartConditionEnum.tradingviewSignals,
-    maxNumberOfOpenDeals:
-      s.maxNumberOfOpenDeals !== undefined && s.maxNumberOfOpenDeals !== ''
-        ? `${s.maxNumberOfOpenDeals}`
-        : `${pairs.length}`,
+    maxNumberOfOpenDeals: resolveMaxOpenDeals(s.maxNumberOfOpenDeals),
     // The engine enforces max deals per pair only with useMulti on.
     useMulti: true,
     maxDealsPerPair: '1',

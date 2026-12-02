@@ -30,6 +30,8 @@ export interface SignalLegPort {
   confirmOpen(side: SignalSide): Promise<OpenConfirmation>
   /** Deals the side held on the pair before the plan ran. */
   heldDealIds(side: SignalSide): string[]
+  /** Add the signal's pair to both sides and wait until they trade it. Throws with the reason. */
+  addPair(symbol: string): Promise<void>
 }
 
 export type SignalRunResult = {
@@ -110,6 +112,16 @@ export async function runSignalPlan(
         case 'reduce':
           port.heldDealIds(step.side).forEach((id) => dealIds.add(id))
           await port.reduce(step.side, step.perc)
+          break
+        case 'addPair':
+          // Answer first: adding a pair reloads both sides, which the sender
+          // must not wait on.
+          answer()
+          try {
+            await port.addPair(step.symbol)
+          } catch (e) {
+            return result((e as Error)?.message ?? `${e}`, label)
+          }
           break
         case 'settle': {
           // Answer before a wait: the sender must not wait on a settle.

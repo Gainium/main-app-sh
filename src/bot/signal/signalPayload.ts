@@ -134,7 +134,13 @@ export const RAW_PAYLOAD_MAX_CHARS = 4096
 /** Fields the API stamps on a signal; not part of what the sender sent. */
 const stampedFields = new Set(['receivedAt', 'signalId', 'replayed'])
 
-/** The body as the sender sent it, JSON, capped at 4 KB (`…` when cut). */
+/** What the log keeps instead of a Signal Bot secret. */
+export const REDACTED = '[redacted]'
+
+/**
+ * The body as the sender sent it, JSON, capped at 4 KB (`…` when cut). The
+ * Signal Bot `secret` is never kept: its value reads `[redacted]`.
+ */
 export function rawPayloadOf(data: unknown): string {
   let text: string
   try {
@@ -142,12 +148,18 @@ export function rawPayloadOf(data: unknown): string {
       data && typeof data === 'object' && !Array.isArray(data)
         ? JSON.stringify(
             Object.fromEntries(
-              Object.entries(data as Record<string, unknown>).filter(
-                ([k]) => !stampedFields.has(k),
-              ),
+              Object.entries(data as Record<string, unknown>)
+                .filter(([k]) => !stampedFields.has(k))
+                .map(([k, v]) =>
+                  k === 'secret' && v !== undefined ? [k, REDACTED] : [k, v],
+                ),
             ),
           )
         : (JSON.stringify(data) ?? String(data))
+    text = text.replace(
+      /("secret"\s*:\s*)"(?:[^"\\]|\\.)*"/g,
+      `$1"${REDACTED}"`,
+    )
   } catch {
     text = String(data)
   }

@@ -1091,6 +1091,10 @@ export const BotSchema = /* GraphQL */ `
     createSignalBot(input: signalBotInput!): createHedgeComboBotResponse
     changeSignalBot(input: changeSignalBotInput!): getHedgeComboBotResponse
     markSignalLogSeen(input: markSignalLogSeenInput!): markSignalLogSeenResponse
+    # Spec 347: a new webhook secret; the old one stops working at once.
+    regenerateSignalSecret(
+      input: regenerateSignalSecretInput!
+    ): regenerateSignalSecretResponse
     changeBotShare(input: changeBotShareInput!): changeBotShareResponse
     changeBot(input: changeBotInput!): getBotResponse
     changeDCABot(input: changeDCABotInput!): getDCABotResponse
@@ -3727,6 +3731,12 @@ export const BotSchema = /* GraphQL */ `
     reverseOnOpposite: Boolean
     maxSignalAgeSec: Int
     sizeFromSignal: Boolean
+    # Pairs come from the signal (added on first use), narrowed by these
+    # filters. false = a bot saved before that: its pairs are its allow list.
+    pairsFromSignal: Boolean
+    quoteFilter: [String]
+    allowPairs: [String]
+    blockPairs: [String]
   }
   input signalSettingsInput {
     allowShort: Boolean
@@ -3734,6 +3744,11 @@ export const BotSchema = /* GraphQL */ `
     reverseOnOpposite: Boolean
     maxSignalAgeSec: Int
     sizeFromSignal: Boolean
+    # Quote assets (e.g. USDT); empty = any.
+    quoteFilter: [String]
+    # Exchange pair symbols; empty = any.
+    allowPairs: [String]
+    blockPairs: [String]
   }
   # Spec 347 — the one settings block mirrored into both legs. Everything a
   # Signal Bot must not have (safety orders, indicators, timers, cooldowns,
@@ -3742,6 +3757,8 @@ export const BotSchema = /* GraphQL */ `
     baseOrderSize: String!
     orderSizeType: OrderSizeTypeEnum
     startOrderType: OrderTypeEnum
+    # The bot's hard limit, both sides together: a whole number >= 1
+    # (absent = 1). Billing: 10 credits per open deal allowed.
     maxNumberOfOpenDeals: String
     useTp: Boolean
     tpPerc: String
@@ -3757,7 +3774,8 @@ export const BotSchema = /* GraphQL */ `
     name: String!
     exchange: Exchange!
     exchangeUUID: String!
-    pair: [String!]!
+    # Optional: pairs come from the signal. Pairs given here are added now.
+    pair: [String!]
     baseAsset: [String]
     quoteAsset: [String]
     vars: botVarsInput
@@ -3768,7 +3786,8 @@ export const BotSchema = /* GraphQL */ `
   input changeSignalBotInput {
     id: String!
     name: String!
-    pair: [String!]!
+    # Ignored: a save keeps the pairs the bot holds (pairs come from signals).
+    pair: [String!]
     baseAsset: [String]
     quoteAsset: [String]
     vars: botVarsInput
@@ -3791,6 +3810,15 @@ export const BotSchema = /* GraphQL */ `
   }
   input markSignalLogSeenInput {
     botId: String!
+  }
+  input regenerateSignalSecretInput {
+    botId: String!
+  }
+  type regenerateSignalSecretResponse implements BasicResponse {
+    status: Status
+    reason: String
+    # The new secret.
+    data: String
   }
   type markSignalLogSeenResponse implements BasicResponse {
     status: Status
@@ -4577,6 +4605,9 @@ export const BotSchema = /* GraphQL */ `
     unreadProblems: Int
     # A side of a running Signal Bot that is not running (null when none).
     legProblem: signalLegProblem
+    # Spec 347: the Signal Bot's webhook secret. Only getSignalBot fills it,
+    # for the owner; null everywhere else.
+    signalSecret: String
   }
   type fullComboBot {
     # Closed-deal fees + slippage in the bot's main quote asset (spec 050 §5.1).
