@@ -6846,6 +6846,17 @@ export interface HedgeBotSchema
    */
   kind?: HedgeBotKind
   signalSettings?: SignalBotSettings
+  /** Signal Bot: the last signal it received (test signals excluded). */
+  lastSignal?: SignalBotLastSignal
+  /** Signal Bot: refused / failed / partial signals since the log was last seen. */
+  unreadProblems?: number
+}
+
+export type SignalBotLastSignal = {
+  at: number
+  outcome: SignalLogOutcome
+  reason?: string
+  symbol?: string
 }
 
 export type HedgeBotKind = 'hedge' | 'signal'
@@ -6871,6 +6882,8 @@ export type SignalLogOutcome =
   | 'duplicate'
   | 'refused'
   | 'failed'
+  /** `"test": true` — guards and plan only, nothing traded. */
+  | 'test'
 
 /** One received Signal Bot signal (collection `signallogs`, spec 347). */
 export interface SignalLogSchema extends SchemaI {
@@ -6887,6 +6900,16 @@ export interface SignalLogSchema extends SchemaI {
   reason?: string
   receivedAt: number
   finishedAt?: number
+  /** The body as received (JSON, ≤ 4 KB, `…` when cut). */
+  rawPayload?: string
+  /** The signal's own `timestamp`, parsed (epoch ms). */
+  signalAt?: number
+  /** receivedAt − signalAt. */
+  lagMs?: number
+  /** Deals the signal opened, changed or closed. */
+  dealIds?: string[]
+  /** A `"test": true` signal: nothing was traded. */
+  test?: boolean
   /** TTL anchor (30 days). */
   expireAt: Date
 }

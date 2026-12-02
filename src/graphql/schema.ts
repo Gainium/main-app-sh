@@ -1090,6 +1090,7 @@ export const BotSchema = /* GraphQL */ `
     ): getHedgeComboBotResponse
     createSignalBot(input: signalBotInput!): createHedgeComboBotResponse
     changeSignalBot(input: changeSignalBotInput!): getHedgeComboBotResponse
+    markSignalLogSeen(input: markSignalLogSeenInput!): markSignalLogSeenResponse
     changeBotShare(input: changeBotShareInput!): changeBotShareResponse
     changeBot(input: changeBotInput!): getBotResponse
     changeDCABot(input: changeDCABotInput!): getDCABotResponse
@@ -3776,6 +3777,24 @@ export const BotSchema = /* GraphQL */ `
     botId: String!
     page: Int
     pageSize: Int
+    # Filters (all optional): outcomes to keep, one pair, refused/failed/partial only.
+    outcome: [String]
+    symbol: String
+    problemsOnly: Boolean
+  }
+  input markSignalLogSeenInput {
+    botId: String!
+  }
+  type markSignalLogSeenResponse implements BasicResponse {
+    status: Status
+    reason: String
+    data: Boolean
+  }
+  type signalLastSignal {
+    at: Float
+    outcome: String
+    reason: String
+    symbol: String
   }
   type signalLogEntry {
     _id: String
@@ -3790,6 +3809,15 @@ export const BotSchema = /* GraphQL */ `
     reason: String
     receivedAt: Float
     finishedAt: Float
+    # The body as received (JSON, ≤ 4 KB, "…" when cut).
+    rawPayload: String
+    # The signal's own timestamp (epoch ms) and receivedAt − signalAt.
+    signalAt: Float
+    lagMs: Float
+    # Deals the signal opened, changed or closed.
+    dealIds: [String]
+    # "test": true — nothing was traded (outcome "test").
+    test: Boolean
   }
   type signalBotLogData {
     result: [signalLogEntry]
@@ -4530,6 +4558,9 @@ export const BotSchema = /* GraphQL */ `
     # Spec 347: "signal" for a Signal Bot; empty for a hedge bot.
     kind: String
     signalSettings: signalSettings
+    lastSignal: signalLastSignal
+    # Refused / failed / partial signals since markSignalLogSeen.
+    unreadProblems: Int
   }
   type fullComboBot {
     # Closed-deal fees + slippage in the bot's main quote asset (spec 050 §5.1).

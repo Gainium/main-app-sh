@@ -40,6 +40,11 @@ import {
   type SignalBotInput,
 } from './signal/signalLegSettings'
 import {
+  recordSignalRefusal,
+  signalLogFilter,
+  type SignalLogStore,
+} from './signal/signalLog'
+import {
   SignalWebhookService,
   isSignalAction,
   signalRoutingRefusal,
@@ -132,6 +137,7 @@ import {
   ClearDCABotSchema,
   signalWebhookActions,
   type SignalBotSettings,
+  type SignalBotLastSignal,
   type HedgeBotKind,
   ExchangeEnum,
   InitialPriceFromEnum,
@@ -5209,12 +5215,30 @@ class Bot<T extends UserSchema = UserSchema> {
     return res.status === StatusEnum.ok && !!res.data.result
   }
 
+  /** Spec 347: the user opened the Signal log — clear the problem badge. */
+  public async markSignalLogSeen(userId: string, botId: string) {
+    if (!(await this.isSignalBot(userId, botId))) {
+      return this.entityNotFound('Bot')
+    }
+    const res = await hedgeDCABotDb.updateData(
+      { _id: botId, userId, kind: 'signal' },
+      { $set: { unreadProblems: 0 } },
+    )
+    if (res.status === StatusEnum.notok) return res
+    return { status: StatusEnum.ok as const, reason: null, data: true }
+  }
+
   /** Spec 347: a Signal Bot's signal log, newest first. */
   public async getSignalBotLog(
     userId: string,
     botId: string,
     page = 0,
     pageSize = 50,
+    filters: {
+      outcome?: string[] | null
+      symbol?: string | null
+      problemsOnly?: boolean | null
+    } = {},
   ) {
     if (!(await this.isSignalBot(userId, botId))) {
       return this.entityNotFound('Bot')
@@ -5222,7 +5246,7 @@ class Bot<T extends UserSchema = UserSchema> {
     const limit = Math.min(Math.max(1, Math.floor(pageSize) || 50), 200)
     const skip = Math.max(0, Math.floor(page) || 0) * limit
     const res = await signalLogDb.readData(
-      { botId: `${botId}`, userId },
+      signalLogFilter(`${botId}`, userId, filters),
       {},
       { sort: { receivedAt: -1 }, skip, limit },
       true,
@@ -8668,15 +8692,22 @@ class Bot<T extends UserSchema = UserSchema> {
    */
   protected async webhookTarget(
     uuid?: string,
-  ): Promise<{ type: BotType; signal?: 'container' | 'leg' } | undefined> {
+  ): Promise<
+    | { type: BotType; signal?: 'container' | 'leg'; containerId?: string }
+    | undefined
+  > {
     if (!uuid || typeof uuid !== 'string') return undefined
-    const dca = (await this.dcaBotDb.readData({ uuid }, { 'settings.type': 1 }))
-      ?.data?.result
+    const dca = (
+      await this.dcaBotDb.readData(
+        { uuid },
+        { 'settings.type': 1, parentBotId: 1 },
+      )
+    )?.data?.result
     if (dca) {
       return {
         type: BotType.dca,
         ...(dca.settings?.type === DCATypeEnum.signal
-          ? { signal: 'leg' as const }
+          ? { signal: 'leg' as const, containerId: dca.parentBotId }
           : {}),
       }
     }
@@ -8688,7 +8719,11 @@ class Bot<T extends UserSchema = UserSchema> {
       ?.result
     if (hedgeDca) {
       return hedgeDca.kind === 'signal'
-        ? { type: BotType.dca, signal: 'container' }
+        ? {
+            type: BotType.dca,
+            signal: 'container',
+            containerId: `${hedgeDca._id}`,
+          }
         : { type: BotType.hedgeDca }
     }
     return undefined
@@ -8706,6 +8741,77 @@ class Bot<T extends UserSchema = UserSchema> {
     return signalRoutingRefusal(action, target)
   }
 
+  /** Spec 347: where Signal Bot log rows and container counters are written. */
+  protected get signalLogStore(): SignalLogStore {
+    return {
+      createLog: async (doc) => {
+        const res = await signalLogDb.createData(doc)
+        return res.status === StatusEnum.ok ? `${res.data._id}` : undefined
+      },
+      finishLog: async (id, patch) => {
+        await signalLogDb.updateData({ _id: id }, { $set: patch })
+      },
+      noteSignal: (containerId, last, problem) =>
+        this.noteSignal(containerId, last, problem),
+      now: () => Date.now(),
+    }
+  }
+
+  /** Spec 347: a Signal Bot's `lastSignal`, and +1 unread problem. */
+  protected async noteSignal(
+    containerId: string,
+    last: SignalBotLastSignal,
+    problem: boolean,
+  ) {
+    await hedgeDCABotDb.updateData(
+      { _id: containerId },
+      {
+        $set: { lastSignal: last },
+        ...(problem ? { $inc: { unreadProblems: 1 } } : {}),
+      },
+    )
+  }
+
+  /**
+   * Spec 347: log a signal refused before it reached the Signal Bot intake
+   * (sent to a leg uuid, a non-signal action, a malformed payload) against
+   * its Signal Bot. A uuid of no Signal Bot is not logged.
+   */
+  protected async recordSignalRoutingRefusal(
+    target: { signal?: 'container' | 'leg'; containerId?: string } | undefined,
+    data: unknown,
+    reason: string,
+  ) {
+    if (!target?.signal || !target.containerId) return
+    try {
+      const owner = (
+        await hedgeDCABotDb.readData(
+          { _id: target.containerId, kind: 'signal' },
+          { userId: 1, paperContext: 1 },
+        )
+      )?.data?.result
+      if (!owner) return
+      const input =
+        data && typeof data === 'object'
+          ? (data as Record<string, unknown>)
+          : { body: data }
+      await recordSignalRefusal(
+        this.signalLogStore,
+        {
+          id: `${owner._id}`,
+          userId: owner.userId,
+          paperContext: !!owner.paperContext,
+        },
+        input,
+        reason,
+      )
+    } catch (e) {
+      logger.warn(
+        `${loggerPrefix} Signal log write failed: ${(e as Error)?.message ?? e}`,
+      )
+    }
+  }
+
   private signalService?: SignalWebhookService
 
   /** Spec 347: the Signal Bot intake, bound to this bot service. */
@@ -8717,16 +8823,53 @@ class Bot<T extends UserSchema = UserSchema> {
         awaitLegReady: (legUuid, deadline) =>
           this.awaitRestartingBot(legUuid, deadline),
         claim: (key) => this.claimWebhookSignal(key),
-        countHeld: async (legId, symbol) => {
-          const res = await this.dcaDealsDb.countData({
-            botId: legId,
-            'symbol.symbol': symbol,
-            status: {
-              $in: [DCADealStatusEnum.open, DCADealStatusEnum.start],
+        heldDeals: async (legId, symbol) => {
+          const res = await this.dcaDealsDb.readData(
+            {
+              botId: legId,
+              'symbol.symbol': symbol,
+              status: {
+                $in: [DCADealStatusEnum.open, DCADealStatusEnum.start],
+              },
+              isDeleted: { $ne: true },
             },
-            isDeleted: { $ne: true },
-          })
-          return res.status === StatusEnum.ok ? res.data.result : undefined
+            { _id: 1 },
+            {},
+            true,
+          )
+          return res.status === StatusEnum.ok
+            ? res.data.result.map((d) => `${d._id}`)
+            : undefined
+        },
+        findNewDeal: async (legId, symbol, since) => {
+          const res = await this.dcaDealsDb.readData(
+            {
+              botId: legId,
+              'symbol.symbol': symbol,
+              createTime: { $gte: since - 1000 },
+            },
+            { _id: 1, status: 1 },
+            { sort: { createTime: -1 } },
+          )
+          const deal =
+            res.status === StatusEnum.ok ? res.data.result : undefined
+          return deal
+            ? { id: `${deal._id}`, status: `${deal.status}` }
+            : undefined
+        },
+        lastLegError: async (legId, since) => {
+          const res = await this.botMessageDb.readData(
+            {
+              botId: legId,
+              time: { $gte: since },
+              type: MessageTypeEnum.error,
+            },
+            { message: 1 },
+            { sort: { time: -1 } },
+          )
+          return res.status === StatusEnum.ok
+            ? res.data.result?.message
+            : undefined
         },
         callLeg: async (legId, method, args) => {
           const leg = this.dcaBots.find((b) => b.id === legId)
@@ -8745,15 +8888,8 @@ class Bot<T extends UserSchema = UserSchema> {
           })
         },
         notice: (n) => this.noticeWebhookSignal(n),
-        createLog: async (doc) => {
-          const res = await signalLogDb.createData(doc)
-          return res.status === StatusEnum.ok ? `${res.data._id}` : undefined
-        },
-        finishLog: async (id, patch) => {
-          await signalLogDb.updateData({ _id: id }, { $set: patch })
-        },
+        ...this.signalLogStore,
         sleep: (ms) => utils.sleep(ms),
-        now: () => Date.now(),
       }
       this.signalService = new SignalWebhookService(host)
     }
@@ -10744,6 +10880,22 @@ class Bot<T extends UserSchema = UserSchema> {
       if (malformed.length) {
         const reason = malformedWebhookFieldsReason(malformed)
         this.handleWarn(reason)
+        // Spec 347: a malformed item is still logged against its Signal Bot
+        // when its own uuid is plain text.
+        for (const d of [data].flat()) {
+          const uuid = (d as { uuid?: unknown } | undefined)?.uuid
+          if (
+            malformedWebhookFields(d).length &&
+            typeof uuid === 'string' &&
+            !malformedWebhookFields({ uuid }).length
+          ) {
+            await this.recordSignalRoutingRefusal(
+              await this.webhookTarget(uuid),
+              d,
+              reason,
+            )
+          }
+        }
         return { status: StatusEnum.notok as const, reason, data: null }
       }
       // The API is where a signal is received: stamp it here, over anything
@@ -10769,6 +10921,7 @@ class Bot<T extends UserSchema = UserSchema> {
         // reaches any bot service.
         const refusal = this.signalRoutingRefusal(d?.action, target)
         if (refusal) {
+          await this.recordSignalRoutingRefusal(target, d, refusal)
           this.handleWarn(
             `Webhook ${String(d?.action)} for ${d?.uuid} refused: ${refusal}`,
           )
@@ -11103,6 +11256,11 @@ class Bot<T extends UserSchema = UserSchema> {
       if (findBot?.dcaType === DCATypeEnum.signal) {
         const reason = this.signalRoutingRefusal(action, { signal: 'leg' })!
         this.handleWarn(`Webhook ${action} for ${uuid} refused: ${reason}`)
+        await this.recordSignalRoutingRefusal(
+          await this.webhookTarget(uuid),
+          data,
+          reason,
+        )
         return { status: StatusEnum.notok as const, reason, data: null }
       }
       const event: Omit<CleanBotEventSchema, '_id'> = {

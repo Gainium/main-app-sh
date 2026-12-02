@@ -99,21 +99,67 @@ export function parseSignalTimestamp(value: unknown): number | undefined {
   return Number.isFinite(ms) ? ms : undefined
 }
 
-/** Why a signal is too old to act on, or undefined when it is fine. */
+/**
+ * Why a signal is too old to act on, or undefined when it is fine. The lag is
+ * arrival (`receivedAt`) minus the signal's own `timestamp`.
+ */
 export function staleSignalReason(
   timestamp: unknown,
   maxSignalAgeSec: number | undefined,
-  now: number,
+  receivedAt: number,
 ): string | undefined {
   const max = maxSignalAgeSec ?? DEFAULT_MAX_SIGNAL_AGE_SEC
   if (!max || max <= 0) return undefined
   const at = parseSignalTimestamp(timestamp)
   if (at === undefined) return undefined
-  const ageSec = Math.round((now - at) / 1000)
-  if (ageSec > max) {
-    return `Signal is ${ageSec}s old (timestamp ${new Date(at).toISOString()}), older than the bot's limit of ${max}s, so it was not executed.`
+  const lagMs = receivedAt - at
+  if (lagMs > max * 1000) {
+    return `Signal reached Gainium ${Math.round(lagMs / 1000)}s after its timestamp (${new Date(at).toISOString()}); lag ${lagMs} ms is over this bot's limit of ${max}s, so it was not executed.`
   }
   return undefined
+}
+
+/** `signalAt` / `lagMs` for the log: the parsed `timestamp` and arrival lag. */
+export function signalLag(
+  timestamp: unknown,
+  receivedAt: number,
+): { signalAt?: number; lagMs?: number } {
+  const at = parseSignalTimestamp(timestamp)
+  return at === undefined ? {} : { signalAt: at, lagMs: receivedAt - at }
+}
+
+/** Longest raw payload kept in the log. */
+export const RAW_PAYLOAD_MAX_CHARS = 4096
+
+/** Fields the API stamps on a signal; not part of what the sender sent. */
+const stampedFields = new Set(['receivedAt', 'signalId', 'replayed'])
+
+/** The body as the sender sent it, JSON, capped at 4 KB (`…` when cut). */
+export function rawPayloadOf(data: unknown): string {
+  let text: string
+  try {
+    text =
+      data && typeof data === 'object' && !Array.isArray(data)
+        ? JSON.stringify(
+            Object.fromEntries(
+              Object.entries(data as Record<string, unknown>).filter(
+                ([k]) => !stampedFields.has(k),
+              ),
+            ),
+          )
+        : (JSON.stringify(data) ?? String(data))
+  } catch {
+    text = String(data)
+  }
+  return text.length > RAW_PAYLOAD_MAX_CHARS
+    ? `${text.slice(0, RAW_PAYLOAD_MAX_CHARS - 1)}…`
+    : text
+}
+
+/** `"test": true` (or the string "true"): validate and plan, trade nothing. */
+export const isTestSignal = (data: unknown): boolean => {
+  const t = (data as { test?: unknown } | undefined)?.test
+  return t === true || t === 'true'
 }
 
 /** `{{strategy.market_position}}` → long / short / flat. */

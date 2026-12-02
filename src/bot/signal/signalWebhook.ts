@@ -19,8 +19,6 @@ import {
   WebhookActionEnum,
   signalWebhookActions,
   type SignalBotSettings,
-  type SignalLogOutcome,
-  type SignalLogSchema,
 } from '../../../types'
 import logger from '../../utils/logger'
 import { IdMute, IdMutex } from '../../utils/mutex'
@@ -39,6 +37,7 @@ import {
   isUnrendered,
   matchSignalPair,
   readSignalId,
+  isTestSignal,
   signalPairKey,
   staleSignalReason,
   type SignalSide,
@@ -50,14 +49,22 @@ import {
   type SignalLegPort,
 } from './signalOrchestrator'
 import { strategyPlan, type StrategyPayload } from './strategyPlan'
+import {
+  SIGNAL_LOG_TTL_MS,
+  SignalLogEntry,
+  type SignalLogDoc,
+  type SignalLogStore,
+} from './signalLog'
 
 const logPrefix = '[SignalBot]'
 
 /** How long a reversal waits for the old side to close: 60 s. */
 export const SIGNAL_SETTLE = { attempts: 120, intervalMs: 500 }
 
-/** Log TTL (spec 347 §Signal log). */
-export const SIGNAL_LOG_TTL_MS = 30 * 24 * 60 * 60 * 1000
+/** How long an open is given to show up as a deal: 30 s. */
+export const SIGNAL_OPEN_CONFIRM = { attempts: 60, intervalMs: 500 }
+
+export { SIGNAL_LOG_TTL_MS }
 
 export type SignalWebhookData = {
   action?: string
@@ -69,6 +76,8 @@ export type SignalWebhookData = {
   timestamp?: unknown
   strategy?: StrategyPayload
   size?: unknown
+  /** Validate and plan only; nothing is traded. */
+  test?: unknown
   receivedAt?: number
   signalId?: string
   replayed?: boolean
@@ -95,24 +104,7 @@ export type SignalContainer = {
   short?: SignalLeg
 }
 
-/** A signal-log row as written (plain fields of `SignalLogSchema`). */
-export type SignalLogDoc = Pick<
-  SignalLogSchema,
-  | 'botId'
-  | 'userId'
-  | 'paperContext'
-  | 'symbol'
-  | 'mode'
-  | 'action'
-  | 'signalId'
-  | 'payloadSummary'
-  | 'plan'
-  | 'outcome'
-  | 'reason'
-  | 'receivedAt'
-  | 'finishedAt'
-  | 'expireAt'
->
+export type { SignalLogDoc }
 
 export type SignalReply = {
   status: StatusEnum
@@ -120,22 +112,27 @@ export type SignalReply = {
   data: unknown
 }
 
-export interface SignalWebhookHost {
+export interface SignalWebhookHost extends SignalLogStore {
   findContainer(uuid: string): Promise<SignalContainer | undefined>
   /** True when the leg is loaded in this bot service. */
   legRunning(legId: string): boolean
   /** Wait for a leg the service is still re-loading. */
   awaitLegReady(legUuid: string, deadline: number): Promise<'ready' | 'expired'>
   claim(key: string): Promise<boolean>
-  /** Open + opening deals of the leg on the pair; undefined = unreadable. */
-  countHeld(legId: string, symbol: string): Promise<number | undefined>
+  /** Ids of the leg's open + opening deals on the pair; undefined = unreadable. */
+  heldDeals(legId: string, symbol: string): Promise<string[] | undefined>
+  /** The deal the leg created on the pair at or after `since`, if any. */
+  findNewDeal(
+    legId: string,
+    symbol: string,
+    since: number,
+  ): Promise<{ id: string; status: string } | undefined>
+  /** The leg's latest error message since `since` (why an open failed). */
+  lastLegError(legId: string, since: number): Promise<string | undefined>
   /** Post a worker method to the leg. Throws when the leg is not running. */
   callLeg(legId: string, method: string, args: unknown[]): Promise<void>
   notice(notice: WebhookSignalNotice): void
-  createLog(doc: SignalLogDoc): Promise<string | undefined>
-  finishLog(id: string, patch: Partial<SignalLogDoc>): Promise<void>
   sleep(ms: number): Promise<void>
-  now(): number
 }
 
 export const signalDefaults = (futures: boolean): SignalBotSettings => ({
@@ -224,53 +221,35 @@ export class SignalWebhookService {
     const uuid = `${data.uuid ?? ''}`
     const container = await host.findContainer(uuid)
     if (!container) {
+      // Not attributable to anyone: server log only.
       reply(notOk('Signal Bot not found'))
       return
     }
     const manual = action !== WebhookActionEnum.strategy
-    const receivedAt = data.receivedAt ?? host.now()
-    let logId: string | undefined
-    let logged = false
+    const test = isTestSignal(data)
+    const log = new SignalLogEntry(host, container, data, {
+      payloadSummary: payloadSummary(data),
+    })
+    const receivedAt = log.receivedAt
     const symbolText =
       typeof data.symbol === 'string' ? data.symbol.slice(0, 64) : ''
-    const openLog = async (symbol: string, signalId?: string) => {
-      if (logged) return
-      logged = true
-      logId = await host
-        .createLog({
-          botId: container.id,
-          userId: container.userId,
-          paperContext: container.paperContext,
-          symbol,
-          mode: manual ? 'manual' : 'strategy',
-          action,
-          signalId,
-          payloadSummary: payloadSummary(data),
-          plan: [],
-          receivedAt,
-          expireAt: new Date(receivedAt + SIGNAL_LOG_TTL_MS),
-        })
-        .catch(() => undefined)
-    }
-    const finish = async (
-      outcome: SignalLogOutcome,
-      reason?: string,
+    const refuse = async (
+      reason: string,
+      symbol = symbolText,
+      kind: WebhookSignalNotice['kind'] = 'refused',
       plan?: string[],
     ) => {
-      if (!logId) return
-      await host
-        .finishLog(logId, {
-          outcome,
-          ...(reason ? { reason } : {}),
-          ...(plan ? { plan } : {}),
-          finishedAt: host.now(),
+      if (test) {
+        await log.finish('test', {
+          reason: `Would be refused: ${reason}`,
+          symbol,
+          plan,
         })
-        .catch(() => undefined)
-    }
-    const refuse = async (reason: string, symbol = symbolText) => {
-      await openLog(symbol)
-      await finish('refused', reason)
-      host.notice({ uuid, action, kind: 'refused', reason, receivedAt })
+        reply(ok(`Test signal: would be refused: ${reason}`, { test: true }))
+        return
+      }
+      await log.finish('refused', { reason, symbol, plan })
+      host.notice({ uuid, action, kind, reason, receivedAt })
       logger.warn(`${logPrefix} ${container.id} ${action} refused: ${reason}`)
       reply(notOk(reason))
     }
@@ -280,15 +259,14 @@ export class SignalWebhookService {
     if (
       webhookSignalExpired(data.receivedAt, now, webhookSignalMaxAgeMs(action))
     ) {
-      const reason = webhookSignalExpiredReason(
-        action,
-        webhookSignalAgeMs(data.receivedAt, now),
+      return refuse(
+        webhookSignalExpiredReason(
+          action,
+          webhookSignalAgeMs(data.receivedAt, now),
+        ),
+        symbolText,
+        'expired',
       )
-      await openLog(symbolText)
-      await finish('refused', reason)
-      host.notice({ uuid, action, kind: 'expired', reason, receivedAt })
-      reply(notOk(reason))
-      return
     }
     if (container.status !== 'open' && container.status !== 'range') {
       return refuse(webhookBotNotRunningReason(container.status, action))
@@ -329,6 +307,7 @@ export class SignalWebhookService {
       )
     }
     const signalId = readSignalId(data.signal_id)
+    await log.open(pair, signalId)
     if (!manual && !signalId) {
       return refuse(
         'Field "signal_id" is missing or was not filled. Use the alert message generated on the bot page.',
@@ -355,25 +334,26 @@ export class SignalWebhookService {
     const stale = staleSignalReason(
       data.timestamp,
       settings.maxSignalAgeSec,
-      host.now(),
+      receivedAt,
     )
     if (stale) return refuse(stale, pair)
 
     // Copies of one signal: the API's own replay copy, then the sender's id.
-    if (data.signalId && !(await host.claim(data.signalId))) {
-      reply(ok('duplicate signal'))
-      return
+    // A test signal claims nothing: the real one must still run.
+    if (!test) {
+      const duplicate =
+        (data.signalId && !(await host.claim(data.signalId))) ||
+        (signalId &&
+          !(await host.claim(`signal:${container.id}:${pair}:${signalId}`)))
+      if (duplicate) {
+        await log.finish('duplicate', {
+          reason: 'duplicate signal',
+          symbol: pair,
+        })
+        reply(ok('duplicate signal'))
+        return
+      }
     }
-    if (
-      signalId &&
-      !(await host.claim(`signal:${container.id}:${pair}:${signalId}`))
-    ) {
-      await openLog(pair, signalId)
-      await finish('duplicate', 'duplicate signal')
-      reply(ok('duplicate signal'))
-      return
-    }
-    await openLog(pair, signalId)
 
     const warnings: string[] = []
     if (exchangeMismatch(data.exchange, container.exchange)) {
@@ -384,47 +364,56 @@ export class SignalWebhookService {
 
     // What the bot holds on the pair.
     const held: HeldPosition = { long: false, short: false }
+    const heldIds: Record<SignalSide, string[]> = { long: [], short: [] }
     for (const side of ['long', 'short'] as SignalSide[]) {
       const leg = side === 'long' ? container.long : container.short
-      const n = await host.countHeld(leg.id, pair)
-      if (n === undefined) {
-        await finish(
-          'failed',
-          'Could not read the open deals; nothing was sent.',
-          warnings,
-        )
+      const ids = await host.heldDeals(leg.id, pair)
+      if (ids === undefined) {
+        const reason = 'Could not read the open deals; nothing was sent.'
+        if (test) return refuse(reason, pair)
+        await log.finish('failed', { reason, plan: warnings, symbol: pair })
+        host.notice({ uuid, action, kind: 'refused', reason, receivedAt })
         reply(notOk("Could not read the bot's open deals, please retry."))
         return
       }
-      held[side] = n > 0
+      heldIds[side] = ids
+      held[side] = ids.length > 0
     }
 
     const plan = manual
       ? manualPlan(action, data.size, held, settings)
       : strategyPlan(data.strategy, held, settings)
     if (plan.kind === 'refused') {
-      await finish('refused', plan.reason, warnings)
-      host.notice({
-        uuid,
-        action,
-        kind: 'refused',
-        reason: plan.reason,
-        receivedAt,
-      })
-      reply(notOk(plan.reason))
-      return
+      return refuse(plan.reason, pair, 'refused', warnings)
     }
     if (plan.kind === 'noop') {
-      await finish('noop', plan.reason, warnings)
-      reply(ok(plan.reason))
+      await log.finish('noop', {
+        reason: test ? `Would do nothing: ${plan.reason}` : plan.reason,
+        plan: warnings,
+        symbol: pair,
+      })
+      reply(ok(plan.reason, test ? { test: true } : null))
       return
     }
-    const port = this.legPort(container, pair)
     const planText = [...warnings, ...plan.steps.map(describeStep)]
+    if (test) {
+      await log.finish('test', {
+        reason: 'Test signal: nothing was traded.',
+        plan: planText,
+        dealIds: [...heldIds.long, ...heldIds.short],
+        symbol: pair,
+      })
+      reply(
+        ok('Test signal: nothing was traded.', { test: true, plan: planText }),
+      )
+      return
+    }
+    const port = this.legPort(container, pair, heldIds, receivedAt)
     const result = await runSignalPlan(plan.steps, port, () =>
       reply(ok(null, { plan: planText })),
     )
     if (result.outcome !== 'executed') {
+      // Accepted, then failed: the same notice path as a refusal.
       host.notice({
         uuid,
         action,
@@ -433,7 +422,12 @@ export class SignalWebhookService {
         receivedAt,
       })
     }
-    await finish(result.outcome, result.reason, [...warnings, ...result.done])
+    await log.finish(result.outcome, {
+      reason: result.reason,
+      plan: [...warnings, ...result.done],
+      dealIds: result.dealIds,
+      symbol: pair,
+    })
     reply(
       result.outcome === 'failed'
         ? notOk(result.reason ?? 'Signal could not be executed')
@@ -442,11 +436,46 @@ export class SignalWebhookService {
   }
 
   /** The legs as the plan runner sees them, bound to one pair. */
-  private legPort(container: SignalContainer, pair: string): SignalLegPort {
+  private legPort(
+    container: SignalContainer,
+    pair: string,
+    heldIds: Record<SignalSide, string[]>,
+    since: number,
+  ): SignalLegPort {
     const host = this.host
     const legId = (side: SignalSide) =>
       (side === 'long' ? container.long : container.short)!.id
     return {
+      heldDealIds: (side) => heldIds[side],
+      confirmOpen: async (side) => {
+        const id = legId(side)
+        for (let i = 0; i < Math.max(1, SIGNAL_OPEN_CONFIRM.attempts); i++) {
+          const deal = await host
+            .findNewDeal(id, pair, since)
+            .catch(() => undefined)
+          if (deal && deal.status !== 'error' && deal.status !== 'canceled') {
+            return { ok: true, dealId: deal.id }
+          }
+          if (deal) {
+            const why = await host
+              .lastLegError(id, since)
+              .catch(() => undefined)
+            return {
+              ok: false,
+              reason: `The ${side} deal on ${pair} was not opened${why ? `: ${why}` : ''}.`,
+            }
+          }
+          await host.sleep(SIGNAL_OPEN_CONFIRM.intervalMs)
+        }
+        const why = await host.lastLegError(id, since).catch(() => undefined)
+        return {
+          ok: false,
+          reason: `No ${side} deal was opened on ${pair} within ${
+            (SIGNAL_OPEN_CONFIRM.attempts * SIGNAL_OPEN_CONFIRM.intervalMs) /
+            1000
+          }s${why ? `: ${why}` : ' (see the bot messages for the exchange reason)'}.`,
+        }
+      },
       open: (side, size) =>
         host.callLeg(legId(side), 'openDealBySignal', [
           legId(side),
@@ -503,13 +532,14 @@ export class SignalWebhookService {
       settle: async (side) => {
         for (let i = 0; i < Math.max(1, SIGNAL_SETTLE.attempts); i++) {
           const n = await host
-            .countHeld(legId(side), pair)
+            .heldDeals(legId(side), pair)
             .catch(() => undefined)
-          if (n === 0) return true
+          if (n?.length === 0) return true
           await host.sleep(SIGNAL_SETTLE.intervalMs)
         }
         return (
-          (await host.countHeld(legId(side), pair).catch(() => undefined)) === 0
+          (await host.heldDeals(legId(side), pair).catch(() => undefined))
+            ?.length === 0
         )
       },
     }

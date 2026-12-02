@@ -3591,6 +3591,13 @@ const hedgeDcaBotSchema = new Schema<HedgeBotSchema>({
     maxSignalAgeSec: Number,
     sizeFromSignal: Boolean,
   },
+  lastSignal: {
+    at: Number,
+    outcome: String,
+    reason: String,
+    symbol: String,
+  },
+  unreadProblems: Number,
   ...CreatedUpdated,
 })
 
@@ -3609,6 +3616,11 @@ const signalLog = new Schema<SignalLogSchema>({
   reason: String,
   receivedAt: Number,
   finishedAt: Number,
+  rawPayload: String,
+  signalAt: Number,
+  lagMs: Number,
+  dealIds: [String],
+  test: Boolean,
   expireAt: Date,
   ...CreatedUpdated,
 })

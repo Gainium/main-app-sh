@@ -1387,7 +1387,18 @@ const resolvers = <
     },
     signalBotLog: async (
       _parent: any,
-      { input }: { input: { botId: string; page?: number; pageSize?: number } },
+      {
+        input,
+      }: {
+        input: {
+          botId: string
+          page?: number
+          pageSize?: number
+          outcome?: string[] | null
+          symbol?: string | null
+          problemsOnly?: boolean | null
+        }
+      },
       { token, req }: InputRequest,
     ) => {
       if (token !== 'demo' && !req.user?.authorized) {
@@ -1402,6 +1413,11 @@ const resolvers = <
         input.botId,
         input.page,
         input.pageSize,
+        {
+          outcome: input.outcome,
+          symbol: input.symbol,
+          problemsOnly: input.problemsOnly,
+        },
       )
     },
     // Self-hosted: Signal Bots are always available. Cloud gates them.
@@ -8057,6 +8073,20 @@ const resolvers = <
         input,
         paperContext,
       )
+    },
+    markSignalLogSeen: async (
+      _parent: any,
+      { input }: { input: { botId: string } },
+      { token, req }: InputRequest,
+    ) => {
+      if (token === 'demo' || !req.user?.authorized) {
+        return errorAccess()
+      }
+      const user = await findUser(token)
+      if (user.status === StatusEnum.notok) {
+        return user
+      }
+      return await Bot.markSignalLogSeen(user.data._id.toString(), input.botId)
     },
     changeSignalBot: async (
       _parent: any,
