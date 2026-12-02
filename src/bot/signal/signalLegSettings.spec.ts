@@ -162,6 +162,7 @@ describe('spec 347 — Signal Bot leg settings', () => {
       quoteFilter: [],
       allowPairs: [],
       blockPairs: [],
+      closeExecution: null,
     })
     expect(resolveSignalSettings({}, false).allowShort).to.equal(false)
     expect(
@@ -169,5 +170,93 @@ describe('spec 347 — Signal Bot leg settings', () => {
         allowShort: true,
       }),
     ).to.deep.include({ maxSignalAgeSec: 0, allowShort: true })
+  })
+
+  it('mirrors the entry / take profit / stop loss executions into both legs with their legacy fields', () => {
+    const entryExecution = {
+      mode: 'chase',
+      repriceSec: 15,
+      maxChasePerc: 0.5,
+      timeoutSec: 60,
+      // GraphQL sends unset fields as null: dropped.
+      slices: null,
+    }
+    const tpExecution = { mode: 'market' }
+    const slExecution = { mode: 'chase', repriceSec: 10, maxChasePerc: 1, timeoutSec: 35 }
+    for (const strategy of [StrategyEnum.long, StrategyEnum.short]) {
+      const leg = buildSignalLegSettings(
+        input({ entryExecution, tpExecution, slExecution, useTp: true, tpPerc: '2' }),
+        strategy,
+      ) as unknown as Record<string, unknown>
+      expect(leg.entryExecution).to.deep.equal({
+        mode: 'chase',
+        repriceSec: 15,
+        maxChasePerc: 0.5,
+        timeoutSec: 60,
+      })
+      // What the engine's order-type and timeout reads see.
+      expect(leg.startOrderType).to.equal('LIMIT')
+      expect(leg.notUseLimitReposition).to.equal(false)
+      expect(leg.useLimitTimeout).to.equal(true)
+      expect(leg.limitTimeout).to.equal('60')
+      expect(leg.tpExecution).to.deep.equal({ mode: 'market' })
+      expect(leg.closeOrderType).to.equal('MARKET')
+      expect(leg.slExecution).to.deep.equal(slExecution)
+    }
+    const limit = buildSignalLegSettings(
+      input({ entryExecution: { mode: 'limit', timeoutSec: 0 }, tpExecution: { mode: 'limit', timeoutSec: 30 } }),
+      StrategyEnum.long,
+    ) as unknown as Record<string, unknown>
+    expect(limit.startOrderType).to.equal('LIMIT')
+    expect(limit.notUseLimitReposition).to.equal(true)
+    expect(limit.useLimitTimeout).to.equal(false)
+    expect(limit.closeOrderType).to.equal('LIMIT')
+    const market = buildSignalLegSettings(
+      input({ entryExecution: { mode: 'market' }, startOrderType: 'LIMIT' }),
+      StrategyEnum.long,
+    ) as unknown as Record<string, unknown>
+    // The execution wins over the old order type.
+    expect(market.startOrderType).to.equal('MARKET')
+    // Not sent: nothing written, the stored ones stay.
+    const none = buildSignalLegSettings(input(), StrategyEnum.long) as unknown as Record<string, unknown>
+    expect(none).to.not.have.property('entryExecution')
+    expect(none).to.not.have.property('tpExecution')
+    expect(none).to.not.have.property('slExecution')
+    expect(none.startOrderType).to.equal('MARKET')
+  })
+
+  it('refuses an execution the stage cannot run', () => {
+    expect(
+      signalBotInputError(input({ tpExecution: { mode: 'chase' } })),
+    ).to.match(/Take profit execution: chase is not available/)
+    expect(
+      signalBotInputError(input({ slExecution: { mode: 'limit' } })),
+    ).to.match(/Stop loss execution: limit is not available/)
+    expect(
+      signalBotInputError(input({ entryExecution: { mode: 'chase', repriceSec: 1 } })),
+    ).to.match(/Entry execution: repriceSec must be a number between 5 and 600/)
+    expect(
+      signalBotInputError({
+        ...input(),
+        signalSettings: { closeExecution: { mode: 'teleport' } as never },
+      }),
+    ).to.match(/Signal close execution: mode must be one of/)
+    expect(
+      signalBotInputError(
+        input({
+          entryExecution: { mode: 'split', slices: 4, pace: 'twap', sliceIntervalSec: 30, sliceMode: 'chase', repriceSec: 10, maxChasePerc: 1, floorPerc: 0, onFloor: 'pause' },
+          slExecution: { mode: 'market' },
+        }),
+      ),
+    ).to.equal(undefined)
+  })
+
+  it('keeps the signal close execution: input, else the stored one, else market (null)', () => {
+    const chase = { mode: 'chase' as const, repriceSec: 10, maxChasePerc: 1, timeoutSec: 35 }
+    expect(resolveSignalSettings({ closeExecution: chase }, true).closeExecution).to.deep.equal(chase)
+    expect(
+      resolveSignalSettings({}, true, { closeExecution: chase }).closeExecution,
+    ).to.deep.equal(chase)
+    expect(resolveSignalSettings({}, true).closeExecution).to.equal(null)
   })
 })

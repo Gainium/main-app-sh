@@ -3737,6 +3737,8 @@ export const BotSchema = /* GraphQL */ `
     quoteFilter: [String]
     allowPairs: [String]
     blockPairs: [String]
+    # How a close the signal asks for is executed. Null = market.
+    closeExecution: OrderExecution
   }
   input signalSettingsInput {
     allowShort: Boolean
@@ -3749,6 +3751,8 @@ export const BotSchema = /* GraphQL */ `
     # Exchange pair symbols; empty = any.
     allowPairs: [String]
     blockPairs: [String]
+    # How a close the signal asks for (flat, reversal, exit) is executed.
+    closeExecution: OrderExecutionInput
   }
   # Spec 347 — the one settings block mirrored into both legs. Everything a
   # Signal Bot must not have (safety orders, indicators, timers, cooldowns,
@@ -3769,6 +3773,11 @@ export const BotSchema = /* GraphQL */ `
     leverage: Float
     marginType: BotMarginTypeEnum
     profitCurrency: CurrencyEnum
+    # Spec 242 execution of the entry and of the bot's own take profit /
+    # stop loss, mirrored into both legs (startOrderType follows entry).
+    entryExecution: OrderExecutionInput
+    tpExecution: OrderExecutionInput
+    slExecution: OrderExecutionInput
   }
   input signalBotInput {
     name: String!

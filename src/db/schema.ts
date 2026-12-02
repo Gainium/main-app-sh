@@ -3596,6 +3596,7 @@ const hedgeDcaBotSchema = new Schema<HedgeBotSchema>({
     quoteFilter: [String],
     allowPairs: [String],
     blockPairs: [String],
+    closeExecution: { type: orderExecutionSchema, default: undefined },
   },
   // Spec 347: the Signal Bot's webhook secret, encrypted at rest
   // (`utils/crypto` encrypt). Never selected unless asked for by name.

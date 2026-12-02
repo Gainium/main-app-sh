@@ -600,7 +600,7 @@ describe('spec 347 — Signal Bot webhook', () => {
     // Answered once the close went out; the open comes after the settle.
     expect(calls.map((c) => c.method)).to.deep.equal(['closeDealBySignal'])
     expect(calls[0].legId).to.equal(SHORT)
-    expect(calls[0].args).to.deep.equal(['BTCUSDT', true, false])
+    expect(calls[0].args).to.deep.equal(['BTCUSDT', true, false, null, null])
     await drain()
     expect(calls.map((c) => `${c.legId}:${c.method}`)).to.deep.equal([
       `${SHORT}:closeDealBySignal`,
@@ -627,6 +627,91 @@ describe('spec 347 — Signal Bot webhook', () => {
     const [log] = [...logs.values()]
     expect(log.outcome).to.equal('partial')
     expect(log.finishedAt).to.equal(NOW)
+  })
+
+  it('a signal close uses the bot\'s close execution (chasing limit), and the reversal open still waits for the settle', async () => {
+    const closeExecution = {
+      mode: 'chase' as const,
+      repriceSec: 10,
+      maxChasePerc: 1,
+      timeoutSec: 35,
+    }
+    const { host, calls, logs } = fakeHost({
+      held: { [`${SHORT}:BTCUSDT`]: 1 },
+      settleAfterPolls: 4,
+      container: {
+        signalSettings: {
+          allowShort: true,
+          openOnReconcile: false,
+          reverseOnOpposite: true,
+          maxSignalAgeSec: 120,
+          sizeFromSignal: false,
+          closeExecution,
+        },
+      },
+    })
+    await new SignalWebhookService(host).process(strategy('short', 'long'))
+    // Only the close went out; the long is not sent while the short is open.
+    expect(calls).to.have.length(1)
+    expect(calls[0].args).to.deep.equal([
+      'BTCUSDT',
+      true,
+      false,
+      null,
+      closeExecution,
+    ])
+    await drain()
+    expect(calls.map((c) => `${c.legId}:${c.method}`)).to.deep.equal([
+      `${SHORT}:closeDealBySignal`,
+      `${LONG}:openDealBySignal`,
+    ])
+    expect([...logs.values()][0].outcome).to.equal('executed')
+  })
+
+  it('a limit signal close that does not fill in time never opens the other side', async () => {
+    const { host, calls, logs } = fakeHost({
+      held: { [`${SHORT}:BTCUSDT`]: 1 },
+      settleAfterPolls: Infinity,
+      container: {
+        signalSettings: {
+          allowShort: true,
+          openOnReconcile: false,
+          reverseOnOpposite: true,
+          maxSignalAgeSec: 120,
+          sizeFromSignal: false,
+          closeExecution: { mode: 'limit', timeoutSec: 0 },
+        },
+      },
+    })
+    await new SignalWebhookService(host).process(strategy('short', 'long'))
+    await drain()
+    expect(calls.map((c) => c.method)).to.deep.equal(['closeDealBySignal'])
+    expect(calls[0].args[4]).to.deep.equal({ mode: 'limit', timeoutSec: 0 })
+    const [log] = [...logs.values()]
+    expect(log.outcome).to.equal('partial')
+    expect(log.reason).to.match(/did not finish in time/)
+  })
+
+  it('a strategy going flat closes with the close execution', async () => {
+    const { host, calls } = fakeHost({
+      held: { [`${LONG}:BTCUSDT`]: 1 },
+      container: {
+        signalSettings: {
+          allowShort: true,
+          openOnReconcile: false,
+          reverseOnOpposite: true,
+          maxSignalAgeSec: 120,
+          sizeFromSignal: false,
+          closeExecution: { mode: 'split', slices: 3, pace: 'iceberg', sliceIntervalSec: 30, sliceMode: 'chase', repriceSec: 10, maxChasePerc: 1, floorPerc: 2, onFloor: 'pause' },
+        },
+      },
+    })
+    await new SignalWebhookService(host).process(strategy('long', 'flat'))
+    await drain()
+    expect(calls.map((c) => `${c.legId}:${c.method}`)).to.deep.equal([
+      `${LONG}:closeDealBySignal`,
+    ])
+    expect((calls[0].args[4] as { mode: string }).mode).to.equal('split')
   })
 
   it('runs signals for the same pair in arrival order', async () => {

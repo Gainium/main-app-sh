@@ -696,8 +696,16 @@ export class SignalWebhookService {
           true,
           size ? { baseOrderSize: `${size}` } : undefined,
         ]),
+      // The bot's signal close execution (market when unset); the leg
+      // closes the pair's deal that way, the settle below waits for it.
       close: (side) =>
-        host.callLeg(legId(side), 'closeDealBySignal', [pair, true, false]),
+        host.callLeg(legId(side), 'closeDealBySignal', [
+          pair,
+          true,
+          false,
+          null,
+          container.signalSettings?.closeExecution ?? null,
+        ]),
       add: (side, opts) => {
         if (opts.perc !== undefined) {
           return host.callLeg(legId(side), 'addFundsForAllDeals', [

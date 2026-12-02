@@ -11241,6 +11241,12 @@ function createDCABotHelper<
       closeTrigger?: DCACloseTriggerEnum,
       /** Only deals created before this instant (a late close signal). */
       openedBefore?: number,
+      /**
+       * Spec 347: the execution each deal's close uses instead of the stage's
+       * (a Signal Bot's signal close). Limit / chase / split ride the spec 249
+       * requested-execution path, keyed by deal.
+       */
+      execution?: OrderExecution,
     ) {
       if (!this.loadingComplete) {
         this.runAfterLoadingQueue.push(() =>
@@ -11254,6 +11260,7 @@ function createDCABotHelper<
             liquidationPrice,
             closeTrigger,
             openedBefore,
+            execution,
           ),
         )
         return this.handleLog('Loading not complete yet')
@@ -11288,8 +11295,14 @@ function createDCABotHelper<
           active.push({ f: d, settings })
         }
       }
-      const close = (f: FullDeal<ExcludeDoc<Deal>>) =>
-        this.closeDealById(
+      const close = (f: FullDeal<ExcludeDoc<Deal>>) => {
+        if (execution && execution.mode !== 'market') {
+          ;(this.requestedCloseExecution ??= new Map()).set(
+            f.deal._id,
+            execution,
+          )
+        }
+        return this.closeDealById(
           this.botId,
           f.deal._id,
           closeType,
@@ -11302,6 +11315,7 @@ function createDCABotHelper<
           slSource,
           closeTrigger,
         )
+      }
       // Deals whose close needs the extension's approval are asked together,
       // so several deals wait for one deadline, not one each.
       const asked: {
@@ -23403,7 +23417,12 @@ function createDCABotHelper<
       ignoreSettings = false,
       sl = false,
       /** Late close signal: only deals created before this instant. */
-      openedBefore?: number,
+      openedBefore?: number | null,
+      /**
+       * Spec 347: a Signal Bot's signal close execution. Used only with
+       * `ignoreSettings` (a close the signal itself asks for); null = market.
+       */
+      execution?: OrderExecution | null,
     ) {
       this.handleLog(`Close by signal${_symbol ? ` symbol:${_symbol}` : ''}`)
 
@@ -23423,11 +23442,24 @@ function createDCABotHelper<
         if (_symbol && !symbol) {
           return this.handleWarn(`Signal for ${symbol} cannot be passed`)
         }
+        // Spec 347: a signal close with its own execution (market / limit /
+        // chasing limit / split), checked like a manual close's.
+        const requested =
+          ignoreSettings && execution && !validateOrderExecution(execution, 'close')
+            ? execution
+            : undefined
+        if (ignoreSettings && execution && !requested) {
+          this.handleWarn(
+            `Signal close execution ignored (${validateOrderExecution(execution, 'close')}); closing at market`,
+          )
+        }
         this.closeAllDeals(
           // Spec 242 — each stage's own execution. Legacy: the take profit
           // follows closeDealType, the stop loss closes at market.
           ignoreSettings
-            ? CloseDCATypeEnum.closeByMarket
+            ? requested && requested.mode !== 'market'
+              ? CloseDCATypeEnum.closeByLimit
+              : CloseDCATypeEnum.closeByMarket
             : settings.dealCloseCondition === CloseConditionEnum.webhook
               ? closeTypeForStage('tp', settings, 'webhook')
               : settings.dealCloseConditionSL === CloseConditionEnum.webhook
@@ -23440,7 +23472,8 @@ function createDCABotHelper<
           sl,
           undefined,
           DCACloseTriggerEnum.webhook,
-          openedBefore,
+          openedBefore ?? undefined,
+          requested,
         )
       } else {
         // Deliberately ignored (no take profit / stop loss set to close by
@@ -29623,10 +29656,13 @@ function createDCABotHelper<
         return false
       }
       const stage = stageForClose(closeTrigger, slFlag)
-      if (stage === 'close') {
-        // Spec 249 — a manual close the person chose to split. Runs as the
-        // take-profit split (a SELL for a long), with chase or market slices.
-        const requested = this.requestedCloseExecution?.get(dealId)
+      // Spec 249 — a manual close the person chose to split; spec 347 — a
+      // Signal Bot's signal close with its own execution (any trigger).
+      const requestedExecution = this.requestedCloseExecution?.get(dealId)
+      if (stage === 'close' || requestedExecution) {
+        // Runs as the take-profit split (a SELL for a long), with chase or
+        // market slices.
+        const requested = requestedExecution
         if (requested?.mode !== 'split') {
           return false
         }

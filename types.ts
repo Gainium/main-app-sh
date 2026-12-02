@@ -6900,6 +6900,13 @@ export type SignalBotSettings = {
   allowPairs?: string[]
   /** Never these pairs (exchange symbols). */
   blockPairs?: string[]
+  /**
+   * How a close the signal asks for is executed (a strategy going flat, the
+   * close half of a reversal, a full exit action). Absent = market, as before.
+   * The bot's own take profit and stop loss use the legs' tpExecution /
+   * slExecution.
+   */
+  closeExecution?: OrderExecution | null
 }
 
 export type SignalLogOutcome =

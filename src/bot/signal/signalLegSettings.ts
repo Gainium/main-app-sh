@@ -17,8 +17,13 @@ import {
   type CreateDCABotInput,
   type Currency,
   type ExchangeEnum,
+  type OrderExecution,
   type SignalBotSettings,
 } from '../../../types'
+import {
+  validateOrderExecution,
+  type ExecutionStage,
+} from '../dca/orderExecution'
 import { DEFAULT_MAX_SIGNAL_AGE_SEC } from './signalPayload'
 
 /** The Signal Bot form (GraphQL `signalBotSettingsInput`). */
@@ -37,6 +42,66 @@ export type SignalBotLegInput = {
   leverage?: number
   marginType?: BotMarginTypeEnum
   profitCurrency?: Currency
+  /** Spec 242: how the entry is executed. Overrides `startOrderType`. */
+  entryExecution?: OrderExecution | null
+  /** Spec 242: how the bot's own take profit closes the deal. */
+  tpExecution?: OrderExecution | null
+  /** Spec 242: how the bot's own stop loss closes the deal. */
+  slExecution?: OrderExecution | null
+}
+
+/**
+ * An execution from GraphQL with its unset (null) fields dropped, so the
+ * stored object holds only what the mode uses. null / undefined pass through.
+ */
+export function cleanExecution(value: unknown): OrderExecution | null | undefined {
+  if (value === undefined || value === null) return value as null | undefined
+  if (typeof value !== 'object' || Array.isArray(value)) {
+    return value as OrderExecution
+  }
+  const out: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (v !== null && v !== undefined && k !== '__typename') out[k] = v
+  }
+  return out as unknown as OrderExecution
+}
+
+/**
+ * Modes a Signal Bot stage accepts. The entry and the signal close start on
+ * a signal (nothing rests beforehand): every mode. The bot's take profit is
+ * a price level (no chase: a resting limit already gets that price); a stop
+ * loss never rests (no limit). Mirrors the dashboard's execution block.
+ */
+const SIGNAL_STAGE_MODES: Record<
+  'entry' | 'tp' | 'sl' | 'close',
+  OrderExecution['mode'][]
+> = {
+  entry: ['market', 'limit', 'chase', 'split'],
+  tp: ['market', 'limit', 'split'],
+  sl: ['market', 'chase', 'split'],
+  close: ['market', 'limit', 'chase', 'split'],
+}
+
+const STAGE_NAMES = {
+  entry: 'Entry execution',
+  tp: 'Take profit execution',
+  sl: 'Stop loss execution',
+  close: 'Signal close execution',
+} as const
+
+/** Why a Signal Bot stage's execution cannot be saved, or undefined. */
+export function signalExecutionError(
+  stage: 'entry' | 'tp' | 'sl' | 'close',
+  value: unknown,
+): string | undefined {
+  const clean = cleanExecution(value)
+  if (clean === undefined || clean === null) return undefined
+  const error = validateOrderExecution(clean, stage as ExecutionStage)
+  if (error) return `${STAGE_NAMES[stage]}: ${error}`
+  if (!SIGNAL_STAGE_MODES[stage].includes(clean.mode)) {
+    return `${STAGE_NAMES[stage]}: ${clean.mode} is not available (use ${SIGNAL_STAGE_MODES[stage].join(', ')})`
+  }
+  return undefined
 }
 
 /** GraphQL `signalBotInput`. */
@@ -79,6 +144,12 @@ export function signalBotInputError(input: SignalBotInput): string | undefined {
   }
   const maxError = maxOpenDealsError(s.maxNumberOfOpenDeals)
   if (maxError) return maxError
+  const executionError =
+    signalExecutionError('entry', s.entryExecution) ??
+    signalExecutionError('tp', s.tpExecution) ??
+    signalExecutionError('sl', s.slExecution) ??
+    signalExecutionError('close', input.signalSettings?.closeExecution)
+  if (executionError) return executionError
   for (const k of ['quoteFilter', 'allowPairs', 'blockPairs'] as const) {
     const v = input.signalSettings?.[k]
     if (v !== undefined && v !== null && !Array.isArray(v)) {
@@ -151,6 +222,24 @@ export function resolveSignalSettings(
     quoteFilter: cleanList(pick('quoteFilter', [])).map((q) => q.toUpperCase()),
     allowPairs: cleanList(pick('allowPairs', [])),
     blockPairs: cleanList(pick('blockPairs', [])),
+    // Absent = market (what every signal close did before it was settable).
+    closeExecution: cleanExecution(pick('closeExecution', null)) ?? null,
+  }
+}
+
+/**
+ * The legacy entry fields that stand for an entry execution, so the engine's
+ * order-type and re-pricing reads agree with it (as the bot form writes them).
+ */
+export function legacyEntryFields(e: OrderExecution) {
+  const isMarket =
+    e.mode === 'market' || (e.mode === 'split' && e.sliceMode === 'market')
+  const timeout = e.mode === 'market' ? 0 : (e.timeoutSec ?? 0)
+  return {
+    startOrderType: isMarket ? OrderTypeEnum.market : OrderTypeEnum.limit,
+    notUseLimitReposition: e.mode === 'limit',
+    useLimitTimeout: timeout > 0,
+    limitTimeout: timeout > 0 ? `${timeout}` : '0',
   }
 }
 
@@ -164,6 +253,9 @@ export function buildSignalLegSettings(
   const useTp = !!s.useTp && +(s.tpPerc ?? '') > 0
   const useSl = !!s.useSl && Math.abs(+(s.slPerc ?? '')) > 0
   const futures = !!s.futures
+  const entryExecution = cleanExecution(s.entryExecution)
+  const tpExecution = cleanExecution(s.tpExecution)
+  const slExecution = cleanExecution(s.slExecution)
   return {
     name: input.name.trim(),
     pair: pairs,
@@ -180,6 +272,21 @@ export function buildSignalLegSettings(
     baseOrderSize: `${s.baseOrderSize}`,
     orderSizeType: s.orderSizeType ?? OrderSizeTypeEnum.quote,
     startOrderType: s.startOrderType ?? OrderTypeEnum.market,
+    // Spec 242 execution blocks, with the legacy fields that stand for them.
+    ...(entryExecution
+      ? { entryExecution, ...legacyEntryFields(entryExecution) }
+      : {}),
+    ...(tpExecution
+      ? {
+          tpExecution,
+          // A percentage take profit: market, else a resting limit.
+          closeOrderType:
+            tpExecution.mode === 'market'
+              ? OrderTypeEnum.market
+              : OrderTypeEnum.limit,
+        }
+      : {}),
+    ...(slExecution ? { slExecution } : {}),
     startCondition: StartConditionEnum.tradingviewSignals,
     maxNumberOfOpenDeals: resolveMaxOpenDeals(s.maxNumberOfOpenDeals),
     // The engine enforces max deals per pair only with useMulti on.
