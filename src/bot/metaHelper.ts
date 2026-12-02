@@ -324,7 +324,9 @@ class MetaBot<Schema extends HedgeBotSchema, T extends CleanMainBot> {
       }
     }
 
-    this.updateBotData({ status })
+    // `statusAt` dates the start, so a Signal Bot side that never came up can
+    // be told from one still starting (signal/legProblem.ts).
+    this.updateBotData({ status, statusAt: Date.now() })
     if (
       status === BotStatusEnum.closed &&
       closeType !== CloseDCATypeEnum.leave

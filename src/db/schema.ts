@@ -3598,6 +3598,8 @@ const hedgeDcaBotSchema = new Schema<HedgeBotSchema>({
     symbol: String,
   },
   unreadProblems: Number,
+  // When `status` last changed (ms); dates a Signal Bot leg's failed start.
+  statusAt: Number,
   ...CreatedUpdated,
 })
 

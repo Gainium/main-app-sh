@@ -6850,6 +6850,19 @@ export interface HedgeBotSchema
   lastSignal?: SignalBotLastSignal
   /** Signal Bot: refused / failed / partial signals since the log was last seen. */
   unreadProblems?: number
+  /** When `status` last changed (ms). Signal Bot: dates a leg's failed start. */
+  statusAt?: number
+}
+
+/**
+ * Signal Bot: one side is not running while the bot is (spec 347). Derived on
+ * read, never stored. `side` is `both` when neither side runs.
+ */
+export type SignalLegProblem = {
+  side: 'long' | 'short' | 'both'
+  status: string
+  reason: string
+  at?: number
 }
 
 export type SignalBotLastSignal = {

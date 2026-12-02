@@ -3790,6 +3790,13 @@ export const BotSchema = /* GraphQL */ `
     reason: String
     data: Boolean
   }
+  # Spec 347: side = long | short | both; status = the side's own status.
+  type signalLegProblem {
+    side: String
+    status: String
+    reason: String
+    at: Float
+  }
   type signalLastSignal {
     at: Float
     outcome: String
@@ -4561,6 +4568,8 @@ export const BotSchema = /* GraphQL */ `
     lastSignal: signalLastSignal
     # Refused / failed / partial signals since markSignalLogSeen.
     unreadProblems: Int
+    # A side of a running Signal Bot that is not running (null when none).
+    legProblem: signalLegProblem
   }
   type fullComboBot {
     # Closed-deal fees + slippage in the bot's main quote asset (spec 050 §5.1).

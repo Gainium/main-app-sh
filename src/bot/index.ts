@@ -53,6 +53,7 @@ import {
   type SignalWebhookData,
   type SignalWebhookHost,
 } from './signal/signalWebhook'
+import { findLegProblem, legProblemOf } from './signal/legProblem'
 import { buyDialogEventsFor } from './buyDialogEvent'
 import {
   isStoppedForNewDeals,
@@ -5203,6 +5204,50 @@ class Bot<T extends UserSchema = UserSchema> {
     )
     await withProfitToday(BotType.hedgeDca, userId, result)
     return token === 'demo' ? redactBotListResult(result) : result
+  }
+
+  /**
+   * Spec 347: a side of a running Signal Bot that is not running, with the
+   * newest warning/error bot message since the bot's last start as its reason.
+   * Undefined for hedge bots and healthy Signal Bots.
+   */
+  private async signalLegProblem(container: {
+    _id?: unknown
+    userId?: string
+    kind?: string
+    status?: string
+    statusAt?: number
+    bots?: { _id?: unknown; settings?: { strategy?: string }; status?: string; statusReason?: string }[]
+  }) {
+    if (container.kind !== 'signal') return undefined
+    const finding = findLegProblem({
+      status: container.status,
+      statusAt: container.statusAt,
+      legs: (container.bots ?? []).map((b) => ({
+        strategy: b.settings?.strategy,
+        status: b.status,
+        statusReason: b.statusReason,
+      })),
+    })
+    if (!finding) return null
+    const ids = [container._id, ...(container.bots ?? []).map((b) => b._id)]
+      .filter(Boolean)
+      .map((id) => `${id}`)
+    const res = await this.botMessageDb.readData(
+      {
+        userId: container.userId,
+        botId: { $in: ids },
+        type: { $in: [MessageTypeEnum.error, MessageTypeEnum.warning] },
+        isDeleted: { $ne: true },
+        ...(container.statusAt ? { time: { $gte: container.statusAt } } : {}),
+      } as any,
+      { message: 1, time: 1 },
+      { sort: { time: -1 } },
+    )
+    return legProblemOf(
+      finding,
+      res.status === StatusEnum.ok ? res.data.result : undefined,
+    )
   }
 
   /** Spec 347: is `id` one of this user's Signal Bots? */
@@ -14858,12 +14903,14 @@ class Bot<T extends UserSchema = UserSchema> {
       ),
       dealsInBot: shortBot.deals,
     }
+    const legProblem = await this.signalLegProblem(findBotRequest.data.result)
     return {
       status: StatusEnum.ok,
       reason: null,
       data: {
         ...convertHedgeComboBotToArray(findBotRequest.data.result),
         bots: [long, short],
+        ...(legProblem !== undefined ? { legProblem } : {}),
       },
     }
   }
@@ -15293,10 +15340,17 @@ class Bot<T extends UserSchema = UserSchema> {
       total =
         counted.status === StatusEnum.ok ? counted.data.result : result.length
     }
+    // Spec 347: Signal Bots carry the side that is not running, if any.
+    const legProblems =
+      kind === 'signal'
+        ? await Promise.all(result.map((d) => this.signalLegProblem(d)))
+        : []
     return {
       status: StatusEnum.ok,
       reason: null,
-      data: result.map((d) => {
+      data: result.map((d, i) => {
+        const legProblem =
+          legProblems[i] !== undefined ? { legProblem: legProblems[i] } : {}
         const longBot = d.bots.find(
           (b) => b.settings.strategy === StrategyEnum.long,
         )
@@ -15306,6 +15360,7 @@ class Bot<T extends UserSchema = UserSchema> {
         if (!longBot || !shortBot) {
           return {
             ...convertHedgeComboBotToArray(d),
+            ...legProblem,
           }
         }
         const long = {
@@ -15316,7 +15371,12 @@ class Bot<T extends UserSchema = UserSchema> {
           ...convertComboBotToArray(shortBot),
           dealsInBot: shortBot.deals,
         }
-        return { ...d, ...convertHedgeComboBotToArray(d), bots: [long, short] }
+        return {
+          ...d,
+          ...convertHedgeComboBotToArray(d),
+          bots: [long, short],
+          ...legProblem,
+        }
       }),
       total,
     }
