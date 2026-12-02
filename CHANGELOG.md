@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.137.7] - 2026-12-02
+
+### Fixed
+
+- Combo bots: when a safety order that part-filled is cancelled by the deal's close, the leftover coins are now sold at the amount it filled, not the order's full planned size
+
 ## [1.137.6] - 2026-12-02
 
 ### Fixed
