@@ -95,6 +95,7 @@ type Raised = {
   warns: string[]
   reads: number
   cancels: number
+  rearmed: string[]
 }
 
 /**
@@ -115,6 +116,7 @@ const buildBot = (opts: {
     warns: [],
     reads: 0,
     cancels: 0,
+    rearmed: [],
   }
   const deal = {
     deal: {
@@ -224,6 +226,14 @@ const buildBot = (opts: {
     deal.deal.status = DCADealStatusEnum.open
   }
   bot.armCanceledBaseEntryDealCancel = () => undefined
+  bot.armBaseRepositionTick = (
+    _timer: unknown,
+    _dealId: string,
+    _symbol: string,
+    clientOrderId: string,
+  ) => raised.rearmed.push(clientOrderId)
+  // Spec 178's deferred re-send is not under test.
+  bot.scheduleCancelRetry = () => undefined
   bot.emit = () => true
   bot.handleLog = () => undefined
   bot.handleDebug = () => undefined
@@ -318,5 +328,86 @@ describe('a reposition cancel that loses the stream-reported fill (spec 217)', f
     const report = streamReport()
     await bot.processCanceledOrder(report, report.updateTime, false)
     expect(bot.repositionCancelReports?.size ?? 0).to.equal(0)
+  })
+})
+
+describe('a reposition cancel the venue refuses (spec 351)', function () {
+  this.timeout(30_000)
+
+  before(function () {
+    this.timeout(180000)
+    Helper = loadModule('../dcaHelper').default()
+  })
+
+  const expectKeptAndReasked = (bot: any) => {
+    const raised = bot.raised as Raised
+    expect(raised.cancels).to.equal(1)
+    expect(raised.replaced, 'no second base order').to.equal(0)
+    expect(raised.booked).to.have.length(0)
+    expect(
+      bot.orders.get(CLIENT_ORDER_ID)?.status,
+      'the old order is still tracked as resting',
+    ).to.equal('NEW')
+    expect(raised.rearmed, 'the next tick asks again').to.deep.equal([
+      CLIENT_ORDER_ID,
+    ])
+    expect(bot.repositionCancelReports?.size ?? 0).to.equal(0)
+    expect(bot.repositionCancelRefusals?.size ?? 0).to.equal(0)
+  }
+
+  it('§4.1 a generic refusal: keep the order, re-arm the tick, place nothing', async () => {
+    const bot = buildBot({
+      cancel: { refused: 'Service Unavailable' },
+      laterAnswer: ['NEW', '0'],
+      report: false,
+    })
+    await tick(bot)
+    expectKeptAndReasked(bot)
+  })
+
+  it('§4.1 a rate-limit refusal: keep the order, re-arm the tick, place nothing', async () => {
+    const bot = buildBot({
+      cancel: { refused: 'Too many requests' },
+      laterAnswer: ['NEW', '0'],
+      report: false,
+    })
+    await tick(bot)
+    expectKeptAndReasked(bot)
+  })
+
+  it('§4.2 the next tick, whose cancel the venue accepts, re-places once', async () => {
+    const bot = buildBot({
+      cancel: { refused: 'Service Unavailable' },
+      laterAnswer: ['CANCELED', '0'],
+      report: false,
+    })
+    await tick(bot)
+    bot.exchange.cancelOrder = async () => {
+      bot.raised.cancels += 1
+      return {
+        status: StatusEnum.ok,
+        reason: '',
+        data: venueRow('CANCELED', '0'),
+      }
+    }
+    await tick(bot)
+    const raised = bot.raised as Raised
+    expect(raised.cancels).to.equal(2)
+    expect(raised.replaced, 'exactly one new base order').to.equal(1)
+    expect(raised.booked).to.have.length(0)
+    expect(bot.orders.has(CLIENT_ORDER_ID), 'the old row is dropped').to.equal(
+      false,
+    )
+  })
+
+  it('§4.3 a refusal while the stream reports the fill still opens on it (spec 217)', async () => {
+    const bot = buildBot({
+      cancel: { refused: 'Service Unavailable' },
+      laterAnswer: ['CANCELED', '0'],
+      report: true,
+    })
+    await tick(bot)
+    expectBookedOnStreamFill(bot)
+    expect(bot.raised.rearmed).to.have.length(0)
   })
 })

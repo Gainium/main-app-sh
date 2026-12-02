@@ -1523,6 +1523,12 @@ function createDCABotHelper<
      * stream delivered one that states a fill meanwhile. Spec 217 §4.1.
      */
     repositionCancelReports: Map<string, Order | undefined> = new Map()
+    /**
+     * Base rows whose reposition cancel the venue refused (a generic refusal,
+     * a rate limit or a lockout), recorded by `noteCancelRefused` while the
+     * arm's cancel is in flight. Spec 351 §4.1.
+     */
+    repositionCancelRefusals?: Set<string>
     /** Trailing guard mode as last read from Redis, and when. */
     trailingGuardModeRead: { mode: TrailingGuardMode; at: number } | null = null
     /** When each deal's trailing lag was last reported, to rate-limit it. */
@@ -1740,6 +1746,16 @@ function createDCABotHelper<
      */
     protected override cancelRetryWanted(order: Order) {
       return !!order.dealId && !this.getDeal(`${order.dealId}`)
+    }
+
+    /**
+     * Record a refused cancel of a base row the reposition arm is cancelling,
+     * so the arm keeps that order instead of placing a second one. Spec 351.
+     */
+    protected override noteCancelRefused(order: Order, _reason: string) {
+      if (this.repositionCancelReports?.has(order.clientOrderId)) {
+        ;(this.repositionCancelRefusals ??= new Set()).add(order.clientOrderId)
+      }
     }
 
     /** A deferred cancel re-send found the order filled: a late fill. Spec `180`. */
@@ -13647,6 +13663,7 @@ function createDCABotHelper<
             this.repositionCancelReports ??= new Map()
             this.repositionCancelReports.set(find.clientOrderId, undefined)
             let reported: Order | undefined
+            let refused = false
             try {
               const cancelBase = await this.cancelOrderOnExchange(find)
               // A cancel that raced a fill ends the way a settle does, so the
@@ -13705,6 +13722,9 @@ function createDCABotHelper<
             } finally {
               reported = this.repositionCancelReports.get(find.clientOrderId)
               this.repositionCancelReports.delete(find.clientOrderId)
+              refused = !!this.repositionCancelRefusals?.delete(
+                find.clientOrderId,
+              )
             }
             // The answer booked nothing — it stated no fill, still listed the
             // order live, or the cancel failed — but the venue reported the
@@ -13716,6 +13736,33 @@ function createDCABotHelper<
               this.getDeal(find.dealId)?.deal.status === DCADealStatusEnum.start
             ) {
               return await this.settlePartialBaseEntry(reported, find.dealId)
+            }
+            // The venue refused the cancel, so the order is still resting
+            // there and can still fill. A new base order on top of it would be
+            // a second entry. Keep it tracked and ask again on the next tick,
+            // as spec 350 §4.1 does for an order still listed live. Spec 351.
+            if (
+              refused &&
+              find.dealId &&
+              this.getDeal(find.dealId)?.deal.status === DCADealStatusEnum.start
+            ) {
+              if (!this.getOrderFromMap(find.clientOrderId)) {
+                this.setOrder(find)
+              }
+              this.handleLog(
+                `${id} cancel refused by the exchange. Keeping it and asking again before placing a new base order`,
+              )
+              const dealTimer = this.dealTimersMap.get(find.dealId)
+              if (dealTimer) {
+                this.armBaseRepositionTick(
+                  dealTimer,
+                  find.dealId,
+                  symbol,
+                  find.clientOrderId,
+                )
+                this.dealTimersMap.set(find.dealId, dealTimer)
+              }
+              return
             }
             if (deal?.deal.status === DCADealStatusEnum.start) {
               this.placeBaseOrder(
