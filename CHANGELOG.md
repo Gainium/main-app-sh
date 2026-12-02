@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.138.2] - 2026-12-02
+
+### Fixed
+
+- A repositioned limit base order is no longer placed again while the exchange still lists the cancelled one as live; the bot keeps tracking it and books its fill, or re-places once the exchange ends it unfilled
+
 ## [1.138.1] - 2026-12-02
 
 ### Fixed
