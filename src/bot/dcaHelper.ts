@@ -567,6 +567,7 @@ import {
   notEnoughBalanceNewDeal,
   orderBelowExchangeMin,
   newDealAgainstOpposingPosition,
+  newDealSharesOneWayPosition,
   safetyOrderAgainstOpposingPosition,
   tokenRatioChangeHold,
   newDealNearDelivery,
@@ -598,6 +599,11 @@ import {
   unsoldBaseProfit,
   unsoldRemainderMessage,
 } from './dca/closeSweepShortfall'
+import {
+  closeFoundLessPositionMessage,
+  netPositionSize,
+  sharedOneWayPositionWarning,
+} from './dca/sharedSymbolPosition'
 
 export type PercentileResult = {
   percentile?: number
@@ -4790,6 +4796,11 @@ function createDCABotHelper<
             undefined
           // Spec `267`: base a short close leaves unsold, stamped on the deal.
           let unsoldBase: number | undefined
+          // A futures sweep refused as "no position to close": the deal held
+          // more than the exchange did. Reported after the close below.
+          let missingPosition:
+            | { missing: number; venue: number | null }
+            | undefined
           const preLedger = findDeal.deal.currentBalances
           // Spec `238`: the position includes fills still queued for booking.
           const preQueued = this.queuedEntryFills(dealId)
@@ -4874,6 +4885,31 @@ function createDCABotHelper<
             const lockedByOthers = shortfall?.kind === 'locked'
             if (sweep && shortfall?.kind === 'unsold') {
               unsoldBase = sweep.qty
+            }
+            // Futures: the venue says the rest of the position is already
+            // gone while the books still hold it. The close still books as
+            // before (the coins are not on the account to sell), but it is a
+            // reconciliation alarm, not a silent close: on a one-way account
+            // another bot or a manual close took part of a shared position.
+            if (
+              sweep &&
+              refusal &&
+              this.futures &&
+              this.isPositionAlreadyClosedReason(refusal)
+            ) {
+              const probe = await this.readVenuePositionProbe(
+                findDeal.deal.symbol.symbol,
+              )
+              missingPosition = {
+                missing: sweep.qty,
+                venue:
+                  probe?.kind === 'positions'
+                    ? netPositionSize(
+                        probe.positions,
+                        findDeal.deal.symbol.symbol,
+                      )
+                    : null,
+              }
             }
             if (
               sweep &&
@@ -5401,6 +5437,20 @@ function createDCABotHelper<
                 baseAsset: findDeal.deal.symbol.baseAsset,
                 sold: qty,
                 unsold: unsoldBase,
+              }),
+            )
+          }
+          if (missingPosition) {
+            await this.reportCloseShortfall(
+              findDeal.deal,
+              closeFoundLessPositionMessage({
+                dealId,
+                symbol: findDeal.deal.symbol.symbol,
+                baseAsset: findDeal.deal.symbol.baseAsset,
+                booked: this.math.round(qty + missingPosition.missing, 12),
+                sold: qty,
+                missing: missingPosition.missing,
+                venue: missingPosition.venue,
               }),
             )
           }
@@ -21632,6 +21682,7 @@ function createDCABotHelper<
         (await this.hasOpposingBotOnSymbol(symbol))
       if (!heldSide && !unreadable) {
         this.standingConditionLatch.clear(key)
+        await this.warnNewDealSharesOneWayPosition(symbol, side)
         return false
       }
       const message = heldSide
@@ -21677,6 +21728,44 @@ function createDCABotHelper<
         )
       }
       return true
+    }
+
+    /**
+     * Warn, never refuse, when a new deal opens on a pair where another bot of
+     * this user holds an open deal of the SAME direction on this one-way
+     * futures account (`sharedSymbolPosition.ts`). Both deals share one net
+     * position on the exchange, so one bot's close, or a manual one, can take
+     * coins the other bot still has on its books. Reported once per re-arm
+     * window; cleared when no such deal is open. Best-effort: the holder
+     * lookup never throws.
+     */
+    protected async warnNewDealSharesOneWayPosition(
+      symbol: string,
+      side: NetSide,
+    ): Promise<void> {
+      const key = standingConditionKey(newDealSharesOneWayPosition, symbol)
+      const holder = await this.findOpposingDealHolder(
+        symbol,
+        this.isLong ? StrategyEnum.long : StrategyEnum.short,
+      )
+      if (!holder) {
+        this.standingConditionLatch.clear(key)
+        return
+      }
+      const message = sharedOneWayPositionWarning({ symbol, side, holder })
+      this.handleLog(message)
+      if (this.standingConditionLatch.shouldReport(key, +new Date())) {
+        this.botEventDb.createData({
+          userId: this.userId,
+          botId: this.botId,
+          event: 'Bot warning',
+          botType: this.botType,
+          description: `Warning: ${message}`,
+          paperContext: !!this.data?.paperContext,
+          symbol,
+          type: MessageTypeEnum.warning,
+        })
+      }
     }
 
     /**

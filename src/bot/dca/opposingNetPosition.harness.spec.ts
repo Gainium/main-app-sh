@@ -427,7 +427,11 @@ describe('one-way futures: opposite-direction deals share one net position (spec
         venue: { kind: 'positions', positions: [] },
       })
       await bot.refuseNewDealAgainstOpposingPosition(PAIR)
-      expect(bot.holderStrategies).to.deep.equal([StrategyEnum.long])
+      // Then, not refused, its own direction for the shared-position warning.
+      expect(bot.holderStrategies).to.deep.equal([
+        StrategyEnum.long,
+        StrategyEnum.short,
+      ])
     })
 
     it('no deal holder, venue net opposite: refused', async () => {

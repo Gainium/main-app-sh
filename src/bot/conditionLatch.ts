@@ -126,6 +126,14 @@ export const newDealNearDelivery = 'newDealNearDelivery'
 export const newDealAgainstOpposingPosition = 'newDealAgainstOpposingPosition'
 
 /**
+ * A new deal opened on a pair where another bot of this user already holds a
+ * deal of the SAME direction on the same one-way futures account. A warning,
+ * never a refusal: both deals share one net position on the exchange. Standing
+ * until the other deal closes. Keyed by PAIR.
+ */
+export const newDealSharesOneWayPosition = 'newDealSharesOneWayPosition'
+
+/**
  * Spec 285: a safety order held because this one-way futures account holds
  * (or may hold) the opposite direction on the pair. Standing until that
  * position or deal closes. Keyed by PAIR.
