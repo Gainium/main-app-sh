@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.137.8] - 2026-12-02
+
+### Fixed
+
+- Revert "fix(main-app): The hold that withholds closing grid levels refused because"
+
 ## [1.137.7] - 2026-12-02
 
 ### Fixed
