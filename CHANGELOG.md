@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.139.0] - 2026-12-02
+
+### Added
+
+- Signal Bots: entry, take profit and stop loss execution (market, limit, chasing limit, split) and a signal close execution for closes the signal asks for
+
 ## [1.138.5] - 2026-12-02
 
 ### Fixed
