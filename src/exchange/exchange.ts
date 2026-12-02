@@ -524,10 +524,17 @@ class Exchange extends AbstractExchange {
        * definitively instead of only for the recent window.
        */
       since?: number
+      /**
+       * Ask once: no transport ladder and no `handleError` re-drive. For
+       * read-only callers that pace and back off on their own — the two
+       * ladders compose, so one refused lookup otherwise becomes dozens of
+       * calls on an account the venue is already rate-limiting.
+       */
+      noAutoRetry?: boolean
     },
     timeProfile = this.getEmptyTimeProfile('getOrder'),
   ): Promise<BaseReturn<CommonOrder>> {
-    const { newClientOrderId, symbol, since } = data
+    const { newClientOrderId, symbol, since, noAutoRetry } = data
     const result = await this.apiCall<CommonOrder>(
       {
         endpoint: 'order',
@@ -538,9 +545,25 @@ class Exchange extends AbstractExchange {
           ...(since !== undefined ? { since } : {}),
         },
         isPrivate: true,
+        ...(noAutoRetry ? { noAutoRetry: true } : {}),
       },
       timeProfile,
-    ).catch(this.handleError(this.getOrder, data, timeProfile))
+    ).catch(
+      noAutoRetry
+        ? // `handleError`'s terminal branch only, as in `sendOpenOrder`
+          async (
+            e: Error & { response?: { data?: { message: string } } },
+          ): Promise<{
+            data: BaseReturn<CommonOrder>
+            timeProfile: ExchangeRequestTimeProfile
+          }> => ({
+            data: this.returnBad()(
+              new Error(e?.response?.data?.message || e?.message),
+            ) as BaseReturn<CommonOrder>,
+            timeProfile,
+          })
+        : this.handleError(this.getOrder, data, timeProfile),
+    )
     this.saveTimeProfile(result.timeProfile)
     return result.data
   }

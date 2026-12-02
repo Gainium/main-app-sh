@@ -55,6 +55,8 @@ export interface Exchange {
     newClientOrderId: string
     /** Placement time (ms); optional hint for time-windowed venue history. */
     since?: number
+    /** Ask once, no automatic retry (see `Exchange#getOrder`). */
+    noAutoRetry?: boolean
   }): Promise<BaseReturn<CommonOrder>>
   cancelOrder({
     symbol,
@@ -435,6 +437,8 @@ abstract class AbsctractExchange implements Exchange {
     newClientOrderId: string
     /** Placement time (ms); optional hint for time-windowed venue history. */
     since?: number
+    /** Ask once, no automatic retry (see `Exchange#getOrder`). */
+    noAutoRetry?: boolean
   }): Promise<BaseReturn<CommonOrder>>
   /** Cancel order
    * @param {string} options.symbol pair
