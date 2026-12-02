@@ -1,3 +1,4 @@
+import { fromBacktesterDcaType } from '../../backtesterDcaType'
 import ExchangeChooser from '../../../exchange/exchangeChooser'
 import AbstractExchange from '../../../exchange'
 import DCABackteser from './dca'
@@ -215,6 +216,7 @@ class BacktestWrapper {
       exchangeUUID: this.data.data.exchangeUUID,
       settings: {
         ...backtestSettings,
+        type: fromBacktesterDcaType(backtestSettings.type),
         stopStatus:
           backtestSettings.stopStatus === 'monitoring'
             ? BotStatusEnum.monitoring

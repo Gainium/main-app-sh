@@ -387,7 +387,6 @@ components:
               enum:
                 - regular
                 - terminal
-                - trigger
               example: regular
             orderSizeType:
               type: string

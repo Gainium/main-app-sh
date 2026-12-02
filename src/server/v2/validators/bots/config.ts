@@ -2206,7 +2206,8 @@ export const dcaBotSchemaConfig: Record<
   },
   type: {
     validators: [ValidatorsEnum.shouldBeValidEnumValue],
-    enum: Object.values(DCATypeEnum),
+    // Spec 347: Signal Bot legs are created only through their Signal Bot.
+    enum: Object.values(DCATypeEnum).filter((t) => t !== DCATypeEnum.signal),
   },
   useNoOverlapDeals: { validators: [ValidatorsEnum.shouldBeBoolean] },
   minimumDeviation: {

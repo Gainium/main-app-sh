@@ -45,6 +45,7 @@ import type {
   FxRateDaySchema,
   MigrationSchema,
   HedgeBotSchema,
+  SignalLogSchema,
   GlobalVariablesSchema,
   BrokerCodesSchema,
   HedgeComboBacktestingResult,
@@ -3581,6 +3582,34 @@ const hedgeDcaBotSchema = new Schema<HedgeBotSchema>({
     dealCloseConditionSL: { type: String, enum: CloseConditionEnum },
   },
   cost: Number,
+  // Spec 347: `signal` = a Signal Bot container.
+  kind: { type: String, enum: ['hedge', 'signal'] },
+  signalSettings: {
+    allowShort: Boolean,
+    openOnReconcile: Boolean,
+    reverseOnOpposite: Boolean,
+    maxSignalAgeSec: Number,
+    sizeFromSignal: Boolean,
+  },
+  ...CreatedUpdated,
+})
+
+/** Spec 347: one row per Signal Bot signal, kept 30 days. */
+const signalLog = new Schema<SignalLogSchema>({
+  botId: String,
+  userId: String,
+  paperContext: Boolean,
+  symbol: String,
+  mode: String,
+  action: String,
+  signalId: String,
+  payloadSummary: String,
+  plan: [String],
+  outcome: String,
+  reason: String,
+  receivedAt: Number,
+  finishedAt: Number,
+  expireAt: Date,
   ...CreatedUpdated,
 })
 
@@ -3974,6 +4003,12 @@ export const registerIndexes = () => {
   hedgeDcaBotSchema.index({ userId: 1, status: 1, created: -1 })
   hedgeDcaBotSchema.index({ userId: 1, created: -1 })
   hedgeDcaBotSchema.index({ uuid: 1 })
+  // Spec 347: the bot page reads a Signal Bot's log newest first; rows expire
+  // 30 days after they were written.
+  signalLog.index({ botId: 1, receivedAt: -1 })
+  // The invariant sentinel's entry point (specs/347.invariants.json).
+  signalLog.index({ receivedAt: -1 })
+  signalLog.index({ expireAt: 1 }, { expireAfterSeconds: 0 })
 
   dcaDealSchema.index({ userId: 1 })
   dcaDealSchema.index({ botId: 1 })
@@ -4204,6 +4239,7 @@ const schema = {
   hedgeDcaBacktest: hedgeDCABacktestingResult,
   snapshotsPerExchange: snapshotsPerExchangeSchema,
   streamWatchdogConfig,
+  signalLog,
 }
 
 export default schema

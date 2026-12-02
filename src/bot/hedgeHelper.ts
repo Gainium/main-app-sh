@@ -81,6 +81,9 @@ function createHedgeBotHelper<
     }
 
     private setTpSlTimer() {
+      // Spec 347: a Signal Bot has no hedge-wide TP/SL; its exits are the
+      // legs' own deal TP/SL and the strategy's signals.
+      if (this.data?.kind === 'signal') return
       if (
         this.data?.sharedSettings?.useSl ||
         this.data?.sharedSettings?.useTp

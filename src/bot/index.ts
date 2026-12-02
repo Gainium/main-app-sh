@@ -33,6 +33,21 @@ import { isPaper } from '../utils'
 import utils from '../utils'
 import { CLOSE_SETTLE, awaitDealsClosed } from './closeSettle'
 import { parseSignalDealOverrides } from './signalDealOverrides'
+import {
+  buildSignalLegSettings,
+  resolveSignalSettings,
+  signalBotInputError,
+  type SignalBotInput,
+} from './signal/signalLegSettings'
+import {
+  SignalWebhookService,
+  isSignalAction,
+  signalRoutingRefusal,
+  type SignalContainer,
+  type SignalLeg,
+  type SignalWebhookData,
+  type SignalWebhookHost,
+} from './signal/signalWebhook'
 import { buyDialogEventsFor } from './buyDialogEvent'
 import {
   isStoppedForNewDeals,
@@ -114,6 +129,10 @@ import {
   DCADealsSettings,
   DCADealStatusEnum,
   DCATypeEnum,
+  ClearDCABotSchema,
+  signalWebhookActions,
+  type SignalBotSettings,
+  type HedgeBotKind,
   ExchangeEnum,
   InitialPriceFromEnum,
   OrderExecution,
@@ -205,6 +224,7 @@ import {
   hedgeComboBotDb,
   hedgeDCABotDb,
   minigridDb,
+  signalLogDb,
   orderDb,
   pairDb,
   transactionDb,
@@ -375,6 +395,8 @@ const implementedWebhookActions: WebhookActionEnum[] = [
   WebhookActionEnum.addFunds,
   WebhookActionEnum.reduceFunds,
   WebhookActionEnum.changePairs,
+  // Spec 347: Signal Bot containers only (see `signalRoutingRefusal`).
+  ...signalWebhookActions,
 ]
 
 /**
@@ -2700,6 +2722,9 @@ class Bot<T extends UserSchema = UserSchema> {
         {
           $match: {
             userId,
+            // Spec 347: Signal Bots are counted apart from hedge bots.
+            //@ts-ignore
+            kind: { $ne: 'signal' },
             //@ts-ignore
             isDeleted: { $ne: true },
             //@ts-ignore
@@ -4205,6 +4230,14 @@ class Bot<T extends UserSchema = UserSchema> {
     paperContext: boolean,
     cb?: () => Promise<unknown>,
   ) {
+    // Spec 347: a Signal Bot leg is created only inside its Signal Bot.
+    if (_settings?.type === DCATypeEnum.signal) {
+      return {
+        status: StatusEnum.notok as const,
+        reason: 'Signal Bots are created with createSignalBot',
+        data: null,
+      }
+    }
     const preparedBot = await this.prepareDCABot(
       userId,
       _settings,
@@ -4847,12 +4880,31 @@ class Bot<T extends UserSchema = UserSchema> {
       sharedSettings?: HedgeBotSettings
     },
     paperContext: boolean,
+    /** Spec 347: a Signal Bot container. Only `createSignalBot` passes it. */
+    container?: { kind: HedgeBotKind; signalSettings?: SignalBotSettings },
   ) {
     // Spec 139 §2.4: one position per side of a hedge bot is follow-up
     // work — a leg never runs as a single-position bot.
     for (const leg of [settings.long, settings.short]) {
       delete leg.singlePosition
       delete leg.maxPositionEntries
+    }
+    // Spec 347: Signal Bot legs exist only inside a Signal Bot, and a Signal
+    // Bot's legs are only Signal Bot legs.
+    {
+      const signalLegs = [settings.long, settings.short].filter(
+        (l) => l?.type === DCATypeEnum.signal,
+      ).length
+      if (
+        (container?.kind === 'signal' && signalLegs !== 2) ||
+        (container?.kind !== 'signal' && signalLegs > 0)
+      ) {
+        return {
+          status: StatusEnum.notok as const,
+          reason: 'Signal Bots are created with createSignalBot',
+          data: null,
+        }
+      }
     }
     const preparedLongBot = await this.prepareDCABot(
       userId,
@@ -4933,6 +4985,7 @@ class Bot<T extends UserSchema = UserSchema> {
       if (saveShortBotRequest.status === StatusEnum.ok) {
         const saveHedgeBotResult = await hedgeDCABotDb.createData({
           sharedSettings: settings.sharedSettings,
+          ...(container ?? {}),
           symbol: combineMaps(
             preparedLongBot.data.symbol,
             preparedShortBot.data.symbol,
@@ -5006,6 +5059,189 @@ class Bot<T extends UserSchema = UserSchema> {
     }
     return saveLongBotRequest
   }
+  /**
+   * Spec 347: create a Signal Bot — a hedge DCA container (`kind: signal`)
+   * whose two legs mirror one settings block, long and short.
+   */
+  public async createSignalBot(
+    userId: string,
+    input: SignalBotInput,
+    paperContext: boolean,
+  ) {
+    const error = signalBotInputError(input)
+    if (error) {
+      return { status: StatusEnum.notok as const, reason: error, data: null }
+    }
+    const futures = !!input.settings.futures
+    return await this.createHedgeDcaBot(
+      userId,
+      {
+        long: buildSignalLegSettings(
+          input,
+          StrategyEnum.long,
+        ) as unknown as CreateComboBotInput,
+        short: buildSignalLegSettings(
+          input,
+          StrategyEnum.short,
+        ) as unknown as CreateComboBotInput,
+      },
+      paperContext,
+      {
+        kind: 'signal',
+        signalSettings: resolveSignalSettings(input.signalSettings, futures),
+      },
+    )
+  }
+
+  /**
+   * Spec 347: save a Signal Bot. The form is mirrored into both legs again;
+   * exchange and account never change.
+   */
+  public async changeSignalBot(
+    userId: string,
+    input: Omit<SignalBotInput, 'exchange' | 'exchangeUUID'> & {
+      id: string
+      exchange?: ExchangeEnum
+      exchangeUUID?: string
+    },
+    paperContext: boolean,
+  ) {
+    const stored = await hedgeDCABotDb.readData(
+      {
+        _id: input.id,
+        userId,
+        kind: 'signal',
+        paperContext: paperContext ? { $eq: true } : { $ne: true },
+        isDeleted: { $ne: true },
+      },
+      {},
+      { populate: 'bots' },
+    )
+    if (stored.status === StatusEnum.notok) return stored
+    if (!stored.data.result) return this.entityNotFound('Bot')
+    const legs = (stored.data.result.bots ??
+      []) as unknown as ClearDCABotSchema[]
+    const long = legs.find((b) => b.settings?.strategy === StrategyEnum.long)
+    const short = legs.find((b) => b.settings?.strategy === StrategyEnum.short)
+    if (!long || !short) {
+      return {
+        status: StatusEnum.notok as const,
+        reason: 'Signal Bot is missing a leg',
+        data: null,
+      }
+    }
+    const full: SignalBotInput = {
+      ...input,
+      exchange: long.exchange,
+      exchangeUUID: long.exchangeUUID,
+    }
+    const error = signalBotInputError(full)
+    if (error) {
+      return { status: StatusEnum.notok as const, reason: error, data: null }
+    }
+    const leg = (strategy: StrategyEnum, id: string) => {
+      const {
+        exchange: _e,
+        exchangeUUID: _u,
+        baseAsset: _b,
+        quoteAsset: _q,
+        vars,
+        ...settings
+      } = buildSignalLegSettings(full, strategy)
+      return {
+        ...settings,
+        id,
+        vars,
+      } as unknown as Partial<ComboBotSettings> & {
+        id: string
+        vars?: BotVars | null
+      }
+    }
+    const signalSettings = resolveSignalSettings(
+      input.signalSettings,
+      !!long.settings.futures,
+      stored.data.result.signalSettings,
+    )
+    await hedgeDCABotDb.updateData(
+      { _id: input.id, userId },
+      { $set: { signalSettings } },
+    )
+    return await this.changeHedgeDcaBot(
+      {
+        id: input.id,
+        long: leg(StrategyEnum.long, `${long._id}`),
+        short: leg(StrategyEnum.short, `${short._id}`),
+      },
+      userId,
+      paperContext,
+      true,
+    )
+  }
+
+  /** Spec 347: the user's Signal Bots (hedge DCA containers of kind signal). */
+  public async getSignalBotList(
+    userId: string,
+    token: string,
+    status?: BotStatusEnum[],
+    paperContext?: boolean,
+    all?: boolean,
+    dataGridInput: DataGridFilterInput = {},
+  ) {
+    const result = await this.getHedgeDcaBotList(
+      userId,
+      status,
+      paperContext,
+      all,
+      dataGridInput,
+      'signal',
+    )
+    await withProfitToday(BotType.hedgeDca, userId, result)
+    return token === 'demo' ? redactBotListResult(result) : result
+  }
+
+  /** Spec 347: is `id` one of this user's Signal Bots? */
+  public async isSignalBot(userId: string, id: string): Promise<boolean> {
+    if (!id || !Types.ObjectId.isValid(id)) return false
+    const res = await hedgeDCABotDb.readData(
+      { _id: id, userId, kind: 'signal' },
+      { _id: 1 },
+    )
+    return res.status === StatusEnum.ok && !!res.data.result
+  }
+
+  /** Spec 347: a Signal Bot's signal log, newest first. */
+  public async getSignalBotLog(
+    userId: string,
+    botId: string,
+    page = 0,
+    pageSize = 50,
+  ) {
+    if (!(await this.isSignalBot(userId, botId))) {
+      return this.entityNotFound('Bot')
+    }
+    const limit = Math.min(Math.max(1, Math.floor(pageSize) || 50), 200)
+    const skip = Math.max(0, Math.floor(page) || 0) * limit
+    const res = await signalLogDb.readData(
+      { botId: `${botId}`, userId },
+      {},
+      { sort: { receivedAt: -1 }, skip, limit },
+      true,
+      true,
+    )
+    if (res.status === StatusEnum.notok) return res
+    return {
+      status: StatusEnum.ok as const,
+      reason: null,
+      data: {
+        result: res.data.result.map((r) => ({
+          ...r,
+          _id: `${r._id}`,
+        })),
+        total: res.data.count,
+      },
+    }
+  }
+
   private botSettingsKeyToPropertyName(key: keyof BotSchema['settings']) {
     switch (key) {
       case 'budget':
@@ -6194,6 +6430,8 @@ class Bot<T extends UserSchema = UserSchema> {
     },
     userId: string,
     paperContext: boolean,
+    /** Spec 347: set only by `changeSignalBot`. */
+    signalBot = false,
   ) {
     if (!this.useBots) {
       return await this.callExternalBotService<BaseReturn<typeof this.getBot>>(
@@ -6203,6 +6441,7 @@ class Bot<T extends UserSchema = UserSchema> {
         input,
         userId,
         paperContext,
+        signalBot,
       )
     }
     const { id, long, short, sharedSettings } = input
@@ -6221,6 +6460,17 @@ class Bot<T extends UserSchema = UserSchema> {
     }
     if (bot.status === StatusEnum.ok && bot.data && !bot.data.result) {
       return this.entityNotFound('Bot')
+    }
+    // Spec 347: a Signal Bot's legs are mirrored from one form; editing them
+    // apart would break the mirror.
+    if ((bot.data.result.kind === 'signal') !== signalBot) {
+      return {
+        status: StatusEnum.notok as const,
+        reason: signalBot
+          ? 'Bot is not a Signal Bot'
+          : 'Signal Bots are changed with changeSignalBot',
+        data: null,
+      }
     }
     {
       const stored = bot.data.result as unknown as {
@@ -8408,16 +8658,156 @@ class Bot<T extends UserSchema = UserSchema> {
 
   /** Bot type holding a webhook uuid, looked up in the order the API always used. */
   protected async webhookBotType(uuid?: string): Promise<BotType | undefined> {
+    return (await this.webhookTarget(uuid))?.type
+  }
+
+  /**
+   * The bot service a webhook uuid routes to, and whether it belongs to a
+   * Signal Bot (spec 347). A Signal Bot container is a hedge DCA record, but
+   * its signals run in the DCA bot service, where its two legs live.
+   */
+  protected async webhookTarget(
+    uuid?: string,
+  ): Promise<{ type: BotType; signal?: 'container' | 'leg' } | undefined> {
     if (!uuid || typeof uuid !== 'string') return undefined
-    if ((await this.dcaBotDb.readData({ uuid }))?.data?.result)
-      return BotType.dca
+    const dca = (await this.dcaBotDb.readData({ uuid }, { 'settings.type': 1 }))
+      ?.data?.result
+    if (dca) {
+      return {
+        type: BotType.dca,
+        ...(dca.settings?.type === DCATypeEnum.signal
+          ? { signal: 'leg' as const }
+          : {}),
+      }
+    }
     if ((await this.comboBotDb.readData({ uuid }))?.data?.result)
-      return BotType.combo
+      return { type: BotType.combo }
     if ((await hedgeComboBotDb.readData({ uuid }))?.data?.result)
-      return BotType.hedgeCombo
-    if ((await hedgeDCABotDb.readData({ uuid }))?.data?.result)
-      return BotType.hedgeDca
+      return { type: BotType.hedgeCombo }
+    const hedgeDca = (await hedgeDCABotDb.readData({ uuid }, { kind: 1 }))?.data
+      ?.result
+    if (hedgeDca) {
+      return hedgeDca.kind === 'signal'
+        ? { type: BotType.dca, signal: 'container' }
+        : { type: BotType.hedgeDca }
+    }
     return undefined
+  }
+
+  /**
+   * Spec 347: why the API refuses a signal before routing it, or undefined.
+   * The new actions are only for a Signal Bot container; the container takes
+   * only them; a Signal Bot leg's own uuid is never a credential.
+   */
+  protected signalRoutingRefusal(
+    action: unknown,
+    target: { signal?: 'container' | 'leg' } | undefined,
+  ): string | undefined {
+    return signalRoutingRefusal(action, target)
+  }
+
+  private signalService?: SignalWebhookService
+
+  /** Spec 347: the Signal Bot intake, bound to this bot service. */
+  protected get signalWebhooks(): SignalWebhookService {
+    if (!this.signalService) {
+      const host: SignalWebhookHost = {
+        findContainer: (uuid) => this.findSignalContainer(uuid),
+        legRunning: (legId) => this.dcaBots.some((b) => b.id === legId),
+        awaitLegReady: (legUuid, deadline) =>
+          this.awaitRestartingBot(legUuid, deadline),
+        claim: (key) => this.claimWebhookSignal(key),
+        countHeld: async (legId, symbol) => {
+          const res = await this.dcaDealsDb.countData({
+            botId: legId,
+            'symbol.symbol': symbol,
+            status: {
+              $in: [DCADealStatusEnum.open, DCADealStatusEnum.start],
+            },
+            isDeleted: { $ne: true },
+          })
+          return res.status === StatusEnum.ok ? res.data.result : undefined
+        },
+        callLeg: async (legId, method, args) => {
+          const leg = this.dcaBots.find((b) => b.id === legId)
+          const worker = leg && this.getWorkerById(leg.worker)
+          if (!worker) {
+            throw new Error(
+              'Signal Bot is restarting; the signal was not sent.',
+            )
+          }
+          worker.postMessage({
+            do: 'method',
+            botType: BotType.dca,
+            botId: legId,
+            method,
+            args,
+          })
+        },
+        notice: (n) => this.noticeWebhookSignal(n),
+        createLog: async (doc) => {
+          const res = await signalLogDb.createData(doc)
+          return res.status === StatusEnum.ok ? `${res.data._id}` : undefined
+        },
+        finishLog: async (id, patch) => {
+          await signalLogDb.updateData({ _id: id }, { $set: patch })
+        },
+        sleep: (ms) => utils.sleep(ms),
+        now: () => Date.now(),
+      }
+      this.signalService = new SignalWebhookService(host)
+    }
+    return this.signalService
+  }
+
+  /** A running-or-not Signal Bot container and its legs, by container uuid. */
+  protected async findSignalContainer(
+    uuid: string,
+  ): Promise<SignalContainer | undefined> {
+    const res = await hedgeDCABotDb.readData(
+      { uuid, kind: 'signal', isDeleted: { $ne: true } },
+      {},
+      { populate: 'bots' },
+    )
+    const doc = res?.data?.result
+    if (!doc) return undefined
+    const legs = (doc.bots ?? []) as unknown as ClearDCABotSchema[]
+    const toLeg = (b?: ClearDCABotSchema): SignalLeg | undefined =>
+      b
+        ? {
+            id: `${b._id}`,
+            uuid: b.uuid,
+            strategy: b.settings.strategy,
+            pairs: [b.settings.pair].flat().map((p) => {
+              const sym =
+                b.symbol instanceof Map
+                  ? b.symbol.get(p)
+                  : (b.symbol as unknown as Record<string, Symbols>)?.[p]
+              return {
+                symbol: p,
+                baseAsset: sym?.baseAsset,
+                quoteAsset: sym?.quoteAsset,
+              }
+            }),
+            entry: {
+              qty: `${b.settings.baseOrderSize ?? ''}`,
+              asset: `${b.settings.orderSizeType ?? ''}`,
+            },
+          }
+        : undefined
+    const long = legs.find((b) => b.settings?.strategy === StrategyEnum.long)
+    const short = legs.find((b) => b.settings?.strategy === StrategyEnum.short)
+    return {
+      id: `${doc._id}`,
+      userId: doc.userId,
+      paperContext: !!doc.paperContext,
+      status: doc.status,
+      exchange: long?.exchange ?? short?.exchange ?? '',
+      futures: !!(long ?? short)?.settings?.futures,
+      signalSettings: doc.signalSettings as SignalBotSettings,
+      long: toLeg(long),
+      short: toLeg(short),
+    }
   }
 
   /**
@@ -10374,8 +10764,21 @@ class Bot<T extends UserSchema = UserSchema> {
         [BotType.hedgeDca, []],
       ]
       for (const d of [data].flat()) {
-        const type = await this.webhookBotType(d?.uuid)
-        byType.find(([t]) => t === type)?.[1].push(d)
+        const target = await this.webhookTarget(d?.uuid)
+        // Spec 347: refuse a signal sent to the wrong kind of bot before it
+        // reaches any bot service.
+        const refusal = this.signalRoutingRefusal(d?.action, target)
+        if (refusal) {
+          this.handleWarn(
+            `Webhook ${String(d?.action)} for ${d?.uuid} refused: ${refusal}`,
+          )
+          return {
+            status: StatusEnum.notok as const,
+            reason: refusal,
+            data: null,
+          }
+        }
+        byType.find(([t]) => t === target?.type)?.[1].push(d)
       }
       const toSend = byType.filter(([, items]) => items.length)
       if (!toSend.length) {
@@ -10468,12 +10871,15 @@ class Bot<T extends UserSchema = UserSchema> {
       // promptly as it always did, so a caller with a short webhook timeout
       // (TradingView retries on one, and a retried flip is a second flip)
       // never pays for a wait nothing is waiting on.
-      const result = await this.singleWebhookProcess(
-        items[i],
-        ignoreSettings,
-        i < items.length - 1,
-        intakeAt,
-      )
+      // Spec 347: Signal Bot actions run in their own per-pair queue.
+      const result = isSignalAction(items[i]?.action)
+        ? await this.signalWebhooks.process(items[i] as SignalWebhookData)
+        : await this.singleWebhookProcess(
+            items[i],
+            ignoreSettings,
+            i < items.length - 1,
+            intakeAt,
+          )
       if (items.length === 1) {
         return result ?? StatusEnum.ok
       }
@@ -10692,6 +11098,12 @@ class Bot<T extends UserSchema = UserSchema> {
       if (!findBot) {
         //@ts-ignore
         findBot = this.hedgeComboBots.find((b) => b.uuid === uuid)
+      }
+      // Spec 347: a Signal Bot leg takes signals only through its container.
+      if (findBot?.dcaType === DCATypeEnum.signal) {
+        const reason = this.signalRoutingRefusal(action, { signal: 'leg' })!
+        this.handleWarn(`Webhook ${action} for ${uuid} refused: ${reason}`)
+        return { status: StatusEnum.notok as const, reason, data: null }
       }
       const event: Omit<CleanBotEventSchema, '_id'> = {
         botId: '',
@@ -14607,12 +15019,15 @@ class Bot<T extends UserSchema = UserSchema> {
     paperContext?: boolean,
     all = false,
     dataGridInput: DataGridFilterInput = {},
+    /** Spec 347: Signal Bots are listed apart from hedge bots. */
+    kind: HedgeBotKind = 'hedge',
   ) {
     let filter: {
       [x: string]: unknown
     } = {
       userId,
       paperContext: paperContext ? { $eq: true } : { $ne: true },
+      kind: kind === 'signal' ? 'signal' : { $ne: 'signal' },
     }
     if (status) {
       filter.status = { $in: status }

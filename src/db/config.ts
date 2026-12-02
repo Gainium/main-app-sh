@@ -46,4 +46,5 @@ export const collections = {
   hedgeDcaBacktest: 'hedgeDcaBacktest',
   snapshotsPerExchange: 'snapshotsPerExchange',
   streamWatchdogConfig: 'streamWatchdogConfig',
+  signalLog: 'signallogs',
 }

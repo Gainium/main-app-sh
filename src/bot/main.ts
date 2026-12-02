@@ -6171,7 +6171,10 @@ class MainBot<T extends IMainBot> {
               if (hedge.status === StatusEnum.ok) {
                 this.hedge = hedge.data
               }
-              if (this.data.parentBotId) {
+              // Spec 347: a Signal Bot runs both legs on one-way accounts
+              // too — it never holds both sides (a reversal closes first),
+              // so the hedge-mode requirement does not apply to its legs.
+              if (this.data.parentBotId && !this.isSignalLeg) {
                 let shouldCheck = true
                 const findOther =
                   this.botType === BotType.dca
@@ -6335,6 +6338,11 @@ class MainBot<T extends IMainBot> {
                 }
                 if (
                   !this.hedge &&
+                  // Spec 347: a Signal Bot leg starts next to its sibling's
+                  // position on a one-way account; the reversal closes that
+                  // side before this one opens, and the new-deal guard
+                  // (`refuseNewDealAgainstOpposingPosition`) still applies.
+                  !this.isSignalLeg &&
                   (this.botType === BotType.dca ||
                     // Combo carries a single directional `strategy` exactly
                     // like DCA, so the same rule applies: on a one-way
@@ -13799,6 +13807,15 @@ class MainBot<T extends IMainBot> {
 
   get futures() {
     return !!this.data?.settings.futures
+  }
+
+  /** Spec 347: one side of a Signal Bot (created only through its container). */
+  get isSignalLeg() {
+    return (
+      !!this.data?.parentBotId &&
+      (this.data?.settings as DCABotSettings | undefined)?.type ===
+        DCATypeEnum.signal
+    )
   }
 
   get coinm() {

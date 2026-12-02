@@ -1455,7 +1455,8 @@ export enum CooldownUnits {
 export enum DCATypeEnum {
   regular = 'regular',
   terminal = 'terminal',
-  trigger = 'trigger',
+  /** A leg of a Signal Bot (spec 347). Created only through the container. */
+  signal = 'signal',
 }
 
 export type WorkingShift = {
@@ -4488,7 +4489,26 @@ export enum WebhookActionEnum {
   reduceFunds = 'reduceFunds',
   /** Change pairs */
   changePairs = 'changePairs',
+  /** Signal Bot: TradingView strategy alert, read as the target position */
+  strategy = 'strategy',
+  /** Signal Bot: open / add to a long position */
+  enterLong = 'enterLong',
+  /** Signal Bot: close / reduce the long position */
+  exitLong = 'exitLong',
+  /** Signal Bot: open / add to a short position */
+  enterShort = 'enterShort',
+  /** Signal Bot: close / reduce the short position */
+  exitShort = 'exitShort',
 }
+
+/** Webhook actions accepted only by a Signal Bot container (spec 347). */
+export const signalWebhookActions: WebhookActionEnum[] = [
+  WebhookActionEnum.strategy,
+  WebhookActionEnum.enterLong,
+  WebhookActionEnum.exitLong,
+  WebhookActionEnum.enterShort,
+  WebhookActionEnum.exitShort,
+]
 
 export enum PairsToSetMode {
   add = 'add',
@@ -6820,6 +6840,55 @@ export interface HedgeBotSchema
     short: DCABotSchema['assets']
   }
   sharedSettings?: HedgeBotSettings
+  /**
+   * `signal`: a Signal Bot (spec 347) — two DCA legs driven only by signals
+   * sent to this container's uuid. Missing = an ordinary hedge bot.
+   */
+  kind?: HedgeBotKind
+  signalSettings?: SignalBotSettings
+}
+
+export type HedgeBotKind = 'hedge' | 'signal'
+
+/** Signal Bot behaviour (spec 347). */
+export type SignalBotSettings = {
+  /** Trade the short side. Futures default on, spot default off. */
+  allowShort: boolean
+  /** Strategy mode: open a position the bot missed (strategy already in it). */
+  openOnReconcile: boolean
+  /** Manual mode: an enter on the opposite side closes, then opens. */
+  reverseOnOpposite: boolean
+  /** Refuse a signal whose `timestamp` is older than this. 0 = off. */
+  maxSignalAgeSec: number
+  /** Manual mode: an enter's `size` sets the new deal's quote amount. */
+  sizeFromSignal: boolean
+}
+
+export type SignalLogOutcome =
+  | 'executed'
+  | 'partial'
+  | 'noop'
+  | 'duplicate'
+  | 'refused'
+  | 'failed'
+
+/** One received Signal Bot signal (collection `signallogs`, spec 347). */
+export interface SignalLogSchema extends SchemaI {
+  botId: string
+  userId: string
+  paperContext: boolean
+  symbol: string
+  mode: 'strategy' | 'manual'
+  action: string
+  signalId?: string
+  payloadSummary?: string
+  plan: string[]
+  outcome?: SignalLogOutcome
+  reason?: string
+  receivedAt: number
+  finishedAt?: number
+  /** TTL anchor (30 days). */
+  expireAt: Date
 }
 
 export type CleanHedgeBotSchema = ExcludeDoc<HedgeBotSchema>

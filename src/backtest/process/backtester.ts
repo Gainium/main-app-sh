@@ -1,3 +1,4 @@
+import { backtesterDcaType } from '../backtesterDcaType'
 import DCABacktesting from '@gainium/backtester/dist/dca'
 import GridBacktesting from '@gainium/backtester/dist/grid'
 import Candles from '../data/candles'
@@ -373,6 +374,7 @@ class Backtester<T extends UserSchema> {
     const backtester = new DCABacktesting({
       settings: {
         ...settings,
+        type: backtesterDcaType(settings.type),
         stopStatus:
           settings.stopStatus === BotStatusEnum.monitoring
             ? 'monitoring'
@@ -466,6 +468,7 @@ class Backtester<T extends UserSchema> {
     const backtester = new DCABacktesting({
       settings: {
         ...settings,
+        type: backtesterDcaType(settings.type),
         stopStatus:
           settings.stopStatus === BotStatusEnum.monitoring
             ? 'monitoring'

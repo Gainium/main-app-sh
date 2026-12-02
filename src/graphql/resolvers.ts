@@ -6,6 +6,7 @@ import { withExchangeCaller } from '../exchange/requestContext'
 import DB from '../db'
 import type { PipelineStage, ProjectionFields } from 'mongoose'
 import { Types } from 'mongoose'
+import type { SignalBotInput } from '../bot/signal/signalLegSettings'
 import {
   APIPermission,
   BotSettings,
@@ -430,6 +431,31 @@ export const typeResolvers = {
  * A saved backtest belongs to the caller: the owner comes from the session and
  * a client-supplied `_id` is dropped, whatever the input carries.
  */
+/**
+ * Spec 347: a Signal Bot leg is edited only through its Signal Bot
+ * (`changeSignalBot`), which mirrors one form into both legs.
+ */
+const signalLegEditRefusal = async (input: {
+  id?: string
+  type?: DCATypeEnum
+}) => {
+  const refusal = {
+    status: StatusEnum.notok as const,
+    reason: 'Signal Bots are changed with changeSignalBot',
+    data: null,
+  }
+  if (input?.type === DCATypeEnum.signal) return refusal
+  if (!input?.id || !Types.ObjectId.isValid(`${input.id}`)) return null
+  const stored = await dcaBotDb.readData(
+    { _id: `${input.id}` },
+    { 'settings.type': 1 },
+  )
+  return stored.status === StatusEnum.ok &&
+    stored.data.result?.settings?.type === DCATypeEnum.signal
+    ? refusal
+    : null
+}
+
 const ownedBacktestInput = <T extends object>(input: T, userId: string) => {
   const fields = { ...input } as Record<string, unknown>
   delete fields._id
@@ -1304,6 +1330,82 @@ const resolvers = <
       )
       return result
     },
+    // Spec 347 — Signal Bots.
+    signalBotList: async (
+      _parent: any,
+      {
+        input,
+      }: {
+        input?: {
+          all?: boolean
+          status?: BotStatusEnum[]
+          dataGridInput?: DataGridFilterInput
+        }
+      },
+      { token, paperContext }: InputRequest,
+    ) => {
+      const user = await findUser(token)
+      if (user.status === StatusEnum.notok) {
+        return user
+      }
+      return await Bot.getSignalBotList(
+        user.data._id.toString(),
+        token,
+        input?.status,
+        paperContext,
+        input?.all,
+        input?.dataGridInput,
+      )
+    },
+    getSignalBot: async (
+      _parent: any,
+      { input }: { input: { id: string; shareId?: string } },
+      { token, req, paperContext }: InputRequest,
+    ) => {
+      if (token !== 'demo' && !req.user?.authorized) {
+        return errorAccess()
+      }
+      const user = await findUser(token)
+      if (user.status === StatusEnum.notok) {
+        return user
+      }
+      const userId = user.data._id.toString()
+      if (!(await Bot.isSignalBot(userId, input.id))) {
+        return {
+          status: StatusEnum.notok,
+          reason: 'Bot not found',
+          data: null,
+        }
+      }
+      return await Bot.getBot(
+        BotType.hedgeDca,
+        userId,
+        input.id,
+        token === 'demo',
+        paperContext,
+      )
+    },
+    signalBotLog: async (
+      _parent: any,
+      { input }: { input: { botId: string; page?: number; pageSize?: number } },
+      { token, req }: InputRequest,
+    ) => {
+      if (token !== 'demo' && !req.user?.authorized) {
+        return errorAccess()
+      }
+      const user = await findUser(token)
+      if (user.status === StatusEnum.notok) {
+        return user
+      }
+      return await Bot.getSignalBotLog(
+        user.data._id.toString(),
+        input.botId,
+        input.page,
+        input.pageSize,
+      )
+    },
+    // Self-hosted: Signal Bots are always available. Cloud gates them.
+    signalBotsAccess: async () => true,
     hedgeDCABotList: async (
       _parent: any,
       {
@@ -7938,6 +8040,48 @@ const resolvers = <
         paperContext,
       )
     },
+    createSignalBot: async (
+      _parent: any,
+      { input }: { input: SignalBotInput },
+      { token, req, paperContext }: InputRequest,
+    ) => {
+      if (token === 'demo' || !req.user?.authorized) {
+        return errorAccess()
+      }
+      const user = await findUser(token)
+      if (user.status === StatusEnum.notok) {
+        return user
+      }
+      return await Bot.createSignalBot(
+        user.data._id.toString(),
+        input,
+        paperContext,
+      )
+    },
+    changeSignalBot: async (
+      _parent: any,
+      {
+        input,
+      }: {
+        input: Omit<SignalBotInput, 'exchange' | 'exchangeUUID'> & {
+          id: string
+        }
+      },
+      { token, req, paperContext }: InputRequest,
+    ) => {
+      if (token === 'demo' || !req.user?.authorized) {
+        return errorAccess()
+      }
+      const user = await findUser(token)
+      if (user.status === StatusEnum.notok) {
+        return user
+      }
+      return await Bot.changeSignalBot(
+        user.data._id.toString(),
+        input,
+        paperContext,
+      )
+    },
     importExchangeOrder: async (
       _parent: any,
       {
@@ -8117,6 +8261,9 @@ const resolvers = <
       if (user.status === StatusEnum.notok) {
         return user
       }
+      // Spec 347: a Signal Bot leg is edited only through its Signal Bot.
+      const signalRefusal = await signalLegEditRefusal(input)
+      if (signalRefusal) return signalRefusal
       const smoothing = checkBotSmoothing(input)
       if ('error' in smoothing) return smoothing.error
       return await Bot.changeDCABot(

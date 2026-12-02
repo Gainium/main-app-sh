@@ -308,7 +308,7 @@ describe('a signal runs at most once', () => {
   it('stamps a fresh id on every item at the API, over the sender value', async () => {
     const { bot } = harness()
     bot.useBots = false
-    bot.webhookBotType = async () => undefined
+    bot.webhookTarget = async () => undefined
     bot.entityNotFound = () => ({ status: StatusEnum.notok })
     const items = [
       { action: 'startDeal', uuid: 'a', signalId: 'mine', replayed: true },
@@ -409,7 +409,7 @@ describe('webhook queues', () => {
   it('drops instead of replaying a signal already past the cap', async () => {
     const { bot, sent } = rabbitHarness(1)
     bot.useBots = false
-    bot.webhookBotType = async () => 'dca'
+    bot.webhookTarget = async () => ({ type: 'dca' })
     const realNow = Date.now
     bot.sendWebhookToService = async () => {
       const t = realNow()
@@ -430,7 +430,8 @@ describe('webhook queues', () => {
     const { bot, sent, ensured } = rabbitHarness(1)
     bot.useBots = false
     const types: Record<string, string> = { d: 'dca', c: 'combo' }
-    bot.webhookBotType = async (uuid: string) => types[uuid]
+    bot.webhookTarget = async (uuid: string) =>
+      types[uuid] ? { type: types[uuid] } : undefined
     bot.sendWebhookToService = async (type: string) => {
       if (type === 'dca')
         throw new Error('Bots service is unavailable, please try again later')
@@ -454,7 +455,7 @@ describe('webhook queues', () => {
   it('replays on the legacy queue when no current-version service consumes', async () => {
     const { bot, sent } = rabbitHarness(0)
     bot.useBots = false
-    bot.webhookBotType = async () => 'dca'
+    bot.webhookTarget = async () => ({ type: 'dca' })
     bot.sendWebhookToService = async () => {
       throw new Error('Bots service is unavailable, please try again later')
     }

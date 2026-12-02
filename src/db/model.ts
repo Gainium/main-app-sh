@@ -39,6 +39,7 @@ import {
   FxRateDaySchema,
   MigrationSchema,
   HedgeBotSchema,
+  SignalLogSchema,
   GlobalVariablesSchema,
   BrokerCodesSchema,
   HedgeComboBacktestingResult,
@@ -197,6 +198,11 @@ const models = {
     `${collections.streamWatchdogConfig}`,
     schema.streamWatchdogConfig,
   ),
+  signalLog: model<SignalLogSchema>(
+    'signalLog',
+    schema.signalLog,
+    collections.signalLog,
+  ),
 }
 
 export const syncIndexes = async (user = true) => {
@@ -257,6 +263,7 @@ export const syncIndexes = async (user = true) => {
   await models.fxRateDay.syncIndexes()
   await models.hedgeComboBot.syncIndexes()
   await models.hedgeDcaBot.syncIndexes()
+  await models.signalLog.syncIndexes()
   await models.brokerCodes.syncIndexes()
 }
 

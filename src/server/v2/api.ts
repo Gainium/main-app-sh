@@ -10,6 +10,7 @@
  * - GET /api/v2/bots/dca?fields=full
  */
 
+import { backtesterDcaType } from '../../backtest/backtesterDcaType'
 import type { Request, Response } from 'express'
 import type { ChangeTrailActor } from '../../../types'
 import { fillProfitToday } from '../../bot/profitToday'
@@ -1234,6 +1235,10 @@ const v2API = <R extends UserSchema = UserSchema>(
         }
 
         filter.paperContext = paperContext ? { $eq: true } : { $ne: true }
+        // Spec 347: Signal Bots are hedge DCA containers, listed apart.
+        if (hedgeType === BotType.hedgeDca) {
+          filter.kind = { $ne: 'signal' }
+        }
 
         const limit = defaultPaginations.bots
         const skip = (page - 1) * limit
@@ -3039,6 +3044,17 @@ const v2API = <R extends UserSchema = UserSchema>(
             reason: 'Bot not found',
           })
         }
+        // Spec 347: a Signal Bot leg is edited only through its Signal Bot.
+        if (
+          (bot.data.result.settings as DCABotSettings)?.type ===
+          DCATypeEnum.signal
+        ) {
+          return res.status(400).json({
+            status: StatusEnum.notok,
+            reason:
+              'This bot is one side of a Signal Bot and cannot be updated on its own.',
+          })
+        }
 
         const check = checkDCABotSettings(
           bot.data.result.settings,
@@ -4721,7 +4737,10 @@ const v2API = <R extends UserSchema = UserSchema>(
           type: BotType.dca,
           data: {
             ...payload.data,
-            settings: settings as DCABotSettings,
+            settings: {
+              ...(settings as DCABotSettings),
+              type: backtesterDcaType(settings.type),
+            },
           },
         }
       } else if (botType === BotType.combo) {
@@ -4743,7 +4762,10 @@ const v2API = <R extends UserSchema = UserSchema>(
           type: BotType.combo,
           data: {
             ...payload.data,
-            settings: settings as ComboBotSettings,
+            settings: {
+              ...(settings as ComboBotSettings),
+              type: backtesterDcaType(settings.type),
+            },
           },
         }
       } else if (botType === BotType.grid) {

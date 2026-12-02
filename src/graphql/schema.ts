@@ -933,6 +933,13 @@ export const BotSchema = /* GraphQL */ `
     getComboBot(input: getBotInput!): getComboBotResponse
     getHedgeComboBot(input: getBotInput!): getHedgeComboBotResponse
     getHedgeDCABot(input: getBotInput!): getHedgeComboBotResponse
+    # Spec 347 — Signal Bots. Deals, orders, status, delete and stats use the
+    # hedge DCA operations with the Signal Bot id.
+    signalBotList(input: getDcaBotListInput): hedgeComboBotListResponse
+    getSignalBot(input: getBotInput!): getHedgeComboBotResponse
+    signalBotLog(input: signalBotLogInput!): signalBotLogResponse
+    # Whether the current user may use Signal Bots (beta gate on cloud).
+    signalBotsAccess: Boolean
     getDCADeals(input: getDCADealsInput): getDCADealsResponse
     getComboDeals: getComboDealsResponse
     getHedgeComboDeals: getComboDealsResponse
@@ -1081,6 +1088,8 @@ export const BotSchema = /* GraphQL */ `
     changeHedgeDCABot(
       input: changeHedgeComboBotInput!
     ): getHedgeComboBotResponse
+    createSignalBot(input: signalBotInput!): createHedgeComboBotResponse
+    changeSignalBot(input: changeSignalBotInput!): getHedgeComboBotResponse
     changeBotShare(input: changeBotShareInput!): changeBotShareResponse
     changeBot(input: changeBotInput!): getBotResponse
     changeDCABot(input: changeDCABotInput!): getDCABotResponse
@@ -3704,6 +3713,92 @@ export const BotSchema = /* GraphQL */ `
   enum DCAType {
     terminal
     regular
+    # Spec 347: one side of a Signal Bot. Output only — Signal Bots are
+    # created and changed with createSignalBot / changeSignalBot.
+    signal
+  }
+  # Spec 347 — Signal Bot behaviour (on the container).
+  type signalSettings {
+    allowShort: Boolean
+    openOnReconcile: Boolean
+    reverseOnOpposite: Boolean
+    maxSignalAgeSec: Int
+    sizeFromSignal: Boolean
+  }
+  input signalSettingsInput {
+    allowShort: Boolean
+    openOnReconcile: Boolean
+    reverseOnOpposite: Boolean
+    maxSignalAgeSec: Int
+    sizeFromSignal: Boolean
+  }
+  # Spec 347 — the one settings block mirrored into both legs. Everything a
+  # Signal Bot must not have (safety orders, indicators, timers, cooldowns,
+  # several deals per pair) is forced by the server.
+  input signalBotSettingsInput {
+    baseOrderSize: String!
+    orderSizeType: OrderSizeTypeEnum
+    startOrderType: OrderTypeEnum
+    maxNumberOfOpenDeals: String
+    useTp: Boolean
+    tpPerc: String
+    useSl: Boolean
+    slPerc: String
+    futures: Boolean
+    coinm: Boolean
+    leverage: Float
+    marginType: BotMarginTypeEnum
+    profitCurrency: CurrencyEnum
+  }
+  input signalBotInput {
+    name: String!
+    exchange: Exchange!
+    exchangeUUID: String!
+    pair: [String!]!
+    baseAsset: [String]
+    quoteAsset: [String]
+    vars: botVarsInput
+    settings: signalBotSettingsInput!
+    signalSettings: signalSettingsInput
+  }
+  # Exchange and account of a Signal Bot never change.
+  input changeSignalBotInput {
+    id: String!
+    name: String!
+    pair: [String!]!
+    baseAsset: [String]
+    quoteAsset: [String]
+    vars: botVarsInput
+    settings: signalBotSettingsInput!
+    signalSettings: signalSettingsInput
+  }
+  input signalBotLogInput {
+    botId: String!
+    page: Int
+    pageSize: Int
+  }
+  type signalLogEntry {
+    _id: String
+    botId: String
+    symbol: String
+    mode: String
+    action: String
+    signalId: String
+    payloadSummary: String
+    plan: [String]
+    outcome: String
+    reason: String
+    receivedAt: Float
+    finishedAt: Float
+  }
+  type signalBotLogData {
+    result: [signalLogEntry]
+    total: Int
+  }
+  type signalBotLogResponse implements BasicResponse {
+    status: Status
+    reason: String
+    data: signalBotLogData
   }
   type multiTP {
     target: String
@@ -4432,6 +4527,9 @@ export const BotSchema = /* GraphQL */ `
     uuid: String
     sharedSettings: sharedSettings
     cost: Float
+    # Spec 347: "signal" for a Signal Bot; empty for a hedge bot.
+    kind: String
+    signalSettings: signalSettings
   }
   type fullComboBot {
     # Closed-deal fees + slippage in the bot's main quote asset (spec 050 §5.1).

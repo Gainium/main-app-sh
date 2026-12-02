@@ -1,0 +1,445 @@
+process.env.NODE_ENV = 'testing'
+
+/**
+ * Spec 347 — a Signal Bot signal from the bot service's intake to the log:
+ * routing, dedupe, stale guard, pair normalisation, leg-uuid refusal, the
+ * reply-before-reversal-finishes contract and per-pair ordering.
+ *
+ * No DB, no workers: the bot service is a fake `SignalWebhookHost`.
+ *
+ * Run: `npm test` (mocha) from `core/`.
+ */
+import { describe, it } from 'mocha'
+import { expect } from 'chai'
+import { StatusEnum, StrategyEnum } from '../../../types'
+import {
+  SignalWebhookService,
+  signalRoutingRefusal,
+  type SignalContainer,
+  type SignalLogDoc,
+  type SignalWebhookData,
+  type SignalWebhookHost,
+} from './signalWebhook'
+
+const UUID = '00000000-0000-4000-8000-000000000347'
+const LONG = '0000000000000000000a0347'
+const SHORT = '0000000000000000000b0347'
+const NOW = Date.UTC(2026, 11, 2, 12, 0, 0)
+
+type Call = { legId: string; method: string; args: unknown[] }
+
+const pairs = [
+  { symbol: 'BTCUSDT', baseAsset: 'BTC', quoteAsset: 'USDT' },
+  { symbol: 'ETHUSDT', baseAsset: 'ETH', quoteAsset: 'USDT' },
+]
+
+function fakeHost(opts: {
+  container?: Partial<SignalContainer> | null
+  held?: Record<string, number>
+  /** After a close of this leg, its count drops to 0 after N polls (Infinity = never). */
+  settleAfterPolls?: number
+}) {
+  const calls: Call[] = []
+  const logs = new Map<string, SignalLogDoc>()
+  const notices: unknown[] = []
+  const claims = new Set<string>()
+  const held = { ...(opts.held ?? {}) }
+  const closing = new Map<string, number>()
+  let logSeq = 0
+  const container: SignalContainer | undefined =
+    opts.container === null
+      ? undefined
+      : {
+          id: '0000000000000000000c0347',
+          userId: 'user347',
+          paperContext: true,
+          status: 'open',
+          exchange: 'binanceUsdm',
+          futures: true,
+          signalSettings: {
+            allowShort: true,
+            openOnReconcile: false,
+            reverseOnOpposite: true,
+            maxSignalAgeSec: 120,
+            sizeFromSignal: false,
+          },
+          long: {
+            id: LONG,
+            uuid: 'leg-long',
+            strategy: StrategyEnum.long,
+            pairs,
+            entry: { qty: '20', asset: 'quote' },
+          },
+          short: {
+            id: SHORT,
+            uuid: 'leg-short',
+            strategy: StrategyEnum.short,
+            pairs,
+            entry: { qty: '20', asset: 'quote' },
+          },
+          ...(opts.container ?? {}),
+        }
+  const host: SignalWebhookHost = {
+    findContainer: async (uuid) => (uuid === UUID ? container : undefined),
+    legRunning: () => true,
+    awaitLegReady: async () => 'ready',
+    claim: async (key) => {
+      if (claims.has(key)) return false
+      claims.add(key)
+      return true
+    },
+    countHeld: async (legId, symbol) => {
+      const key = `${legId}:${symbol}`
+      if (closing.has(key)) {
+        const left = closing.get(key)! - 1
+        closing.set(key, left)
+        if (left <= 0) {
+          closing.delete(key)
+          held[key] = 0
+        }
+      }
+      return held[key] ?? 0
+    },
+    callLeg: async (legId, method, args) => {
+      calls.push({ legId, method, args })
+      if (method === 'closeDealBySignal') {
+        closing.set(`${legId}:${args[0]}`, opts.settleAfterPolls ?? 2)
+      }
+      if (method === 'openDealBySignal') held[`${legId}:${args[1]}`] = 1
+    },
+    notice: (n) => notices.push(n),
+    createLog: async (doc) => {
+      const id = `log${++logSeq}`
+      logs.set(id, { ...doc })
+      return id
+    },
+    finishLog: async (id, patch) => {
+      logs.set(id, { ...logs.get(id)!, ...patch })
+    },
+    sleep: async () => undefined,
+    now: () => NOW,
+  }
+  return { host, calls, logs, notices, held }
+}
+
+const strategy = (
+  prev: string,
+  now: string,
+  extra: Partial<SignalWebhookData> = {},
+): SignalWebhookData => ({
+  uuid: UUID,
+  action: 'strategy',
+  exchange: 'BINANCE',
+  symbol: 'BINANCE:BTCUSDT.P',
+  signal_id: `id-${prev}-${now}`,
+  timestamp: new Date(NOW - 5_000).toISOString(),
+  receivedAt: NOW,
+  strategy: {
+    order_action: 'buy',
+    prev_market_position: prev,
+    market_position: now,
+    prev_market_position_size: prev === 'flat' ? '0' : '1',
+    market_position_size: now === 'flat' ? '0' : '1',
+    order_contracts: '1',
+  },
+  ...extra,
+})
+
+/** Let the background part of a run finish. */
+const drain = () => new Promise((r) => setTimeout(r, 20))
+
+describe('spec 347 — Signal Bot webhook', () => {
+  it('routes a strategy entry to the long leg with ignoreSettings and logs it', async () => {
+    const { host, calls, logs } = fakeHost({})
+    const reply = await new SignalWebhookService(host).process(
+      strategy('flat', 'long'),
+    )
+    await drain()
+    expect(reply.status).to.equal(StatusEnum.ok)
+    expect(calls).to.have.length(1)
+    expect(calls[0]).to.deep.include({
+      legId: LONG,
+      method: 'openDealBySignal',
+    })
+    expect(calls[0].args).to.deep.equal([LONG, 'BTCUSDT', true, undefined])
+    const [log] = [...logs.values()]
+    expect(log.outcome).to.equal('executed')
+    expect(log.finishedAt).to.equal(NOW)
+    expect(log.symbol).to.equal('BTCUSDT')
+    expect(log.signalId).to.equal('id-flat-long')
+  })
+
+  it('answers a duplicate signal_id OK with no trade', async () => {
+    const { host, calls, logs } = fakeHost({})
+    const svc = new SignalWebhookService(host)
+    await svc.process(strategy('flat', 'long'))
+    await drain()
+    const second = await svc.process(strategy('flat', 'long'))
+    await drain()
+    expect(second).to.deep.include({
+      status: StatusEnum.ok,
+      reason: 'duplicate signal',
+    })
+    expect(calls).to.have.length(1)
+    const outcomes = [...logs.values()].map((l) => l.outcome)
+    expect(outcomes).to.deep.equal(['executed', 'duplicate'])
+    expect([...logs.values()].every((l) => l.finishedAt)).to.equal(true)
+  })
+
+  it('the same signal_id on another pair is not a duplicate', async () => {
+    const { host, calls } = fakeHost({})
+    const svc = new SignalWebhookService(host)
+    await svc.process(strategy('flat', 'long'))
+    await svc.process(strategy('flat', 'long', { symbol: 'ETHUSDT' }))
+    await drain()
+    expect(calls.map((c) => c.args[1])).to.deep.equal(['BTCUSDT', 'ETHUSDT'])
+  })
+
+  it('refuses a stale signal and logs the refusal', async () => {
+    const { host, calls, logs, notices } = fakeHost({})
+    const reply = await new SignalWebhookService(host).process(
+      strategy('flat', 'long', {
+        timestamp: new Date(NOW - 600_000).toISOString(),
+      }),
+    )
+    expect(reply.status).to.equal(StatusEnum.notok)
+    expect(reply.reason).to.match(/600s old/)
+    expect(calls).to.have.length(0)
+    const [log] = [...logs.values()]
+    expect(log).to.deep.include({ outcome: 'refused', finishedAt: NOW })
+    expect(notices).to.have.length(1)
+  })
+
+  it('maxSignalAgeSec 0 turns the stale guard off', async () => {
+    const { host, calls } = fakeHost({
+      container: {
+        signalSettings: {
+          allowShort: true,
+          openOnReconcile: false,
+          reverseOnOpposite: true,
+          maxSignalAgeSec: 0,
+          sizeFromSignal: false,
+        },
+      },
+    })
+    await new SignalWebhookService(host).process(
+      strategy('flat', 'long', {
+        timestamp: new Date(NOW - 600_000).toISOString(),
+      }),
+    )
+    await drain()
+    expect(calls).to.have.length(1)
+  })
+
+  it('normalises TradingView tickers and refuses pairs not in the bot', async () => {
+    const { host, calls } = fakeHost({})
+    const svc = new SignalWebhookService(host)
+    await svc.process(
+      strategy('flat', 'long', { symbol: 'BYBIT:ETHUSDT.P', signal_id: 'a' }),
+    )
+    await svc.process(
+      strategy('flat', 'long', { symbol: 'BTCUSDTPERP', signal_id: 'b' }),
+    )
+    const refused = await svc.process(
+      strategy('flat', 'long', { symbol: 'SOLUSDT', signal_id: 'c' }),
+    )
+    await drain()
+    expect(calls.map((c) => c.args[1])).to.deep.equal(['ETHUSDT', 'BTCUSDT'])
+    expect(refused.status).to.equal(StatusEnum.notok)
+    expect(refused.reason).to.match(/not in this bot's pairs/)
+  })
+
+  it('refuses unrendered fields', async () => {
+    const { host, calls } = fakeHost({})
+    const svc = new SignalWebhookService(host)
+    const r1 = await svc.process(
+      strategy('flat', 'long', { symbol: '{{ticker}}' }),
+    )
+    const r2 = await svc.process(
+      strategy('flat', 'long', { signal_id: '{{strategy.order.id}}' }),
+    )
+    const r3 = await svc.process(
+      strategy('flat', 'long', { signal_id: undefined }),
+    )
+    const r4 = await svc.process(
+      strategy('flat', 'long', { timestamp: '{{timenow}}', signal_id: 'x' }),
+    )
+    for (const r of [r1, r2, r3, r4])
+      expect(r.status).to.equal(StatusEnum.notok)
+    expect(calls).to.have.length(0)
+  })
+
+  it('refuses when the Signal Bot is stopped or unknown', async () => {
+    const stopped = fakeHost({ container: { status: 'closed' } })
+    const r1 = await new SignalWebhookService(stopped.host).process(
+      strategy('flat', 'long'),
+    )
+    expect(r1.status).to.equal(StatusEnum.notok)
+    expect(r1.reason).to.match(/stopped/)
+    const missing = fakeHost({ container: null })
+    const r2 = await new SignalWebhookService(missing.host).process(
+      strategy('flat', 'long'),
+    )
+    expect(r2.reason).to.equal('Signal Bot not found')
+  })
+
+  it('answers a reversal after the close, then finishes the open in the background', async () => {
+    const { host, calls, logs } = fakeHost({
+      held: { [`${SHORT}:BTCUSDT`]: 1 },
+      settleAfterPolls: 3,
+    })
+    const reply = await new SignalWebhookService(host).process(
+      strategy('short', 'long'),
+    )
+    expect(reply.status).to.equal(StatusEnum.ok)
+    // Answered once the close went out; the open comes after the settle.
+    expect(calls.map((c) => c.method)).to.deep.equal(['closeDealBySignal'])
+    expect(calls[0].legId).to.equal(SHORT)
+    expect(calls[0].args).to.deep.equal(['BTCUSDT', true, false])
+    await drain()
+    expect(calls.map((c) => `${c.legId}:${c.method}`)).to.deep.equal([
+      `${SHORT}:closeDealBySignal`,
+      `${LONG}:openDealBySignal`,
+    ])
+    const [log] = [...logs.values()]
+    expect(log.outcome).to.equal('executed')
+    expect(log.finishedAt).to.equal(NOW)
+    expect(log.plan).to.deep.equal([
+      'close short',
+      'wait for short close',
+      'open long',
+    ])
+  })
+
+  it('a close that never settles ends partial, and the open is not sent', async () => {
+    const { host, calls, logs } = fakeHost({
+      held: { [`${SHORT}:BTCUSDT`]: 1 },
+      settleAfterPolls: Infinity,
+    })
+    await new SignalWebhookService(host).process(strategy('short', 'long'))
+    await drain()
+    expect(calls.map((c) => c.method)).to.deep.equal(['closeDealBySignal'])
+    const [log] = [...logs.values()]
+    expect(log.outcome).to.equal('partial')
+    expect(log.finishedAt).to.equal(NOW)
+  })
+
+  it('runs signals for the same pair in arrival order', async () => {
+    const { host, calls } = fakeHost({
+      held: { [`${SHORT}:BTCUSDT`]: 1 },
+      settleAfterPolls: 3,
+    })
+    const svc = new SignalWebhookService(host)
+    const first = svc.process(strategy('short', 'long'))
+    // Strategy goes flat right after: must see the long the reversal opened.
+    const second = svc.process(strategy('long', 'flat'))
+    await Promise.all([first, second])
+    await drain()
+    expect(calls.map((c) => `${c.legId}:${c.method}`)).to.deep.equal([
+      `${SHORT}:closeDealBySignal`,
+      `${LONG}:openDealBySignal`,
+      `${LONG}:closeDealBySignal`,
+    ])
+  })
+
+  it('manual mode: enterShort on a long reverses; exitLong on flat is a no-op', async () => {
+    const { host, calls } = fakeHost({ held: { [`${LONG}:BTCUSDT`]: 1 } })
+    const svc = new SignalWebhookService(host)
+    await svc.process({
+      uuid: UUID,
+      action: 'enterShort',
+      symbol: 'BTCUSDT',
+      receivedAt: NOW,
+    })
+    await drain()
+    expect(calls.map((c) => `${c.legId}:${c.method}`)).to.deep.equal([
+      `${LONG}:closeDealBySignal`,
+      `${SHORT}:openDealBySignal`,
+    ])
+    const noop = await svc.process({
+      uuid: UUID,
+      action: 'exitLong',
+      symbol: 'BTCUSDT',
+      receivedAt: NOW,
+    })
+    expect(noop).to.deep.include({ status: StatusEnum.ok })
+    expect(noop.reason).to.match(/No long deal/)
+  })
+
+  it('manual add without size uses the leg base order; add / reduce use percent of position', async () => {
+    const { host, calls } = fakeHost({ held: { [`${LONG}:BTCUSDT`]: 1 } })
+    const svc = new SignalWebhookService(host)
+    await svc.process({
+      uuid: UUID,
+      action: 'enterLong',
+      symbol: 'BTCUSDT',
+      receivedAt: NOW,
+    })
+    await svc.process({
+      uuid: UUID,
+      action: 'exitLong',
+      symbol: 'BTCUSDT',
+      size: 25,
+      receivedAt: NOW,
+    })
+    await drain()
+    expect(calls[0]).to.deep.include({ method: 'addFundsForAllDeals' })
+    expect(calls[0].args).to.deep.equal([
+      '20',
+      'quote',
+      'BTCUSDT',
+      'fixed',
+      true,
+    ])
+    expect(calls[1].args).to.deep.equal(['25', 'base', 'BTCUSDT', 'perc', true])
+  })
+
+  it('logs an exchange mismatch as a warning only', async () => {
+    const { host, calls, logs } = fakeHost({})
+    await new SignalWebhookService(host).process(
+      strategy('flat', 'long', { exchange: 'BYBIT' }),
+    )
+    await drain()
+    expect(calls).to.have.length(1)
+    expect([...logs.values()][0].plan[0]).to.match(
+      /^warning: alert exchange "BYBIT"/,
+    )
+  })
+})
+
+describe('spec 347 — signal routing at the API', () => {
+  it('refuses any action on a Signal Bot leg uuid', () => {
+    expect(signalRoutingRefusal('startDeal', { signal: 'leg' })).to.match(
+      /one side of a Signal Bot/,
+    )
+    expect(signalRoutingRefusal('strategy', { signal: 'leg' })).to.match(
+      /one side of a Signal Bot/,
+    )
+  })
+
+  it('refuses the new actions for any other bot', () => {
+    for (const a of [
+      'strategy',
+      'enterLong',
+      'exitLong',
+      'enterShort',
+      'exitShort',
+    ]) {
+      expect(signalRoutingRefusal(a, {})).to.match(/only for Signal Bots/)
+    }
+  })
+
+  it('a Signal Bot container takes only the signal actions', () => {
+    expect(signalRoutingRefusal('startDeal', { signal: 'container' })).to.match(
+      /accepts only/,
+    )
+    expect(signalRoutingRefusal('strategy', { signal: 'container' })).to.equal(
+      undefined,
+    )
+  })
+
+  it('leaves ordinary signals and unknown uuids alone', () => {
+    expect(signalRoutingRefusal('startDeal', {})).to.equal(undefined)
+    expect(signalRoutingRefusal('strategy', undefined)).to.equal(undefined)
+  })
+})
