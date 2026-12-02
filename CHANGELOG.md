@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.139.1] - 2026-12-02
+
+### Fixed
+
+- A take-profit close the exchange keeps refusing now backs off 1 → 2 → 4 → 8 → 15 minutes as intended, instead of restarting at one minute whenever the price returns to the level more than two minutes after the last refusal
+
 ## [1.139.0] - 2026-12-02
 
 ### Added
