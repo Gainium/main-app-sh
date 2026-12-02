@@ -162,6 +162,55 @@ export function signalBotInputError(input: SignalBotInput): string | undefined {
 /** Default Max open deals of a new Signal Bot. */
 export const DEFAULT_SIGNAL_MAX_OPEN_DEALS = 1
 
+/** The highest Max open deals a Signal Bot takes (the bot form's limit). */
+export const MAX_SIGNAL_OPEN_DEALS = 200
+
+/**
+ * The paths of a Signal Bot's settings that a global variable can drive, as
+ * in the bot form: the legs resolve them like any DCA bot, the container
+ * reads the two it acts on itself (max open deals, entry size).
+ */
+export const SIGNAL_BINDABLE_PATHS = [
+  'name',
+  'maxNumberOfOpenDeals',
+  'baseOrderSize',
+  'tpPerc',
+  'slPerc',
+] as const
+
+/** The variable a settings path is bound to, if any. */
+export function boundVariableId(
+  vars: BotVars | null | undefined,
+  path: string,
+): string | undefined {
+  return vars?.paths?.find((p) => p?.path === path)?.variable || undefined
+}
+
+/**
+ * The value the container acts on for a path: the bound variable's value
+ * when it reads as a number of the right kind, else the stored one (as
+ * `replaceInputVars` does on the legs).
+ */
+export function resolveBoundNumber(
+  stored: string | number | undefined | null,
+  variableValue: string | number | undefined | null,
+  opts: { integer?: boolean; min?: number; max?: number } = {},
+): string | undefined {
+  const v = variableValue
+  if (v !== undefined && v !== null && `${v}`.trim() !== '') {
+    const n = +v
+    if (
+      Number.isFinite(n) &&
+      (!opts.integer || Number.isInteger(n)) &&
+      (opts.min === undefined || n >= opts.min) &&
+      (opts.max === undefined || n <= opts.max)
+    ) {
+      return `${n}`
+    }
+  }
+  return stored === undefined || stored === null ? undefined : `${stored}`
+}
+
 /**
  * Max open deals is the bot's hard limit (both sides together): a whole
  * number of 1 or more. Absent (undefined / null) = the default, 1. An empty
@@ -172,6 +221,9 @@ export function maxOpenDealsError(value: unknown): string | undefined {
   const text = `${value}`.trim()
   if (!/^\d+$/.test(text) || !(+text >= 1)) {
     return 'Max open deals must be a whole number of 1 or more'
+  }
+  if (+text > MAX_SIGNAL_OPEN_DEALS) {
+    return `Max open deals can be at most ${MAX_SIGNAL_OPEN_DEALS}`
   }
   return undefined
 }
@@ -228,6 +280,19 @@ export function resolveSignalSettings(
 }
 
 /**
+ * The bindings mirrored into both legs: the bindable paths only, the list
+ * rebuilt from them. Null when nothing is bound.
+ */
+export function signalVars(vars: BotVars | null | undefined): BotVars | null {
+  const allowed = new Set<string>(SIGNAL_BINDABLE_PATHS)
+  const paths = (vars?.paths ?? [])
+    .filter((p) => p?.path && p?.variable && allowed.has(p.path))
+    .map((p) => ({ path: p.path, variable: p.variable }))
+  if (!paths.length) return null
+  return { list: [...new Set(paths.map((p) => p.variable))], paths }
+}
+
+/**
  * The legacy entry fields that stand for an entry execution, so the engine's
  * order-type and re-pricing reads agree with it (as the bot form writes them).
  */
@@ -263,7 +328,7 @@ export function buildSignalLegSettings(
     exchangeUUID: input.exchangeUUID,
     ...(input.baseAsset ? { baseAsset: input.baseAsset } : {}),
     ...(input.quoteAsset ? { quoteAsset: input.quoteAsset } : {}),
-    vars: input.vars ?? null,
+    vars: signalVars(input.vars),
     type: DCATypeEnum.signal,
     strategy,
     profitCurrency: s.profitCurrency ?? 'quote',

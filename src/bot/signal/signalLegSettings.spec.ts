@@ -16,8 +16,12 @@ import {
   StrategyEnum,
 } from '../../../types'
 import {
+  boundVariableId,
   buildSignalLegSettings,
+  MAX_SIGNAL_OPEN_DEALS,
   maxOpenDealsError,
+  resolveBoundNumber,
+  signalVars,
   resolveMaxOpenDeals,
   resolveSignalSettings,
   signalBotInputError,
@@ -258,5 +262,50 @@ describe('spec 347 — Signal Bot leg settings', () => {
       resolveSignalSettings({}, true, { closeExecution: chase }).closeExecution,
     ).to.deep.equal(chase)
     expect(resolveSignalSettings({}, true).closeExecution).to.equal(null)
+  })
+
+  it('mirrors the global-variable bindings into both legs (bindable paths only)', () => {
+    const vars = {
+      list: ['v1', 'v2', 'v3'],
+      paths: [
+        { path: 'maxNumberOfOpenDeals', variable: 'v1' },
+        { path: 'tpPerc', variable: 'v2' },
+        // Not a Signal Bot setting: dropped.
+        { path: 'step', variable: 'v3' },
+      ],
+    }
+    for (const strategy of [StrategyEnum.long, StrategyEnum.short]) {
+      const leg = buildSignalLegSettings(
+        { ...input(), vars },
+        strategy,
+      ) as unknown as Record<string, unknown>
+      expect(leg.vars).to.deep.equal({
+        list: ['v1', 'v2'],
+        paths: [
+          { path: 'maxNumberOfOpenDeals', variable: 'v1' },
+          { path: 'tpPerc', variable: 'v2' },
+        ],
+      })
+    }
+    expect(signalVars(null)).to.equal(null)
+    expect(signalVars({ list: ['x'], paths: [{ path: 'step', variable: 'x' }] })).to.equal(null)
+    expect(boundVariableId(vars, 'tpPerc')).to.equal('v2')
+    expect(boundVariableId(vars, 'slPerc')).to.equal(undefined)
+  })
+
+  it('a bound max open deals / size acts with the variable value when it is valid', () => {
+    const deals = { integer: true, min: 1, max: MAX_SIGNAL_OPEN_DEALS }
+    expect(resolveBoundNumber('2', '5', deals)).to.equal('5')
+    expect(resolveBoundNumber('2', 7, deals)).to.equal('7')
+    // Not a usable value: the stored one.
+    for (const bad of ['', 'abc', '1.5', '0', '201', null, undefined]) {
+      expect(resolveBoundNumber('2', bad as never, deals)).to.equal('2')
+    }
+    expect(resolveBoundNumber('20', '35.5', { min: Number.MIN_VALUE })).to.equal('35.5')
+  })
+
+  it('max open deals is at most 200, as in the bot form', () => {
+    expect(maxOpenDealsError('200')).to.equal(undefined)
+    expect(maxOpenDealsError('201')).to.match(/at most 200/)
   })
 })

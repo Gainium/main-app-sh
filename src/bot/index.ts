@@ -35,6 +35,9 @@ import { CLOSE_SETTLE, awaitDealsClosed } from './closeSettle'
 import { parseSignalDealOverrides } from './signalDealOverrides'
 import {
   buildSignalLegSettings,
+  boundVariableId,
+  MAX_SIGNAL_OPEN_DEALS,
+  resolveBoundNumber,
   resolveSignalSettings,
   signalBotInputError,
   type SignalBotInput,
@@ -239,6 +242,7 @@ import {
   comboTransactionsDb,
   dcaBotDb,
   dcaDealsDb,
+  globalVarsDb,
   hedgeComboBotDb,
   hedgeDCABotDb,
   minigridDb,
@@ -9228,6 +9232,31 @@ class Bot<T extends UserSchema = UserSchema> {
         : undefined
     const long = legs.find((b) => b.settings?.strategy === StrategyEnum.long)
     const short = legs.find((b) => b.settings?.strategy === StrategyEnum.short)
+    // A setting bound to a global variable acts with the variable's value,
+    // as the legs read it (`replaceInputVars`): max open deals and the size
+    // an add without `size` uses.
+    const bound = await this.signalBoundValues(
+      doc.userId,
+      (long ?? short)?.vars,
+    )
+    const maxOpenDeals = resolveBoundNumber(
+      (long ?? short)?.settings?.maxNumberOfOpenDeals,
+      bound.maxNumberOfOpenDeals,
+      { integer: true, min: 1, max: MAX_SIGNAL_OPEN_DEALS },
+    )
+    const legWithEntry = (leg?: SignalLeg): SignalLeg | undefined =>
+      leg?.entry
+        ? {
+            ...leg,
+            entry: {
+              ...leg.entry,
+              qty:
+                resolveBoundNumber(leg.entry.qty, bound.baseOrderSize, {
+                  min: Number.MIN_VALUE,
+                }) ?? leg.entry.qty,
+            },
+          }
+        : leg
     return {
       id: `${doc._id}`,
       userId: doc.userId,
@@ -9235,16 +9264,40 @@ class Bot<T extends UserSchema = UserSchema> {
       status: doc.status,
       exchange: long?.exchange ?? short?.exchange ?? '',
       futures: !!(long ?? short)?.settings?.futures,
-      maxOpenDeals: +((long ?? short)?.settings?.maxNumberOfOpenDeals ?? 0) || 0,
+      maxOpenDeals: +(maxOpenDeals ?? 0) || 0,
       coinm: !!(long ?? short)?.settings?.coinm,
       pairFilters: effectivePairFilters(
         doc.signalSettings,
         [(long ?? short)?.settings?.pair ?? []].flat(),
       ),
       signalSettings: doc.signalSettings as SignalBotSettings,
-      long: toLeg(long),
-      short: toLeg(short),
+      long: legWithEntry(toLeg(long)),
+      short: legWithEntry(toLeg(short)),
     }
+  }
+
+  /**
+   * Spec 347: the values of the global variables a Signal Bot's max open
+   * deals and entry size are bound to (the user's own variables only).
+   */
+  protected async signalBoundValues(
+    userId: string,
+    vars: BotVars | null | undefined,
+  ): Promise<Partial<Record<'maxNumberOfOpenDeals' | 'baseOrderSize', string | number>>> {
+    const out: Partial<
+      Record<'maxNumberOfOpenDeals' | 'baseOrderSize', string | number>
+    > = {}
+    for (const path of ['maxNumberOfOpenDeals', 'baseOrderSize'] as const) {
+      const id = boundVariableId(vars, path)
+      if (!id) continue
+      const res = await globalVarsDb
+        .readData({ _id: id, userId }, { value: 1 })
+        .catch(() => undefined)
+      const value =
+        res && res.status === StatusEnum.ok ? res.data?.result?.value : undefined
+      if (value !== undefined && value !== null) out[path] = value
+    }
+    return out
   }
 
   /**
