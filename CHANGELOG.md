@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.138.5] - 2026-12-02
+
+### Fixed
+
+- A combo deal that closes because its grid emptied the position no longer subtracts the grid fills' fees a second time from its profit
+
 ## [1.138.4] - 2026-12-02
 
 ### Fixed
