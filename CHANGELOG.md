@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.137.3] - 2026-12-02
+
+### Fixed
+
+- A bot no longer places the same order back every few seconds when the exchange cancels it each time it is placed. A level is placed back at most 3 times in 10 minutes, then held with a growing pause, and the bot shows one warning.
+
 ## [1.137.2] - 2026-12-02
 
 ### Fixed
