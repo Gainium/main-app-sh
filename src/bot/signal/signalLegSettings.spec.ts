@@ -21,6 +21,7 @@ import {
   MAX_SIGNAL_OPEN_DEALS,
   maxOpenDealsError,
   resolveBoundNumber,
+  signalQuoteError,
   signalVars,
   resolveMaxOpenDeals,
   resolveSignalSettings,
@@ -36,6 +37,7 @@ const input = (
   exchangeUUID: 'acct',
   pair: ['BTCUSDT', 'ETHUSDT'],
   settings: { baseOrderSize: '20', ...over } as SignalBotInput['settings'],
+  signalSettings: { quoteFilter: ['USDT'] },
 })
 
 describe('spec 347 — Signal Bot leg settings', () => {
@@ -134,7 +136,10 @@ describe('spec 347 — Signal Bot leg settings', () => {
     expect(
       signalBotInputError({
         ...input(),
-        signalSettings: { allowPairs: 'BTCUSDT' as unknown as string[] },
+        signalSettings: {
+          quoteFilter: ['USDT'],
+          allowPairs: 'BTCUSDT' as unknown as string[],
+        },
       }),
     ).to.match(/allowPairs must be a list/)
   })
@@ -242,7 +247,10 @@ describe('spec 347 — Signal Bot leg settings', () => {
     expect(
       signalBotInputError({
         ...input(),
-        signalSettings: { closeExecution: { mode: 'teleport' } as never },
+        signalSettings: {
+          quoteFilter: ['USDT'],
+          closeExecution: { mode: 'teleport' } as never,
+        },
       }),
     ).to.match(/Signal close execution: mode must be one of/)
     expect(
@@ -307,5 +315,22 @@ describe('spec 347 — Signal Bot leg settings', () => {
   it('max open deals is at most 200, as in the bot form', () => {
     expect(maxOpenDealsError('200')).to.equal(undefined)
     expect(maxOpenDealsError('201')).to.match(/at most 200/)
+  })
+
+  it('a Signal Bot trades one quote currency: required, a single asset', () => {
+    const withQuote = (q: unknown) => ({
+      ...input(),
+      signalSettings: { quoteFilter: q as string[] },
+    })
+    expect(signalBotInputError(withQuote(['USDT']))).to.equal(undefined)
+    expect(signalBotInputError(withQuote(['USDT', 'usdc']))).to.match(/one quote currency/)
+    expect(signalBotInputError(withQuote(['USDT', 'usdt']))).to.equal(undefined)
+    expect(signalBotInputError(withQuote([]))).to.match(/Pick the quote currency/)
+    expect(signalBotInputError({ ...input(), signalSettings: {} })).to.match(/Pick the quote/)
+    // A bot saved before the quote was asked for may keep none.
+    expect(
+      signalBotInputError(withQuote([]), { requireQuote: false }),
+    ).to.equal(undefined)
+    expect(signalQuoteError('USDT', true)).to.match(/must be a list/)
   })
 })

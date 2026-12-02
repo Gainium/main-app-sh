@@ -5186,13 +5186,22 @@ class Bot<T extends UserSchema = UserSchema> {
     // Spec 347: pairs come from the signal. A save keeps the pairs the legs
     // already hold; the form edits the filters, not the pair list.
     const heldPairs = [long.settings.pair].flat().filter(Boolean)
+    const storedQuote = stored.data.result.signalSettings?.quoteFilter ?? []
     const full: SignalBotInput = {
       ...input,
       pair: heldPairs,
       exchange: long.exchange,
       exchangeUUID: long.exchangeUUID,
+      // A save that does not send the quote keeps the stored one.
+      signalSettings: {
+        ...(input.signalSettings ?? {}),
+        quoteFilter: input.signalSettings?.quoteFilter ?? storedQuote,
+      },
     }
-    const error = signalBotInputError(full)
+    // A bot saved before the quote currency was asked for may keep none.
+    const error = signalBotInputError(full, {
+      requireQuote: !!storedQuote.length,
+    })
     if (error) {
       return { status: StatusEnum.notok as const, reason: error, data: null }
     }

@@ -122,8 +122,22 @@ export type SignalBotInput = {
 }
 
 /** Why a Signal Bot form cannot be saved, or undefined. */
-export function signalBotInputError(input: SignalBotInput): string | undefined {
+export function signalBotInputError(
+  input: SignalBotInput,
+  opts: {
+    /**
+     * The quote currency must be given (one asset). Off only for saving a bot
+     * created before the quote was a form field and still without one.
+     */
+    requireQuote?: boolean
+  } = {},
+): string | undefined {
   if (!input?.name?.trim()) return 'Name is required'
+  const quoteError = signalQuoteError(
+    input.signalSettings?.quoteFilter,
+    opts.requireQuote ?? true,
+  )
+  if (quoteError) return quoteError
   const s = input.settings
   if (!s || !(+s.baseOrderSize > 0)) {
     return 'Order size must be a positive number'
@@ -155,6 +169,30 @@ export function signalBotInputError(input: SignalBotInput): string | undefined {
     if (v !== undefined && v !== null && !Array.isArray(v)) {
       return `${k} must be a list`
     }
+  }
+  return undefined
+}
+
+/**
+ * A Signal Bot trades one quote currency (its order size and profit are in
+ * it): the quote filter is that one asset. Several assets are refused; none
+ * is refused unless allowed (a bot saved before it was asked for).
+ */
+export function signalQuoteError(
+  quoteFilter: unknown,
+  required: boolean,
+): string | undefined {
+  if (quoteFilter !== undefined && quoteFilter !== null && !Array.isArray(quoteFilter)) {
+    return 'quoteFilter must be a list'
+  }
+  const list = ((quoteFilter as unknown[] | null | undefined) ?? [])
+    .map((q) => `${q ?? ''}`.trim())
+    .filter(Boolean)
+  if (new Set(list.map((q) => q.toUpperCase())).size > 1) {
+    return 'A Signal Bot trades one quote currency: pick one'
+  }
+  if (required && !list.length) {
+    return 'Pick the quote currency the bot trades in'
   }
   return undefined
 }
