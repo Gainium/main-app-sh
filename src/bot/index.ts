@@ -8902,9 +8902,18 @@ class Bot<T extends UserSchema = UserSchema> {
             ? res.data.result.map((d) => `${d._id}`)
             : undefined
         },
-        openDealCount: async (legIds) => {
+        openDealCount: async (legIds, excludeDealIds) => {
           const res = await this.dcaDealsDb.countData({
             botId: { $in: legIds },
+            ...(excludeDealIds?.length
+              ? {
+                  _id: {
+                    $nin: excludeDealIds
+                      .filter((id) => Types.ObjectId.isValid(id))
+                      .map((id) => new Types.ObjectId(id)),
+                  },
+                }
+              : {}),
             status: {
               $in: [DCADealStatusEnum.open, DCADealStatusEnum.start],
             },

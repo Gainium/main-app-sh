@@ -128,8 +128,14 @@ export interface SignalWebhookHost extends SignalLogStore {
   claim(key: string): Promise<boolean>
   /** Ids of the leg's open + opening deals on the pair; undefined = unreadable. */
   heldDeals(legId: string, symbol: string): Promise<string[] | undefined>
-  /** Open + opening deals of these legs on every pair; undefined = unreadable. */
-  openDealCount(legIds: string[]): Promise<number | undefined>
+  /**
+   * Open + opening deals of these legs on every pair, leaving out
+   * `excludeDealIds`; undefined = unreadable.
+   */
+  openDealCount(
+    legIds: string[],
+    excludeDealIds?: string[],
+  ): Promise<number | undefined>
   /** The deal the leg created on the pair at or after `since`, if any. */
   findNewDeal(
     legId: string,
@@ -205,6 +211,26 @@ const releaseOpen = (id: string) => {
   if (left > 0) pendingOpens.set(id, left)
   else pendingOpens.delete(id)
 }
+
+/**
+ * Deals that a running reversal (a plan that closes, then opens) is closing,
+ * per Signal Bot. The max-open-deals check of a signal on another pair leaves
+ * them out: the reversal frees that slot itself and its open is already in
+ * `pendingOpens`, so counting both made two simultaneous reversals refuse
+ * each other's open (the pair was closed and left flat).
+ */
+const closingDeals = new Map<string, Map<symbol, string[]>>()
+/**
+ * Per Signal Bot: from reading the open-deal count to reserving the plan's
+ * opens and closes is one critical section, so a signal on another pair never
+ * reads the count before a running plan's reservation and its pending opens
+ * after it.
+ */
+const capacityMutex = new IdMutex(undefined, 30_000)
+const otherClosingDeals = (id: string, own: symbol) =>
+  [...(closingDeals.get(id)?.entries() ?? [])]
+    .filter(([k]) => k !== own)
+    .flatMap(([, ids]) => ids)
 
 export class SignalWebhookService {
   constructor(private host: SignalWebhookHost) {}
@@ -429,60 +455,93 @@ export class SignalWebhookService {
     let limitReason: string | undefined
     const opens = steps.filter((s) => s.kind === 'open').length
     const max = container.maxOpenDeals
-    if (opens && max && max > 0) {
-      const total = await host.openDealCount([
-        container.long.id,
-        container.short.id,
-      ])
-      if (total === undefined) {
-        const reason = 'Could not read the open deals; nothing was sent.'
-        if (test) return refuse(reason, pair)
-        await log.finish('failed', { reason, plan: warnings, symbol: pair })
-        host.notice({ uuid, action, kind: 'refused', reason, receivedAt })
-        reply(notOk("Could not read the bot's open deals, please retry."))
+    const closingKey = Symbol(pair)
+    let capacityLocked = false
+    const unlockCapacity = () => {
+      if (capacityLocked) {
+        capacityLocked = false
+        capacityMutex.release(container.id)
+      }
+    }
+    let reserved = 0
+    let closingIds: string[] = []
+    let planText: string[] = []
+    try {
+      if (opens && max && max > 0) {
+        await capacityMutex.lock(container.id)
+        capacityLocked = true
+        const total = await host.openDealCount(
+          [container.long.id, container.short.id],
+          otherClosingDeals(container.id, closingKey),
+        )
+        if (total === undefined) {
+          const reason = 'Could not read the open deals; nothing was sent.'
+          if (test) return refuse(reason, pair)
+          await log.finish('failed', { reason, plan: warnings, symbol: pair })
+          host.notice({ uuid, action, kind: 'refused', reason, receivedAt })
+          reply(notOk("Could not read the bot's open deals, please retry."))
+          return
+        }
+        const closedFirst = steps
+          .filter((s) => s.kind === 'close')
+          .reduce((n, s) => n + heldIds[s.side].length, 0)
+        const after =
+          total + (pendingOpens.get(container.id) ?? 0) - closedFirst
+        if (after + opens > max) {
+          const why = `This bot already holds ${total} open deal${
+            total === 1 ? '' : 's'
+          } and its Max open deals is ${max}, so no new deal was opened on ${pair}.`
+          const firstOpen = steps.findIndex((s) => s.kind === 'open')
+          // Keep what comes before the open (a reversal's close); drop the
+          // wait that only existed for the open.
+          steps = steps
+            .slice(0, firstOpen)
+            .filter((s, i, a) => !(s.kind === 'settle' && i === a.length - 1))
+          if (!steps.length) return refuse(why, pair, 'refused', warnings)
+          limitReason = why
+        }
+      }
+      planText = [
+        ...warnings,
+        ...steps.map(describeStep),
+        ...(limitReason ? [`skip open: ${limitReason}`] : []),
+      ]
+      if (test) {
+        await log.finish('test', {
+          reason: limitReason
+            ? `Test signal: nothing was traded. ${limitReason}`
+            : 'Test signal: nothing was traded.',
+          plan: planText,
+          dealIds: [...heldIds.long, ...heldIds.short],
+          symbol: pair,
+        })
+        reply(
+          ok('Test signal: nothing was traded.', {
+            test: true,
+            plan: planText,
+          }),
+        )
         return
       }
-      const closedFirst = steps
-        .filter((s) => s.kind === 'close')
-        .reduce((n, s) => n + heldIds[s.side].length, 0)
-      const after =
-        total + (pendingOpens.get(container.id) ?? 0) - closedFirst
-      if (after + opens > max) {
-        const why = `This bot already holds ${total} open deal${
-          total === 1 ? '' : 's'
-        } and its Max open deals is ${max}, so no new deal was opened on ${pair}.`
-        const firstOpen = steps.findIndex((s) => s.kind === 'open')
-        // Keep what comes before the open (a reversal's close); drop the
-        // wait that only existed for the open.
-        steps = steps
-          .slice(0, firstOpen)
-          .filter((s, i, a) => !(s.kind === 'settle' && i === a.length - 1))
-        if (!steps.length) return refuse(why, pair, 'refused', warnings)
-        limitReason = why
+      reserved = steps.filter((s) => s.kind === 'open').length
+      reserveOpen(container.id, reserved)
+      closingIds = reserved
+        ? steps.flatMap((s) => (s.kind === 'close' ? heldIds[s.side] : []))
+        : []
+      if (closingIds.length) {
+        const own = closingDeals.get(container.id) ?? new Map()
+        own.set(closingKey, closingIds)
+        closingDeals.set(container.id, own)
       }
-    }
-    const planText = [
-      ...warnings,
-      ...steps.map(describeStep),
-      ...(limitReason ? [`skip open: ${limitReason}`] : []),
-    ]
-    if (test) {
-      await log.finish('test', {
-        reason: limitReason
-          ? `Test signal: nothing was traded. ${limitReason}`
-          : 'Test signal: nothing was traded.',
-        plan: planText,
-        dealIds: [...heldIds.long, ...heldIds.short],
-        symbol: pair,
-      })
-      reply(
-        ok('Test signal: nothing was traded.', { test: true, plan: planText }),
-      )
-      return
+    } finally {
+      unlockCapacity()
     }
     const basePort = this.legPort(container, pair, heldIds, receivedAt)
-    let reserved = steps.filter((s) => s.kind === 'open').length
-    reserveOpen(container.id, reserved)
+    const releaseClosing = () => {
+      const own = closingDeals.get(container.id)
+      if (!own?.delete(closingKey)) return
+      if (!own.size) closingDeals.delete(container.id)
+    }
     const port: SignalLegPort = {
       ...basePort,
       confirmOpen: async (side) => {
@@ -503,6 +562,7 @@ export class SignalWebhookService {
         reserved--
         releaseOpen(container.id)
       }
+      releaseClosing()
     })
     if (limitReason && result.outcome === 'executed') {
       result.outcome = 'partial'
