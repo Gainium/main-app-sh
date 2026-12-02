@@ -776,6 +776,13 @@ const tpCloseBackoff = new RetryBackoff({
   namespace: 'tpc',
   minMs: 60 * 1000,
   maxMs: 15 * 60 * 1000,
+  // The price only re-triggers the close while it sits at the TP level, so
+  // refusals arrive minutes apart. With the default memory (2x the window,
+  // 2 min at attempt 1) every such refusal found the counter expired and
+  // restarted at 1 min, so the ladder never climbed (spec 353). Remembering
+  // the run for an hour lets it reach 15 min; an accepted close still clears
+  // it at once.
+  memoryMs: 60 * 60 * 1000,
 })
 
 /**

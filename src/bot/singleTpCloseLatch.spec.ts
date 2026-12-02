@@ -279,6 +279,31 @@ describe('a refused single-TP market close is retried without a restart (spec 32
     expect(bot.sent.length).to.be.within(10, 13)
   })
 
+  it('spec 353 §2: refusals minutes apart still climb the ladder to the 15 min cap', async () => {
+    const { bot } = buildBot()
+    // The price reaches the TP level once every 6 min (between visits it sits
+    // away from it, so no tick runs): 4 h of visits against a venue that
+    // refuses every time. Production saw exactly this shape: gaps of 2–8 min,
+    // and every send logged as attempt 1 because the counter had expired.
+    const attempts: number[] = []
+    for (let i = 0; i < 40; i++) {
+      const before = bot.logs.length
+      await tick(bot)
+      for (const l of bot.logs.slice(before)) {
+        const m = /^Deal \S+ TP level .*\(attempt (\d+)\)/.exec(l)
+        if (m) attempts.push(Number(m[1]))
+      }
+      await clock.tickAsync(6 * MIN)
+    }
+    // Every recorded refusal escalates the one before it.
+    expect(attempts.slice(0, 5)).to.deep.equal([1, 2, 3, 4, 5])
+    attempts.forEach((a, i) => expect(a).to.equal(i + 1))
+    // Once at the cap, 15 min windows let one 6-min visit in three through:
+    // 1+2+4+8 min climb, then ~15–18 min apart — not one send per visit.
+    expect(bot.sent.length).to.be.within(14, 18)
+    expect(bot.sent.length).to.equal(attempts.length)
+  })
+
   it('§3.5 a close not started by the TP level check leaves the backoff alone', async () => {
     const { bot, full } = buildBot()
     await settle(bot.closeDealById(
