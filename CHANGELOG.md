@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.139.7] - 2026-12-03
+
+### Changed
+
+- When an exchange cancels a resting order, the bot log now names the reason the exchange gave (where the exchange reports one)
+
 ## [1.139.6] - 2026-12-03
 
 ### Fixed
