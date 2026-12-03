@@ -1624,6 +1624,17 @@ class MainBot<T extends IMainBot> {
     ) {
       return false
     }
+    // A Quantitative Rules deferral holds exactly this shape (`NEW` / `'-1'`)
+    // while its retry is armed, and the venue rightly has never heard of it.
+    // The retry decides its fate: it re-sends it or gives it up. Retiring it
+    // here wrote the row CANCELED and the timer then placed it anyway, a live
+    // order the bot's records call cancelled. Spec 357 §4.3.
+    if (this.quantRulesRetryTimers?.has(order.clientOrderId)) {
+      this.handleLog(
+        `Order ${order.clientOrderId} is not on the exchange (${reason}) but its Binance Quantitative Rules retry is pending — left for the retry`,
+      )
+      return false
+    }
     this.handleLog(
       `Order ${order.clientOrderId} never reached the exchange and the exchange confirms it does not exist (${reason}) — retiring it as CANCELED`,
     )
@@ -9708,6 +9719,12 @@ class MainBot<T extends IMainBot> {
       ? `Opening order for deal ${order.dealId}`
       : `Order ${key}`
     const attempt = (this.quantRulesRetryAttempts.get(key) ?? 0) + 1
+    // The pre-send gate defers an order it has already put in `this.orders`;
+    // the venue-refusal path removes it first. Only the first kind can be taken
+    // back meanwhile (a cancel, a write-off, a retire), and a retry must not
+    // place an order the bot has let go of. Spec 357 §4.4.
+    const heldWhenArmed =
+      !isDealStart && !!this.orders?.has(order.clientOrderId)
 
     const giveUp = async (why: string) => {
       this.quantRulesRetryAttempts.delete(key)
@@ -9813,6 +9830,22 @@ class MainBot<T extends IMainBot> {
           `Quantitative Rules deferred retry dropped for ${label}: deal ${order.dealId} no longer open`,
         )
         return
+      }
+      if (heldWhenArmed) {
+        const held = this.orders?.get(order.clientOrderId)
+        if (
+          !held ||
+          (held.status !== 'NEW' && held.status !== 'PARTIALLY_FILLED') ||
+          this.isWrittenOffClientOrderId(order.clientOrderId)
+        ) {
+          this.quantRulesRetryAttempts.delete(key)
+          this.handleLog(
+            `Quantitative Rules deferred retry dropped for ${label}: the order is no longer held${
+              held ? ` (${held.status})` : ''
+            }`,
+          )
+          return
+        }
       }
       // A deal's opening order needs its CALLER re-run, not itself re-sent —
       // see `retryDealStart`.

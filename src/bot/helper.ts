@@ -2092,6 +2092,15 @@ function createBotHelper<
         try {
           for (const order of orderSettings.cancel) {
             const result = await this.cancelGridOnExchange(order)
+            // One line per level taken down: the reconcile pass used to
+            // cancel a whole ladder without a trace in the bot log. Spec 357 §4.2.
+            if (result?.status === 'CANCELED') {
+              this.handleLog(
+                `Cancelled grid level ${order.side} ${order.price} qty ${order.qty}: not in the current grid${
+                  realOrders ? ' (reconcile of held orders)' : ''
+                }`,
+              )
+            }
             if (result && !realOrders) {
               await this.countBalances(lastPrice)
             }
@@ -2154,7 +2163,13 @@ function createBotHelper<
               this.processFilledOrder(result, result.updateTime)
             }
           }
-          if (!result) {
+          // Nothing came back: the level is dropped from the ladder only when
+          // no order holds it. An order already resting on the level, or the
+          // placeholder of a send the Quantitative Rules gate deferred (its
+          // retry is armed), also returns nothing; dropping those made
+          // `this.grids` forget orders the bot still holds, and the next
+          // `realOrders` pass cancelled every one of them. Spec 357 §4.1.
+          if (!result && !this.isOrderExist(order, TypeOrderEnum.regular)) {
             this.grids = (this.grids ?? []).filter(
               (g) =>
                 !(
