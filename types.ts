@@ -2583,7 +2583,7 @@ export type ExchangeHlAgent = {
    * share one Gainium agent, so a renewal must update all of them.
    */
   ownerHash?: string
-  state?: 'active' | 'expired' | 'missing' | 'master' | 'unknown'
+  state?: 'active' | 'expired' | 'missing' | 'gone' | 'master' | 'unknown'
   expiresAt?: number | null
   checkedAt?: number
   /** The `expiresAt` the notice ladder below belongs to. */
