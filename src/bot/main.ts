@@ -281,6 +281,8 @@ import {
   type VenuePutBackBudget,
   isVenueCancelToReplace,
   isVenuePutBackStale,
+  venueCancelReason,
+  venueCancelReasonNote,
   venuePutBackDecision,
   venuePutBackLevelKey,
 } from './venueCancelReplace'
@@ -2336,8 +2338,11 @@ class MainBot<T extends IMainBot> {
   /**
    * Called by `processOrderQueue` for every cancel report, after the engine's
    * own cancel callback. Queues the ones to place back. Spec 247.
+   *
+   * `cancelReason` is the venue's own reason for the cancel, when the venue
+   * sends one (spec 358); it only reaches the log lines.
    */
-  protected noteVenueCancel(order: Order) {
+  protected noteVenueCancel(order: Order, cancelReason?: string) {
     if (!isVenueCancelToReplace(order, this.isOwnCancel(order.clientOrderId))) {
       return
     }
@@ -2346,13 +2351,15 @@ class MainBot<T extends IMainBot> {
     }
     if (
       !this.venueCanceledOrders?.has(order.clientOrderId) &&
-      !this.takeVenuePutBack(order)
+      !this.takeVenuePutBack(order, cancelReason)
     ) {
       return
     }
     ;(this.venueCanceledOrders ??= new Map()).set(order.clientOrderId, order)
     this.handleLog(
-      `Order ${order.clientOrderId} (${order.typeOrder}) was cancelled on the exchange after resting, it will be placed again`,
+      `Order ${order.clientOrderId} (${order.typeOrder}) was cancelled on the exchange after resting${venueCancelReasonNote(
+        cancelReason,
+      )}, it will be placed again`,
     )
     this.scheduleVenueCanceled(this.botId)
   }
@@ -2365,7 +2372,7 @@ class MainBot<T extends IMainBot> {
    * every time it is placed back uses it up: the level is then left to the
    * fill / reconcile path, and the user is told once per hold. Spec 347.
    */
-  protected takeVenuePutBack(order: Order): boolean {
+  protected takeVenuePutBack(order: Order, cancelReason?: string): boolean {
     const now = Date.now()
     const budgets = (this.venuePutBacks ??= new Map())
     const key = venuePutBackLevelKey(order)
@@ -2384,7 +2391,9 @@ class MainBot<T extends IMainBot> {
     }
     const price = +order.origPrice || +order.price
     this.handleLog(
-      `Order ${order.clientOrderId} (${order.typeOrder} ${order.side} ${price}) was cancelled on the exchange again, not placing it back until ${new Date(budget.heldUntil).toISOString()}`,
+      `Order ${order.clientOrderId} (${order.typeOrder} ${order.side} ${price}) was cancelled on the exchange again${venueCancelReasonNote(
+        cancelReason,
+      )}, not placing it back until ${new Date(budget.heldUntil).toISOString()}`,
     )
     if (exhausted && budget.holds === 1) {
       this.postUserNotice(
@@ -9365,7 +9374,7 @@ class MainBot<T extends IMainBot> {
           await onCanceled(order, order.updateTime, order.status === 'EXPIRED')
         }
         if (order.status === 'CANCELED') {
-          this.noteVenueCancel(order)
+          this.noteVenueCancel(order, venueCancelReason(msg))
         }
       } else {
         const held = this.getOrderFromMap(orderId)

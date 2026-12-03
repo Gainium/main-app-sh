@@ -4705,6 +4705,11 @@ export interface SpotUpdate {
   feeBreakdown?: { asset: string; amount: string }[]
   /** Venue-computed USD value of the fee — only Kraken spot today. */
   feePaidUsd?: string
+  /**
+   * The venue's own reason for a cancel, raw (Bitget futures `cancelReason`,
+   * Bybit `cancelType`). Forwarded by websocket-connector; only logged here.
+   */
+  cancelReason?: string
 }
 export type ExecutionReport = (SpotUpdate | OrderUpdate) & {
   liquidation?: boolean

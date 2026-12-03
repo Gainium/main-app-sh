@@ -217,3 +217,22 @@ export const venuePutBackDecision = (
     budget: { at: [], heldUntil: now + hold, holds: holds + 1 },
   }
 }
+
+/**
+ * The venue's own reason for a cancel, as websocket-connector forwards it on
+ * the order report (Bitget futures `cancelReason`, Bybit `cancelType`), raw.
+ * Undefined when the venue sent none, or only a placeholder. Spec 358.
+ */
+export const venueCancelReason = (report: unknown): string | undefined => {
+  const reason = (report as { cancelReason?: unknown } | null | undefined)
+    ?.cancelReason
+  if (typeof reason !== 'string') {
+    return undefined
+  }
+  const trimmed = reason.trim()
+  return trimmed && trimmed.toUpperCase() !== 'UNKNOWN' ? trimmed : undefined
+}
+
+/** The log-line fragment for a venue cancel reason, empty without one. */
+export const venueCancelReasonNote = (reason?: string) =>
+  reason ? ` (venue reason: ${reason})` : ''
