@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.139.2] - 2026-12-03
+
+### Fixed
+
+- One-way futures: when a safety order or a new deal is held because of an open opposite-direction deal, the message now names that deal instead of claiming the exchange holds a position on that side
+
 ## [1.139.1] - 2026-12-02
 
 ### Fixed
