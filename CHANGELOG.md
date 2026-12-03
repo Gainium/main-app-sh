@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.139.3] - 2026-12-03
+
+### Fixed
+
+- Hyperliquid connections expose the hash of the account that approves their API wallet, so sub-accounts of one main wallet can be renewed together
+
 ## [1.139.2] - 2026-12-03
 
 ### Fixed
