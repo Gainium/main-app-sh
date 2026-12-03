@@ -36,6 +36,7 @@ import { observedFeeOnSide, observedFeeSplit } from './orderFee'
 import { estimatedFeeRate } from './placedOrderType'
 import { observedFeeLegs, accrueFeeLedger } from './feeLedger'
 import { gridBudgetVerdict, gridBudgetRefusalMessage } from './gridBudgetGuard'
+import { marketClosedLevelKey } from './marketClosedRetry'
 
 import type {
   BotData,
@@ -1826,11 +1827,53 @@ function createBotHelper<
       return order.typeOrder === TypeOrderEnum.regular
     }
     /**
-     * Place a burst of venue-cancelled levels again in one pass, under the
-     * mutex `limitOrders` holds so it never interleaves with a ladder rebuild.
-     * A level the current ladder no longer has (a fill rebuilt it meanwhile)
-     * is dropped; one that already rests is skipped by `placeRegularOrder`.
-     * Spec 201 §4.2.
+     * The levels the grid wants now: `this.grids` together with the ladder
+     * rebuilt, without changing `this.grids`, from the anchor a fill and a
+     * restart use (the last fill if it is on the grid, else the latest price
+     * on the BUY side). `limitOrders` drops every level it failed to place
+     * from `this.grids`, so `this.grids` alone forgets exactly the levels a
+     * trading pause refused. Spec 356 §4.1.
+     */
+    private async ladderForHeldLevels(): Promise<Grid[]> {
+      const known = this.grids ?? []
+      try {
+        const fill = this.lastFilled
+        const fillPrice = fill ? parseFloat(fill.origPrice || fill.price) : NaN
+        const anchored = !!fill && this.isPriceOnCurrentGrid(fillPrice)
+        const price = anchored
+          ? fillPrice
+          : await this.getLatestPrice(this.data?.settings.pair ?? '')
+        if (!price || isNaN(price)) {
+          return known
+        }
+        const side =
+          anchored && fill?.side === 'SELL'
+            ? OrderSideEnum.sell
+            : OrderSideEnum.buy
+        const rebuilt = await this.generateCurrentGrids(
+          price,
+          side,
+          false,
+          false,
+          true,
+        )
+        return [...known, ...(rebuilt ?? [])]
+      } catch (e) {
+        this.handleWarn(
+          `Cannot rebuild the ladder for held levels, using the current one: ${(e as Error)?.message ?? e}`,
+        )
+        return known
+      }
+    }
+    /**
+     * Place a burst of venue-cancelled or held levels again in one pass, under
+     * the mutex `limitOrders` holds so it never interleaves with a ladder
+     * rebuild. A level the ladder no longer has (a fill rebuilt it meanwhile)
+     * is dropped and one that already rests is skipped, each with its reason
+     * logged. A level placed again goes back into `this.grids`; one still not
+     * placed is held again on the back-off, unless the refusal path already
+     * holds it or the venue refused it outright (that refusal decided its
+     * fate). Spec 201 §4.2, spec 356.
      */
     @IdMute(mutex, (botId: string) => `${botId}`)
     protected override async replaceVenueCanceledBatch(
@@ -1840,30 +1883,66 @@ function createBotHelper<
       if (!queued.length || !this.data || this.blockLimit) {
         return 0
       }
+      // Spec 356 §4.4: still wanted but not placed, so held again, unless the
+      // refusal path already holds the level or the venue refused it outright.
+      const holdAgain = (o: Order, sentId: string | undefined, why: string) => {
+        const key = marketClosedLevelKey(o)
+        if (
+          this.marketClosedOrders?.has(key) ||
+          this.outOfBandOrders?.has(key) ||
+          this.isWrittenOffClientOrderId(sentId)
+        ) {
+          return
+        }
+        this.holdRefusedForRetry(o, why)
+      }
       const ed = await this.getExchangeInfo(this.data.settings.pair)
       if (!ed) {
+        // Spec 356 §4.5.
+        for (const o of queued) {
+          holdAgain(o, undefined, 'exchange info not available')
+        }
         return 0
       }
+      const ladder = await this.ladderForHeldLevels()
       let placed = 0
       for (const o of queued) {
         const level = this.mapOrderToGrid({
           ...o,
           price: o.origPrice || o.price,
         })
+        const what = `Level ${level.side} ${level.price} (${o.clientOrderId})`
         // By side and price, as `checkOrders` matches the ladder on a restart
         // (`findDiff(..., ignoreQty)`); the quantity placed is the order's own.
-        const onLadder = (this.grids ?? []).some(
+        const onLadder = ladder.some(
           (g) => g.side === level.side && g.price === level.price,
         )
         if (!onLadder) {
+          this.handleLog(`${what} not placed again: not on the ladder`)
+          continue
+        }
+        if (this.isOrderExist(level, TypeOrderEnum.regular)) {
+          this.handleLog(`${what} not placed again: already resting`)
           continue
         }
         const result = await this.placeRegularOrder(level, ed)
-        if (result) {
-          placed++
-          if (result.status === 'FILLED') {
-            this.processFilledOrder(result, result.updateTime)
-          }
+        if (!result) {
+          this.handleLog(`${what} not placed again: send returned nothing`)
+          holdAgain(o, level.newClientOrderId, 'still not placed on the retry pass')
+          continue
+        }
+        placed++
+        // Spec 356 §4.2: the next rebuild diffs against `this.grids`, and
+        // finds the resting order by this price, side and quantity.
+        if (
+          !(this.grids ?? []).some(
+            (g) => g.side === level.side && g.price === level.price,
+          )
+        ) {
+          this.grids = [...(this.grids ?? []), level]
+        }
+        if (result.status === 'FILLED') {
+          this.processFilledOrder(result, result.updateTime)
         }
       }
       return placed
@@ -3783,7 +3862,10 @@ function createBotHelper<
           if (result && result.status === 'FILLED') {
             this.processFilledStop(result)
           }
-          if (!result && (this.stopFilled || this.blockedByFlatClose(closeId))) {
+          if (
+            !result &&
+            (this.stopFilled || this.blockedByFlatClose(closeId))
+          ) {
             // Spec 313 §4.1: the previous close filled while this one was on
             // its way; its fill finishes the close.
             if (this.stopFilled) {
