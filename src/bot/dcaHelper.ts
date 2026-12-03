@@ -487,6 +487,7 @@ import {
   OPPOSING_POSITION_RETRY_MS,
   opposingHold,
   opposingNewDealRefusal,
+  opposingNewDealReason,
   opposingUnreadableRefusal,
   safetyOrderHeldMessage,
   type NetSide,
@@ -21776,7 +21777,7 @@ function createDCABotHelper<
           manualNewDealNotOpenedMessage(
             symbol,
             heldSide
-              ? `the account already holds a ${heldSide} position on ${symbol}, which a ${side} deal would only reduce on a one-way account`
+              ? opposingNewDealReason({ symbol, side, heldSide, holder })
               : `the exchange position on ${symbol} could not be read, and this one-way account also runs an opposite-direction bot on it`,
           ),
           symbol,

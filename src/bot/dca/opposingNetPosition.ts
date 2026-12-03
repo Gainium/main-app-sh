@@ -61,20 +61,43 @@ export const heldAgainst = (
 /** Retry interval for an ASAP bot whose open was refused (spec 262 §4.3). */
 export const OPPOSING_POSITION_RETRY_MS = 60_000
 
+type OpposingDealHolder = { dealId: string; botName?: string }
+
+/**
+ * Spec 354: names an opposite deal. A hold or refusal taken from a deal never
+ * read the venue, so its message must not say which side the exchange holds.
+ */
+const dealLabel = (holder: OpposingDealHolder) =>
+  `deal ${holder.dealId}${holder.botName ? ` on bot "${holder.botName}"` : ''}`
+
+const openDealPhrase = (heldSide: NetSide, holder: OpposingDealHolder) =>
+  `an open ${heldSide} deal on it (${dealLabel(holder)})`
+
 /** The refusal reported when a new deal would trade against the net position. */
 export const opposingNewDealRefusal = (params: {
   symbol: string
   side: NetSide
   heldSide: NetSide
-  holder?: { dealId: string; botName?: string } | null
+  holder?: OpposingDealHolder | null
 }): string => {
   const { symbol, side, heldSide, holder } = params
-  const base = `Not opening a ${side} deal on ${symbol}: this one-way futures account already holds a ${heldSide} position on it, and both share one net position on the exchange`
   if (holder) {
-    const named = holder.botName ? ` "${holder.botName}"` : ''
-    return `${base}. That ${heldSide} position belongs to open deal ${holder.dealId} on bot${named}. Close it first, or enable hedge mode on the exchange account.`
+    return `Not opening a ${side} deal on ${symbol}: this one-way futures account has ${openDealPhrase(heldSide, holder)}, and both share one net position on the exchange, so a ${side} deal would only net against it. Close that deal first, or enable hedge mode on the exchange account.`
   }
-  return `${base}. Close that position on the exchange first, or enable hedge mode on the exchange account.`
+  return `Not opening a ${side} deal on ${symbol}: this one-way futures account already holds a ${heldSide} position on it, and both share one net position on the exchange. Close that position on the exchange first, or enable hedge mode on the exchange account.`
+}
+
+/** The reason given to a manual open refused for the same cause (spec 354 §1.2). */
+export const opposingNewDealReason = (params: {
+  symbol: string
+  side: NetSide
+  heldSide: NetSide
+  holder?: OpposingDealHolder | null
+}): string => {
+  const { symbol, side, heldSide, holder } = params
+  return holder
+    ? `this one-way account has an open ${heldSide} deal on ${symbol} (${dealLabel(holder)}), and a ${side} deal would only net against it in the account's one net position`
+    : `the account already holds a ${heldSide} position on ${symbol}, which a ${side} deal would only reduce on a one-way account`
 }
 
 /** The refusal reported when a close is refused against an opposite position. */
@@ -151,12 +174,21 @@ export const safetyOrderHeldMessage = (params: {
   symbol: string
   side: NetSide
   hold: Extract<OpposingHold, { hold: true }>
-  holder?: { dealId: string; botName?: string } | null
+  holder?: OpposingDealHolder | null
 }): string => {
   const { symbol, side, hold, holder } = params
   const retry = `Safety orders are held and retried every ${OPPOSING_POSITION_RETRY_MS / 1000} s.`
   if (hold.why === 'unreadable') {
     return `${side} safety order on ${symbol} not placed: the exchange position could not be read, and this one-way futures account also runs a ${side === 'LONG' ? 'SHORT' : 'LONG'} bot on it. ${retry}`
+  }
+  if (hold.why === 'deal') {
+    const deal = holder
+      ? openDealPhrase(
+          hold.heldSide ?? (side === 'LONG' ? 'SHORT' : 'LONG'),
+          holder,
+        )
+      : `an open ${hold.heldSide} deal on it`
+    return `${side} safety order on ${symbol} not placed: this one-way futures account has ${deal}, and both share one net position on the exchange, so adding to the ${side} side would only net against it. ${retry} Close one of the two directions, or enable hedge mode on the exchange account.`
   }
   const owner = holder
     ? ` It belongs to open deal ${holder.dealId}${holder.botName ? ` on bot "${holder.botName}"` : ''}.`

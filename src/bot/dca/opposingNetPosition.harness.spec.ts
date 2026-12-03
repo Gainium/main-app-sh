@@ -421,6 +421,35 @@ describe('one-way futures: opposite-direction deals share one net position (spec
       expect(bot.events[0].description).to.include(OTHER_DEAL_ID)
     })
 
+    it('spec 354 §1.2 a deal refusal names the deal and claims no venue position', async () => {
+      const bot: any = buildBot({
+        venue: { kind: 'positions', positions: [] },
+        holder: {
+          dealId: OTHER_DEAL_ID,
+          botId: OTHER_BOT_ID,
+          botName: 'Short BTC',
+          botStopped: false,
+        },
+      })
+      await bot.refuseNewDealAgainstOpposingPosition(PAIR, 'manual')
+      clearTimers(bot)
+      const texts = [...bot.logs, ...bot.userRefusals]
+      expect(bot.userRefusals).to.have.lengthOf(1)
+      for (const text of texts.filter((t: string) => t.includes(PAIR))) {
+        expect(text).to.not.match(/holds a (LONG|SHORT) position/)
+      }
+      expect(bot.userRefusals[0]).to.include('open SHORT deal')
+      expect(bot.userRefusals[0]).to.include(OTHER_DEAL_ID)
+    })
+
+    it('spec 354 §1.3 a venue refusal keeps the position wording', async () => {
+      const bot: any = buildBot({
+        venue: { kind: 'positions', positions: [position(-0.0008)] },
+      })
+      await bot.refuseNewDealAgainstOpposingPosition(PAIR, 'manual')
+      expect(bot.userRefusals[0]).to.include('holds a SHORT position')
+    })
+
     it('a SHORT bot looks for LONG holders', async () => {
       const bot: any = buildBot({
         isLong: false,

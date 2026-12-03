@@ -34,7 +34,11 @@ import {
   TypeOrderEnum,
 } from '../../../types'
 import { ConditionLatch } from '../conditionLatch'
-import { opposingHold, OPPOSING_POSITION_RETRY_MS } from './opposingNetPosition'
+import {
+  opposingHold,
+  OPPOSING_POSITION_RETRY_MS,
+  safetyOrderHeldMessage,
+} from './opposingNetPosition'
 
 const BOT_ID = '000000000000000000000b85'
 const OTHER_BOT_ID = '000000000000000000000c85'
@@ -347,6 +351,23 @@ describe('one-way futures: safety orders against an opposite deal, unreadable ve
       )
       expect(bot.holderCalls).to.equal(1)
       expect(bot.events).to.have.lengthOf(1)
+    })
+    it('spec 354 §1.1 a deal hold names the deal and claims no venue position', async () => {
+      const bot = make({ holder: OPPOSITE_DEAL })
+      await bot.holdSafetyOrderAgainstOpposingPosition(PAIR)
+      const text = bot.events[0].description
+      expect(text).to.include(`open SHORT deal`)
+      expect(text).to.include(OTHER_DEAL_ID)
+      expect(text).to.not.match(/holds a (LONG|SHORT) position/)
+    })
+    it('spec 354 §1.3 a venue hold keeps the position wording', () => {
+      expect(
+        safetyOrderHeldMessage({
+          symbol: PAIR,
+          side: 'LONG',
+          hold: { hold: true, why: 'venue', heldSide: 'SHORT' },
+        }),
+      ).to.include('holds a SHORT position')
     })
     it('opposite bot, venue net opposite: held', async () => {
       const bot = make({
