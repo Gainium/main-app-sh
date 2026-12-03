@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.139.6] - 2026-12-03
+
+### Fixed
+
+- Grid bot places back the levels held after a trading pause or price-band refusal, instead of dropping the ones its ladder had forgotten; levels still not placed are retried
+
 ## [1.139.5] - 2026-12-03
 
 ### Changed
