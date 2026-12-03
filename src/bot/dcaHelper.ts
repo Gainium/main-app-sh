@@ -693,6 +693,17 @@ const ladderCountDealKeys = new Set([
   'dcaLevelsCap',
 ])
 
+/**
+ * Whether a person set one of these fixed-price keys on the deal itself
+ * (spec 355). `changedKeys` lists the deal settings that differ from the
+ * bot's by value, so a fixed price copied from the bot is not in it.
+ */
+export const dealSetFixedPrice = (
+  deal: { settings?: { changedKeys?: string[] | null } } | undefined,
+  keys: string[],
+): boolean =>
+  !!deal?.settings?.changedKeys?.some((k) => keys.includes(k))
+
 export const mergeDcaSupported = (settings: {
   useDca?: boolean
   dcaCondition?: DCAConditionEnum
@@ -2941,6 +2952,13 @@ function createDCABotHelper<
           (this.botType === BotType.dca &&
             !!deal?.signalOverrides?.tpPrice &&
             settings.useTp &&
+            settings.useFixedTPPrices) ||
+          // Spec 355: a person set this deal's take profit as a price in Edit
+          // Deal. `changedKeys` records that the deal's value differs from
+          // the bot's, so a flag merely copied from the bot does not count.
+          (this.botType === BotType.dca &&
+            dealSetFixedPrice(deal, ['useFixedTPPrices', 'fixedTpPrice']) &&
+            settings.useTp &&
             settings.useFixedTPPrices),
         useFixedSLPrices:
           (this.botType === BotType.dca &&
@@ -2951,7 +2969,8 @@ function createDCABotHelper<
             settings.useFixedSLPrices) ||
           (this.botType === BotType.dca && settings.useRiskReward) ||
           (this.botType === BotType.dca &&
-            !!deal?.signalOverrides?.slPrice &&
+            (!!deal?.signalOverrides?.slPrice ||
+              dealSetFixedPrice(deal, ['useFixedSLPrices', 'fixedSlPrice'])) &&
             settings.useSl &&
             !settings.trailingSl &&
             !settings.moveSL &&
