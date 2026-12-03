@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.139.5] - 2026-12-03
+
+### Changed
+
+- Hyperliquid connections report a confirmed-gone API wallet as 'gone' instead of 'missing'
+
 ## [1.139.4] - 2026-12-03
 
 ### Fixed
