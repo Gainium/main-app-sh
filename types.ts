@@ -2577,6 +2577,12 @@ export type ExchangeInUser = {
 export type ExchangeHlAgent = {
   address?: string
   walletHash?: string
+  /**
+   * Hash of the account that approves this connection's agents: the wallet,
+   * or its master when the wallet is a sub-account. Connections sharing it
+   * share one Gainium agent, so a renewal must update all of them.
+   */
+  ownerHash?: string
   state?: 'active' | 'expired' | 'missing' | 'master' | 'unknown'
   expiresAt?: number | null
   checkedAt?: number

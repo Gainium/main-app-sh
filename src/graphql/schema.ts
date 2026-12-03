@@ -668,6 +668,8 @@ export const UserSchema = /* GraphQL */ `
   }
   type exchangeHlAgent {
     address: String
+    "Hash of the account that approves this connection's agents (its master for a sub-account). Connections that share it share one agent."
+    ownerHash: String
     "active | expired | missing | master | unknown"
     state: String
     "ms epoch; null when the agent has no expiry or is not listed"
