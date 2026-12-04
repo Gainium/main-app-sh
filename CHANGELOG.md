@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.139.13] - 2026-12-04
+
+### Fixed
+
+- A market close (manual, by the close timer or by webhook) of a deal with a fixed take-profit price is priced at the market instead of the take-profit price, so it fills on venues that bound market orders by price
+
 ## [1.139.12] - 2026-12-04
 
 ### Fixed
