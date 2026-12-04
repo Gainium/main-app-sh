@@ -920,6 +920,12 @@ type RemainderSweep = {
   /** The deal write of the booking that created this entry. */
   ready: Promise<unknown>
   at: number
+  /**
+   * Spec `361` §3.3. Set for the sweep of a late entry fill: the price that
+   * fill was bought at, which its sale is measured against instead of the
+   * closed deal's average (the fill is not in it).
+   */
+  costPrice?: number
 }
 
 /**
@@ -5532,6 +5538,20 @@ function createDCABotHelper<
               : findDeal.deal.initialBalances.base -
                 findDeal.deal.currentBalances.base) -
             (profitBase ? findDeal.deal.profit.total : 0)
+          // Spec `361` §3.4. The sweep sent above was sized from the ledger
+          // before the close committed; an entry fill booked since (its
+          // `updateDeal` found the deal still open, or §4.2 of spec `238`
+          // booked it at commit) is in `remainder` but in no order. Same
+          // arithmetic as `preRemainder`, so it is exactly that base.
+          const bookedAfterSweep =
+            sweep &&
+            sweep.result &&
+            typeof sweep.result !== 'string' &&
+            this.isLong &&
+            !this.futures &&
+            !this.combo
+              ? remainder - preRemainder
+              : 0
           const ed = await this.getExchangeInfo(findDeal.deal.symbol.symbol)
           if (
             // A sweep already sent above is booked whatever this re-reads.
@@ -5557,6 +5577,24 @@ function createDCABotHelper<
               sweep
                 ? { result: sweep.result, feeBooked: sweepFeeInClose }
                 : undefined,
+            )
+          }
+          if (bookedAfterSweep > 0) {
+            this.handleLog(
+              `Deal ${dealId}: ${bookedAfterSweep} ${findDeal.deal.symbol.baseAsset} of entry fills booked after its close sweep was sized, selling them`,
+            )
+            // Already in the ledger and the average, so `sellNotByOrder`;
+            // `lateEntryFill` sizes it as that fill (net of its fee) and
+            // passes the flag the booking above just set.
+            await this.sellRemainder(
+              dealId,
+              bookedAfterSweep,
+              findDeal.deal.avgPrice,
+              true,
+              findDeal,
+              undefined,
+              true,
+              true,
             )
           }
           stop = await this.processDealClose(
@@ -12083,7 +12121,13 @@ function createDCABotHelper<
         const long = this.isLong
         let qtyWithoutFee =
           +qty * (1 - (this.futures ? 0 : long ? _fee.taker : 0))
-        if (sellNotByOrder) {
+        // Spec `361` §3.1: `sellNotByOrder` with `lateEntryFill` and no
+        // `sweep` is `closeDeal` selling ONE entry fill already in the ledger
+        // (booked at its full quantity), not the deal's whole remainder: what
+        // is on the account is that fill net of its own fee, as for any late
+        // fill above. (`bookLimitSweepSale` also passes `lateEntryFill`, with
+        // a `sweep`, only to pass the deal-level flag.)
+        if (sellNotByOrder && !(lateEntryFill && !sweep)) {
           // Spec `263`. The base fees the deal's rows actually paid, read the
           // way `closeDeal` books `profit.pureBase` — not `taker` over every
           // entry, which on a deal charged in quote deducted coins it holds
@@ -12271,9 +12315,11 @@ function createDCABotHelper<
                     srQty *
                       srPrice *
                       (result.side === OrderSideEnum.sell ? 1 : -1) +
+                    // Spec `361` §3.2: a late LONG fill was a purchase, so
+                    // it costs quote; a late SHORT fill was a sale.
                     qtyWithoutFee *
                       orderPrice *
-                      (sellNotByOrder ? 0 : long ? 1 : -1),
+                      (sellNotByOrder ? 0 : long ? -1 : 1),
                 }
               : dealData.currentBalances
             const feeInBaseUnits = await this.profitBase(dealData)
@@ -12398,9 +12444,12 @@ function createDCABotHelper<
             // Spec `226` §3.2: the close path's sweep of a spot LONG deal. What
             // the venue reports for it after this answer is booked by
             // `bookRemainderSweepReport`, on top of what was booked here.
+            //
+            // Spec `361` §3.3: so is the sweep of a late entry fill. Its coins
+            // were never in the deal's average, so a later report's profit is
+            // measured against the fill's own price.
             if (
               updateBalances &&
-              sellNotByOrder &&
               long &&
               !this.futures &&
               // `comboHelper` handles its own filled and cancelled reports, so
@@ -12408,7 +12457,15 @@ function createDCABotHelper<
               !this.combo &&
               !(await this.profitBase(dealData))
             ) {
-              this.trackRemainderSweep(dealId, symbol, sellQty, result, written)
+              this.trackRemainderSweep(
+                dealId,
+                symbol,
+                sellQty,
+                result,
+                written,
+                false,
+                sellNotByOrder ? undefined : orderPrice,
+              )
             }
           }
           const getDeal = this.deals.get(`${dealId}`)
@@ -12473,6 +12530,8 @@ function createDCABotHelper<
       answer: Order,
       ready: Promise<unknown>,
       resent = false,
+      /** Spec `361` §3.3: see `RemainderSweep.costPrice`. */
+      costPrice?: number,
     ) {
       const now = Date.now()
       this.remainderSweeps ??= new Map()
@@ -12495,6 +12554,7 @@ function createDCABotHelper<
         resent,
         ready,
         at: now,
+        costPrice,
       })
     }
 
@@ -12550,7 +12610,7 @@ function createDCABotHelper<
         return true
       }
       const fee = dQuote * ((await this.getUserFee(symbol))?.taker ?? 0)
-      const total = dQuote - dq * avgPrice - fee
+      const total = dQuote - dq * (sweep.costPrice ?? avgPrice) - fee
       const sweepRate = await this.getUsdRate(symbol)
       const totalUsd = total * sweepRate
       this.handleLog(
@@ -12707,6 +12767,7 @@ function createDCABotHelper<
         { ...answer, executedQty: '0', cummulativeQuoteQty: '0' },
         Promise.resolve(),
         true,
+        sweep.costPrice,
       )
       await this.bookRemainderSweepReport(answer)
       return true
