@@ -1044,9 +1044,11 @@ const REFUSED_BASE_ENTRY_RESTART_MARGIN_MS = 1000
  * at `minMs` with `attempt: 1`, and re-announce the deal each time. `attempt`
  * is what keeps the user's warning to one per episode.
  */
+/** Spec `360`: also how soon an unanswered timed re-read tries again. */
+const restingTpPositionGoneBackoffMinMs = 15 * 60 * 1000
 const restingTpPositionGoneBackoff = new RetryBackoff({
   namespace: 'tpg',
-  minMs: 15 * 60 * 1000,
+  minMs: restingTpPositionGoneBackoffMinMs,
   maxMs: 6 * 60 * 60 * 1000,
   memoryMs: 24 * 60 * 60 * 1000,
 })
@@ -1579,6 +1581,13 @@ function createDCABotHelper<
     spotShortfallHolds: Map<string, { at: number; held: boolean }> = new Map()
     /** Spec 298: dealId → its pending shortfall re-read. */
     spotShortfallTimers: Map<string, ReturnType<typeof setTimeout>> = new Map()
+    /**
+     * Spec `360`: dealId → its pending re-read of a futures position the
+     * venue said was gone when it refused the deal's resting take-profit.
+     * Cleared by `clearClassProperties`.
+     */
+    restingTpGoneRechecks: Map<string, ReturnType<typeof setTimeout>> =
+      new Map()
     /** Spec 298: dealId → the shortfall check in flight (single-flight). */
     spotShortfallInFlight: Map<string, Promise<string>> = new Map()
     /** Spec 285 §4.1.1: symbol → until when a safety-order hold stands. */
@@ -36162,6 +36171,11 @@ function createDCABotHelper<
         this.handleDebug(
           `Deal ${dealId} TP ${order.newClientOrderId} not sent: the exchange reported no position for this deal (${gone.reason}). Next attempt after ${new Date(gone.until).toISOString()}`,
         )
+        // Spec `360` §3.3: a hold read back after a restart has no re-read
+        // pending yet.
+        if (!this.restingTpGoneRechecks?.get(dealId)) {
+          await this.armRestingTpGoneRecheck(dealId)
+        }
         return
       }
       // With `returnError` the refusal is reported here instead of in
@@ -36180,11 +36194,11 @@ function createDCABotHelper<
         true,
       )
       if (typeof result !== 'string') {
-        if (result) {
-          // The venue took a take-profit for this deal, so whatever it said
-          // about the position before no longer holds.
-          await restingTpPositionGoneBackoff.clear([this.botId, dealId])
-        }
+        // Spec `360` §3.1: an accepted take-profit does NOT end the episode.
+        // Bitget accepts a reduce-only order with no position under it and
+        // cancels it seconds later, so clearing here restarted the hour of
+        // spec `277` §1.3 on every safety fill and the deal was never closed.
+        // Only a position read that finds the position ends it.
         return result
       }
       const refused = this.convertGridToOrder(order, sendOptions, ed)
@@ -36247,7 +36261,7 @@ function createDCABotHelper<
       )
       if (!verdict.closeDeal) {
         if (answered) {
-          await restingTpPositionGoneBackoff.clear([this.botId, dealId])
+          await this.endRestingTpGoneEpisode(dealId)
         }
         this.handleDebug(
           `Deal ${dealId} TP refused (${reason}); ${verdict.verdict} — the take profit is retried as usual`,
@@ -36269,6 +36283,11 @@ function createDCABotHelper<
         this.handleLog(
           `Deal ${dealId} TP refused (${reason}) and ${verdict.verdict} on ${this.data?.exchange} since ${new Date(+new Date() - goneForMs).toISOString()} — reconciling the deal closed`,
         )
+        const pending = this.restingTpGoneRechecks?.get(dealId)
+        if (pending) {
+          clearTimeout(pending)
+          this.restingTpGoneRechecks.delete(dealId)
+        }
         await this.reconcileDealPosition(
           deal,
           reason,
@@ -36280,6 +36299,10 @@ function createDCABotHelper<
       this.handleLog(
         `Deal ${dealId} TP refused (${reason}) and ${verdict.verdict} on ${this.data?.exchange} — not re-sending the take profit until ${new Date(state.until).toISOString()} (refusal ${state.attempt}); the deal stays open`,
       )
+      // Spec `360` §3.2: read the position again when the hour is up, instead
+      // of waiting for the next pass to send (and the venue to refuse) a
+      // take-profit — passes can be many hours apart.
+      await this.armRestingTpGoneRecheck(dealId, state)
       if (state.attempt === 1 && this.shouldProceed()) {
         this.botEventDb.createData({
           userId: this.userId,
@@ -36297,6 +36320,137 @@ function createDCABotHelper<
           symbol,
           type: MessageTypeEnum.warning,
         })
+      }
+    }
+
+    /**
+     * Spec `360` §3.1. The venue has shown the deal's position: forget the
+     * "no position" episode and its pending re-read.
+     */
+    private async endRestingTpGoneEpisode(dealId: string) {
+      const timer = this.restingTpGoneRechecks?.get(dealId)
+      if (timer) {
+        clearTimeout(timer)
+        this.restingTpGoneRechecks.delete(dealId)
+      }
+      await restingTpPositionGoneBackoff.clear([this.botId, dealId])
+    }
+
+    /**
+     * Spec `360` §3.2. Schedule one re-read of the deal's venue position for
+     * when its "no position" episode reaches `restingTpPositionGoneCloseAfterMs`
+     * (spec `277` §1.3). One pending per deal; never keeps the process alive.
+     *
+     * @param state the episode as just recorded; read from Redis when absent.
+     * @param delayMs overrides the delay (a re-read the venue left unanswered).
+     */
+    private async armRestingTpGoneRecheck(
+      dealId: string,
+      state?: { firstAt?: number } | null,
+      delayMs?: number,
+    ) {
+      const episode =
+        state ?? (await restingTpPositionGoneBackoff.peek([this.botId, dealId]))
+      if (!episode) {
+        return
+      }
+      const delay =
+        delayMs ??
+        Math.max(
+          (episode.firstAt ?? Date.now()) +
+            restingTpPositionGoneCloseAfterMs -
+            Date.now(),
+          0,
+        ) + POSITION_REPROBE_MARGIN_MS
+      this.restingTpGoneRechecks ??= new Map()
+      const prev = this.restingTpGoneRechecks.get(dealId)
+      if (prev) {
+        clearTimeout(prev)
+      }
+      const timer = setTimeout(() => {
+        this.restingTpGoneRechecks.delete(dealId)
+        void this.recheckRestingTpPositionGone(dealId).catch((e: unknown) =>
+          this.handleWarn(
+            `Deal ${dealId} resting take-profit position re-read failed: ${(e as Error)?.message ?? e}`,
+          ),
+        )
+      }, delay)
+      timer.unref?.()
+      this.restingTpGoneRechecks.set(dealId, timer)
+    }
+
+    /**
+     * Spec `360` §3.2. The timed re-read: no take-profit is sent and nothing
+     * is recorded as a refusal. A position found ends the episode; an
+     * unanswered read tries again later; "no position" for the full hour
+     * hands the deal to `reconcileDealPosition` exactly as a refusal would.
+     */
+    private async recheckRestingTpPositionGone(dealId: string) {
+      const live = this.getDeal(dealId)
+      if (
+        !this.shouldProceed() ||
+        !this.exchange ||
+        !live ||
+        live.deal.status !== DCADealStatusEnum.open ||
+        live.closeBySl
+      ) {
+        return
+      }
+      const episode = await restingTpPositionGoneBackoff.peek([
+        this.botId,
+        dealId,
+      ])
+      if (!episode) {
+        return
+      }
+      const symbol = live.deal.symbol.symbol
+      const positions = await this.exchange.futures_getPositions(symbol)
+      const answered = positions?.status === StatusEnum.ok
+      const verdict = reconcileDealAgainstVenue(
+        answered && positions.data
+          ? { kind: 'positions', positions: positions.data }
+          : { kind: 'unavailable' },
+        symbol,
+        this.isLong ? 'LONG' : 'SHORT',
+        !!this.hedge,
+      )
+      if (!verdict.closeDeal) {
+        if (answered) {
+          this.handleLog(
+            `Deal ${dealId} re-read: ${verdict.verdict} — the take profit is placed as usual`,
+          )
+          await this.endRestingTpGoneEpisode(dealId)
+        } else {
+          await this.armRestingTpGoneRecheck(
+            dealId,
+            episode,
+            restingTpPositionGoneBackoffMinMs,
+          )
+        }
+        return
+      }
+      const goneForMs = Date.now() - (episode.firstAt ?? Date.now())
+      if (goneForMs < restingTpPositionGoneCloseAfterMs) {
+        await this.armRestingTpGoneRecheck(dealId, episode)
+        return
+      }
+      this.handleLog(
+        `Deal ${dealId} re-read: ${verdict.verdict} on ${this.data?.exchange} since ${new Date(Date.now() - goneForMs).toISOString()} — reconciling the deal closed`,
+      )
+      const settled = await this.reconcileDealPosition(
+        live,
+        episode.reason,
+        'had its take profit refused',
+        this.settleFromVenueFills(dealId),
+      )
+      // The reconciler arms its own second reading; when it did not (its
+      // throttle was open, or the venue did not answer) ask again later.
+      if (!settled && !this.positionReprobes?.get(dealId)) {
+        await this.armRestingTpGoneRecheck(
+          dealId,
+          episode,
+          restingTpPositionGoneBackoffMinMs,
+        )
       }
     }
 
@@ -37195,6 +37349,12 @@ function createDCABotHelper<
         clearTimeout(timer)
       }
       this.baseRemainderTimers = new Map()
+      for (const timer of (
+        this.restingTpGoneRechecks ?? new Map()
+      ).values()) {
+        clearTimeout(timer)
+      }
+      this.restingTpGoneRechecks = new Map()
       for (const [id, timer] of this.dealTimersMap.entries()) {
         if (timer.enterMarketTimer) {
           clearTimeout(timer.enterMarketTimer)

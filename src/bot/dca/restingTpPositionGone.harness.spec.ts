@@ -18,8 +18,9 @@ process.env.NODE_ENV = 'testing'
  *
  * Run: `npm test` (mocha).
  */
-import { describe, it, before, beforeEach, after } from 'mocha'
+import { describe, it, before, beforeEach, after, afterEach } from 'mocha'
 import { expect } from 'chai'
+import * as sinon from 'sinon'
 import { createRequire } from 'module'
 import RedisClient from '../../db/redis'
 import MainBot from '../main'
@@ -190,6 +191,12 @@ const buildBot = (venue: Venue, over: BotOver = {}) => {
     async closeDeal(_b: string, id: string) {
       this.closed.push(id)
     }
+    closedAt = 0
+    async settleExternallyClosedDeal(id: string) {
+      this.closed.push(id)
+      this.closedAt = Date.now()
+      deal.deal.status = DCADealStatusEnum.closed
+    }
     handleLog(m: string) {
       this.logs.push(m)
     }
@@ -348,15 +355,25 @@ describe('a futures resting TP refused for a position the venue does not hold (s
     }
   })
 
-  it('§4.6 an accepted take-profit ends the episode; a later one warns again', async () => {
+  it('§4.6 (spec 360 §3.1) an accepted take-profit does not end the episode; a position read does', async () => {
     let answer: () => any = refused
-    const bot = buildBot({ answer: () => answer(), positions: flat })
+    let positions: () => any = flat
+    const bot = buildBot({ answer: () => answer(), positions: () => positions() })
     await pass(bot)
     passWindow()
     answer = accepted
     await pass(bot)
-    expect(backoffStore.size).to.equal(0)
+    expect(backoffStore.size).to.equal(1)
     answer = refused
+    await pass(bot)
+    // Same episode: no second warning.
+    expect(bot.events).to.have.length(1)
+    // A refusal whose read finds the position ends it; the next one warns again.
+    passWindow()
+    positions = holding
+    await pass(bot)
+    expect(backoffStore.size).to.equal(0)
+    positions = flat
     await pass(bot)
     expect(bot.events).to.have.length(2)
   })
@@ -505,5 +522,159 @@ describe('a Binance reduce-only refusal under the production error rules (spec 2
     await solPass(bot)
     expect(bot.positionReads).to.equal(0)
     expect(bot.sent).to.have.length(2)
+  })
+})
+
+/**
+ * Spec `360` — the production shape of deal …e1c0fb on Bitget USD-M (XRPUSDT
+ * LONG, synthetic ids): the venue accepts the reduce-only take-profit and
+ * cancels it with nothing filled, refuses the re-placed one "no position to
+ * close" while reporting no position, and a later safety fill gets its
+ * take-profit accepted again. Spec `277` §1.3 promises the deal is closed
+ * once the venue has said "no position" for an hour; before this spec the
+ * accepted take-profit restarted that hour, and nothing re-read the position
+ * between sends, so the deal stayed open with its safety BUYs resting.
+ *
+ * Real `setTimeout`/`Date` are replaced by sinon's clock, so the timed re-read
+ * and the reconciler's own second reading run exactly as they would in a
+ * worker.
+ */
+describe('a futures deal the venue keeps saying has no position is closed within the hour (spec 360)', () => {
+  const XRP = 'XRPUSDT'
+  const BITGET_REFUSAL = 'no position to close'
+  const MIN = 60 * 1000
+  const xrpTp = () => ({
+    number: 0,
+    price: 0.9104,
+    qty: 12,
+    side: OrderSideEnum.sell,
+    newClientOrderId: TP_ID,
+    type: TypeOrderEnum.dealTP,
+    dealId: DEAL_ID,
+  })
+  const bitgetClassify = (e: string) =>
+    e.includes(BITGET_REFUSAL) ? 'Futures position' : getErrorSubType(e)
+  const xrpFlat = () => ({ status: StatusEnum.ok, data: [] })
+  const xrpHeld = () => ({
+    status: StatusEnum.ok,
+    data: [{ symbol: XRP, positionAmt: '42', positionSide: 'BOTH' }],
+  })
+  let clock: sinon.SinonFakeTimers
+  const T0 = Date.UTC(2026, 11, 3, 20, 22)
+
+  const buildXrp = (venue: Venue) =>
+    buildBot(venue, {
+      symbol: XRP,
+      exchange: ExchangeEnum.bitgetUsdm,
+      classify: bitgetClassify,
+      tp: xrpTp,
+    })
+  const xrpPass = (bot: any) => pass(bot, XRP, xrpTp)
+
+  before(function () {
+    this.timeout(180000)
+    if (!Helper) {
+      Helper = loadModule('../dcaHelper').default(FakeBase as any)
+    }
+    previousGetInstance = (RedisClient as any).getInstance
+    ;(RedisClient as any).getInstance = async () => ({
+      get: async (k: string) => backoffStore.get(k) ?? null,
+      set: async (k: string, v: string) => {
+        backoffStore.set(k, v)
+      },
+      del: async (k: string) => {
+        backoffStore.delete(k)
+      },
+    })
+  })
+  after(() => {
+    ;(RedisClient as any).getInstance = previousGetInstance
+  })
+  beforeEach(() => {
+    backoffStore.clear()
+    clock = sinon.useFakeTimers({
+      now: T0,
+      toFake: ['setTimeout', 'clearTimeout', 'Date'],
+    })
+  })
+  afterEach(() => clock.restore())
+
+  it('§2 accepted, cancelled, refused with no position, accepted again: closed within the hour plus its two confirming readings', async () => {
+    let answer: () => any = () => ({ clientOrderId: TP_ID, status: 'NEW' })
+    const bot = buildXrp({ answer: () => answer(), positions: xrpFlat })
+    // 20:22 the take-profit is accepted (Bitget cancels it unseen).
+    await xrpPass(bot)
+    // 20:35 the re-placed one is refused; the venue holds no position.
+    await clock.tickAsync(13 * MIN)
+    const firstRefusal = Date.now()
+    answer = () => BITGET_REFUSAL
+    await xrpPass(bot)
+    expect(bot.events, bot.logs.join('\n')).to.have.length(1)
+    expect(bot.closed).to.deep.equal([])
+    // 20:52 a safety order fills and its take-profit is accepted again.
+    await clock.tickAsync(17 * MIN)
+    answer = () => ({ clientOrderId: TP_ID, status: 'NEW' })
+    await xrpPass(bot)
+    expect(bot.closed).to.deep.equal([])
+    // Nothing else sends a take-profit; the bot's own re-read must close it.
+    const sentBefore = bot.sent.length
+    await clock.tickAsync(75 * MIN)
+    expect(bot.closed, bot.logs.join('\n')).to.deep.equal([DEAL_ID])
+    expect(bot.sent.length).to.equal(sentBefore)
+    expect(bot.deal.deal.status).to.equal(DCADealStatusEnum.closed)
+    // Timed from the first refusal, not from the accepted take-profit, and
+    // never before the hour: the hour plus the reconciler's second reading.
+    expect(bot.positionReads).to.be.greaterThan(2)
+    expect(bot.closedAt - firstRefusal).to.be.at.least(60 * MIN)
+    expect(bot.closedAt - firstRefusal).to.be.lessThan(70 * MIN)
+  })
+
+  it('§3.2 does not close before the hour is up', async () => {
+    const bot = buildXrp({ answer: () => BITGET_REFUSAL, positions: xrpFlat })
+    await xrpPass(bot)
+    await clock.tickAsync(55 * MIN)
+    expect(bot.closed).to.deep.equal([])
+  })
+
+  it('§3.2 a position found by the timed re-read ends the episode and closes nothing', async () => {
+    let positions: () => any = xrpFlat
+    const bot = buildXrp({
+      answer: () => BITGET_REFUSAL,
+      positions: () => positions(),
+    })
+    await xrpPass(bot)
+    positions = xrpHeld
+    await clock.tickAsync(3 * 60 * MIN)
+    expect(bot.closed).to.deep.equal([])
+    expect(backoffStore.size).to.equal(0)
+    expect(bot.restingTpGoneRechecks.size).to.equal(0)
+  })
+
+  it('§3.2 an unanswered re-read never closes the deal', async () => {
+    let positions: () => any = xrpFlat
+    const bot = buildXrp({
+      answer: () => BITGET_REFUSAL,
+      positions: () => positions(),
+    })
+    await xrpPass(bot)
+    positions = () => ({ status: StatusEnum.notok, reason: 'timeout' })
+    await clock.tickAsync(4 * 60 * MIN)
+    expect(bot.closed).to.deep.equal([])
+  })
+
+  it('§3.3 a restarted worker inside the hold arms the re-read on its next pass', async () => {
+    const first = buildXrp({ answer: () => BITGET_REFUSAL, positions: xrpFlat })
+    await xrpPass(first)
+    // The process dies: its timers die with it.
+    const diedAt = Date.now()
+    clock.reset()
+    clock.setSystemTime(diedAt)
+    // New process: same Redis state, no timers.
+    await clock.tickAsync(5 * MIN)
+    const second = buildXrp({ answer: () => BITGET_REFUSAL, positions: xrpFlat })
+    await xrpPass(second)
+    expect(second.sent).to.have.length(0)
+    await clock.tickAsync(75 * MIN)
+    expect(second.closed).to.deep.equal([DEAL_ID])
   })
 })
