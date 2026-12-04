@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.139.12] - 2026-12-04
+
+### Fixed
+
+- A stop-loss close on a deal with a fixed take-profit price is now priced at the market instead of at the take-profit price, so it fills on venues that send market orders with a price bound.
+
 ## [1.139.11] - 2026-12-04
 
 ### Fixed
