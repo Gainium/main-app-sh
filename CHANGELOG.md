@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.139.14] - 2026-12-04
+
+### Fixed
+
+- A deal closed by a trailing take profit now books the filled part of a safety order the bot cancelled when the cancel confirmation arrived after the exchange's own report, so the closed deal's balance and profit include it.
+
 ## [1.139.13] - 2026-12-04
 
 ### Fixed
