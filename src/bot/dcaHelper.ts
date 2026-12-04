@@ -4701,9 +4701,12 @@ function createDCABotHelper<
      * `updateDeal`; a combo books from its own rebuilt ledger.
      *
      * Spec `311`. So does the part fill of a safety order this bot cancelled
-     * whose cancel answer was not promoted to FILLED: the take-profit counts a
-     * CANCELED safety order's executed part, and no `updateDeal` books it
-     * (spec 216 §1.3.3 leaves own cancels to the cancel path).
+     * that no `updateDeal` booked: the take-profit counts it, and spec 216
+     * §1.3.3 leaves own cancels to the cancel path.
+     *
+     * Spec `364`. Whatever its status in memory: a cancel answer that follows
+     * the stream's CANCELED report is promoted to FILLED here (spec 156) while
+     * the DB row stays CANCELED, and the trailing cancel does not book it.
      */
     private queuedEntryFills(dealId: string) {
       const booked = this.dealUpdateOrders.get(dealId)
@@ -4716,8 +4719,7 @@ function createDCABotHelper<
             (o) =>
               o.typeOrder === TypeOrderEnum.dealRegular &&
               (this.ordersInBetweenUpdates.has(o.clientOrderId) ||
-                (o.status === 'CANCELED' &&
-                  !!this.isOwnCancel?.(o.clientOrderId))) &&
+                !!this.isOwnCancel?.(o.clientOrderId)) &&
               !booked?.has(o.clientOrderId) &&
               !isAddFundsOrder(o) &&
               executedFillQty(o) > 0,

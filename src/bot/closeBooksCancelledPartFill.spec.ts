@@ -348,6 +348,62 @@ describe('close books every entry fill the take-profit sold (spec 311)', () => {
     })
   })
 
+  // Spec 364: the cancel answer of a re-read venue arrives after the user
+  // stream's CANCELED report, still carries the executed part, and
+  // `cancelOrderOnExchange` promotes the row to FILLED in memory (spec 156).
+  // The trailing caller drops that answer, so no `updateDeal` books it, and
+  // the row is FILLED but not queued: spec 311's CANCELED-only clause misses it.
+  describe('spec 364 §1.1 an own cancel the answer promoted to FILLED', () => {
+    const PROMOTED: any = { ...PERP_PART, status: 'FILLED' }
+    const promoted = (booked = PERP_BOOKED) =>
+      makeBot({
+        rows: [...PERP_BOOKED, PROMOTED, PERP_UNFILLED],
+        booked,
+        quote: 5633.3334,
+        precision: 0,
+        exchange: ExchangeEnum.bybitUsdm,
+        futures: true,
+      })
+
+    it('books its executed part once: flat ledger, profit at its own price', async () => {
+      const { bot, deal, sent } = promoted()
+      bot.ownCancels.set(PROMOTED.clientOrderId, Date.now())
+      await bot.closeDeal(BOT_ID, DEAL_ID, PERP_TP)
+      expect(deal.status).to.equal('closed')
+      expect(round(deal.currentBalances.base)).to.equal(0)
+      expect(round(deal.profit.pureBase)).to.equal(0)
+      const bought = cost([...PERP_BOOKED, PERP_PART])
+      expect(round(deal.profit.pureQuote)).to.equal(
+        round(33600 * 0.002607 - bought),
+      )
+      expect(sent).to.deep.equal([])
+      expect(
+        bot.dealUpdateOrders.get(DEAL_ID).has(PROMOTED.clientOrderId),
+      ).to.equal(true)
+    })
+
+    it('§1.2.1 not again when `updateDeal` already booked it', async () => {
+      const { bot, deal } = promoted([...PERP_BOOKED, PROMOTED])
+      bot.ownCancels.set(PROMOTED.clientOrderId, Date.now())
+      await bot.closeDeal(BOT_ID, DEAL_ID, PERP_TP)
+      expect(round(deal.currentBalances.base)).to.equal(0)
+    })
+
+    it('§1.2.2 not when this process did not cancel it (booked before a restart)', async () => {
+      const { bot, deal } = promoted([...PERP_BOOKED, PROMOTED])
+      bot.dealUpdateOrders = new Map()
+      await bot.closeDeal(BOT_ID, DEAL_ID, PERP_TP)
+      expect(round(deal.currentBalances.base)).to.equal(0)
+    })
+
+    it('§1.2.3 a FILLED safety order this bot did not cancel is not counted', async () => {
+      // Fully filled on its own and booked: no own cancel, nothing queued.
+      const { bot, deal } = promoted([...PERP_BOOKED, PROMOTED])
+      await bot.closeDeal(BOT_ID, DEAL_ID, PERP_TP)
+      expect(round(deal.currentBalances.base)).to.equal(0)
+    })
+  })
+
   describe('§1.3 the spec 238 shape, replayed with a paper deal', () => {
     it('books the queued fills: pureBase is the dust the close left, no sweep', async () => {
       const { bot, deal, sent } = makeBot({
