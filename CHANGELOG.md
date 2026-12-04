@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.139.11] - 2026-12-04
+
+### Fixed
+
+- A safety order that fills while a spot deal is closing is now sold with the deal instead of being left in the account
+- A late entry fill's remainder sale is booked onto the closed deal when the venue reports it after its first answer, and its cost is booked with the right sign
+
 ## [1.139.10] - 2026-12-04
 
 ### Fixed
