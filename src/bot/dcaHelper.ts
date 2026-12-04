@@ -9688,6 +9688,8 @@ function createDCABotHelper<
       rejectionReason: string,
       symbol: ClearPairsSchema,
       sendOptions: OrderAdditionalParams,
+      // Spec `363` — the resend is priced like the close it replaces.
+      marketClose = false,
     ): Promise<{ result?: Order | string; fateUnconfirmed?: true }> {
       const dealId = findDeal.deal._id
       const since = +new Date()
@@ -9730,6 +9732,8 @@ function createDCABotHelper<
         slSource,
         sl,
         true,
+        true,
+        marketClose,
       )
       if (!fullSizeOrder) {
         return {}
@@ -9856,6 +9860,10 @@ function createDCABotHelper<
       // Spec `349`. A split close sizes one order it then places in slices, so
       // a plain DCA one leaves the carry alone. Combo is unchanged.
       dcaShortCarry = true,
+      // Spec `363`. The close goes out as a MARKET order, so it is priced at
+      // the market, never at the fixed take-profit price. A stop loss (`sl`)
+      // always is.
+      marketClose = false,
     ) {
       const symbol = await this.getExchangeInfo(findDeal.deal.symbol.symbol)
       const priceRequest = await this.getLatestPrice(symbol?.pair ?? '')
@@ -9890,7 +9898,7 @@ function createDCABotHelper<
                 findDeal.deal.symbol.symbol,
               )
             : undefined,
-          sl,
+          sl || marketClose,
         )
       )?.sort((a, b) =>
         this.isLong ? b.price - a.price : a.price - b.price,
@@ -10164,9 +10172,18 @@ function createDCABotHelper<
       findDeal: FullDeal<ExcludeDoc<Deal>>,
       slSource = false,
       sl = false,
+      // Spec `363` — see `prepareTpOrder`.
+      marketClose = false,
     ) {
       if (!this.combo) {
-        return this.prepareTpOrder(findDeal, slSource, sl)
+        return this.prepareTpOrder(
+          findDeal,
+          slSource,
+          sl,
+          false,
+          true,
+          marketClose,
+        )
       }
       const dealId = findDeal.deal._id
       const closingSide = this.isLong ? 'SELL' : 'BUY'
@@ -10192,7 +10209,14 @@ function createDCABotHelper<
           pending = unsettled()
         }
       }
-      const tpOrder = await this.prepareTpOrder(findDeal, slSource, sl)
+      const tpOrder = await this.prepareTpOrder(
+        findDeal,
+        slSource,
+        sl,
+        false,
+        true,
+        marketClose,
+      )
       if (!tpOrder || !pending.length || this.coinm) {
         return tpOrder
       }
@@ -10552,10 +10576,17 @@ function createDCABotHelper<
           }
           this.shortCloseBelowMinimum.delete(dealId)
           this.shortCloseCarryInOrder.delete(dealId)
+          // Spec `363`. The same order-type rule as `sendOptions.type`
+          // below: only a close by limit (not forced to market) rests at a
+          // price. Every other close is a market order and is priced at the
+          // market, not at the fixed take-profit price.
+          const marketClose =
+            forceMarket || closeType !== CloseDCATypeEnum.closeByLimit
           const tpOrder = await this.prepareComboCloseAfterSweep(
             findDeal,
             slSource,
             sl,
+            marketClose,
           )
           if (tpOrder) {
             if (tpOrder.qty <= 0) {
@@ -10780,6 +10811,7 @@ function createDCABotHelper<
                   result,
                   symbol,
                   sendOptions,
+                  marketClose,
                 )
                 if (fallback.result !== undefined) {
                   result = fallback.result
@@ -24775,11 +24807,13 @@ function createDCABotHelper<
       // skipped below the venue minimum. Only `prepareTpOrder` (the close
       // path) passes it; `undefined` everywhere else leaves sizing unchanged.
       shortCloseCarry?: number,
-      // Spec `362`. True when this order closes the deal by stop loss. `sl`
-      // above only marks a multi-target stop-loss source and is false on the
-      // single-target path, so it cannot carry this. Only `prepareTpOrder`
-      // sets it; a take profit never does.
-      stopLossClose = false,
+      // Spec `362`, spec `363`. True when this order closes the deal at the
+      // market: a stop loss, or any close sent as a MARKET order (manual,
+      // timer, webhook). `sl` above only marks a multi-target stop-loss source
+      // and is false on the single-target path, so it cannot carry this. Only
+      // `prepareTpOrder` sets it; a resting take profit and a close by limit
+      // never do.
+      marketClose = false,
     ) {
       if (this.data) {
         const ed = await this.getExchangeInfo(_symbol)
@@ -25070,15 +25104,16 @@ function createDCABotHelper<
                   : 1 / (1 - maxFee))) + add
         let origQty = qty
         const priceDisplacement = tpPriceDisplacement(priceFee, long)
-        // Spec `362`. The fixed take-profit price is a take profit's price
-        // only. A stop-loss close is priced from the market `price` its caller
-        // passes; given the take-profit price it went out as a reduce-only
-        // order the venue could not fill, and the stop loss did nothing.
+        // Spec `362`, spec `363`. The fixed take-profit price is a take
+        // profit's price only. A market close (stop loss, manual, timer,
+        // webhook) is priced from the market `price` its caller passes; given
+        // the take-profit price it went out as a price-bounded order the venue
+        // could not fill, and the close did nothing.
         let tpPrice = this.math.round(
           settings.useFixedTPPrices &&
             settings.fixedTpPrice &&
             !sl &&
-            !stopLossClose
+            !marketClose
             ? +settings.fixedTpPrice
             : (price ??
                 avgPrice *
@@ -25339,7 +25374,7 @@ function createDCABotHelper<
         if (
           this.tpAr &&
           !sl &&
-          !stopLossClose &&
+          !marketClose &&
           settings.dealCloseCondition === CloseConditionEnum.dynamicAr &&
           settings.useTp &&
           deal

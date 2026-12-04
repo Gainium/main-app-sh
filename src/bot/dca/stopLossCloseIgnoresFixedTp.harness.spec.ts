@@ -263,7 +263,45 @@ describe('stop-loss close on a fixed take-profit deal (spec 362)', () => {
     expect(tps?.[0]?.price).to.equal(FIXED_TP)
   })
 
-  it('§1.1.3 a close that is not a stop loss keeps the fixed price', async () => {
+  // Spec `363`. `closeDealById` sends every close but a close by limit as a
+  // MARKET order and says so through `prepareComboCloseAfterSweep`.
+  const closeVia = async (isLong: boolean, marketClose: boolean) => {
+    const deal = dealWith(TERMINAL, isLong)
+    const bot = buildBot(isLong, TERMINAL, deal)
+    return bot.prepareComboCloseAfterSweep(
+      { deal, initialOrders: [], currentOrders: [] },
+      false,
+      false,
+      marketClose,
+    )
+  }
+
+  it('spec 363 §1.1 LONG: a manual / timer / webhook market close is priced at the market', async () => {
+    const o = await closeVia(true, true)
+    expect(o?.sl).to.equal(false)
+    expect(o?.price).to.equal(MARKET)
+  })
+
+  it('spec 363 §1.1 SHORT: a market close is priced at the market', async () => {
+    const settings = { ...TERMINAL, fixedTpPrice: '100', tpPerc: '-97' }
+    const deal = dealWith(settings, false, 3620)
+    const bot = buildBot(false, settings, deal)
+    const o = await bot.prepareComboCloseAfterSweep(
+      { deal, initialOrders: [], currentOrders: [] },
+      false,
+      false,
+      true,
+    )
+    expect(o?.price).to.equal(MARKET)
+  })
+
+  it('spec 363 §1.2 a close by limit keeps the fixed take-profit price', async () => {
+    const o = await closeVia(true, false)
+    expect(o?.sl).to.equal(false)
+    expect(o?.price).to.equal(FIXED_TP)
+  })
+
+  it('§1.1.3 a close that is neither a stop loss nor a market close keeps the fixed price', async () => {
     const o = await closeOrder(true)
     expect(o?.sl).to.equal(false)
     expect(o?.price).to.equal(FIXED_TP)
