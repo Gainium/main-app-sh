@@ -10909,21 +10909,46 @@ function createDCABotHelper<
                         closeTrigger,
                       )
                     } else {
-                      if (heldAgainstSide) {
+                      const heldAgainstMessage = heldAgainstSide
+                        ? closeHeldAgainstMessage({
+                            dealId: `${dealId}`,
+                            symbol: findDeal.deal.symbol.symbol,
+                            side: this.isLong ? 'LONG' : 'SHORT',
+                            heldSide: heldAgainstSide,
+                            reason: `${result}`,
+                          })
+                        : null
+                      if (heldAgainstSide && heldAgainstMessage) {
                         this.handleLog(
                           `Close order for deal ${dealId} rejected (${result}), but the net ${findDeal.deal.symbol.symbol} position is ${heldAgainstSide}, not flat. Not closing deal without order`,
                         )
+                        // The message quotes the venue's refusal reason, and the
+                        // substring classifier files that reason under the hidden
+                        // "Futures position" subType, which is right for the
+                        // routine already-closed rejections and wrong here: the
+                        // deal stays open and the user must act. Raise it under an
+                        // explicit, visible, non-stopping subType. Nothing is
+                        // retried or re-sent.
+                        this.processError(
+                          this.botId,
+                          positionLeftOpen,
+                          // @ts-ignore
+                          this.data?.settings.type === DCATypeEnum.terminal,
+                          false,
+                          true,
+                          heldAgainstMessage,
+                          +new Date(),
+                          heldAgainstMessage,
+                          false,
+                          findDeal.deal.symbol.symbol,
+                        ).catch((e) =>
+                          this.handleLog(
+                            `Failed to raise held-against close warning for deal ${dealId}: ${e}`,
+                          ),
+                        )
                       }
                       this.handleOrderErrors(
-                        heldAgainstSide
-                          ? closeHeldAgainstMessage({
-                              dealId: `${dealId}`,
-                              symbol: findDeal.deal.symbol.symbol,
-                              side: this.isLong ? 'LONG' : 'SHORT',
-                              heldSide: heldAgainstSide,
-                              reason: `${result}`,
-                            })
-                          : (sharedRefusal ?? result),
+                        heldAgainstMessage ?? sharedRefusal ?? result,
                         {
                           symbol: symbol.pair,
                           orderId: '0',

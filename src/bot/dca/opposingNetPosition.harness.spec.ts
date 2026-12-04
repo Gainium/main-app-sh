@@ -35,7 +35,12 @@ import {
   StrategyEnum,
   TypeOrderEnum,
 } from '../../../types'
-import { heldAgainst, netPositionSide } from './opposingNetPosition'
+import {
+  closeHeldAgainstMessage,
+  heldAgainst,
+  netPositionSide,
+} from './opposingNetPosition'
+import { futuresPosition, getErrorSubType, positionLeftOpen } from '../utils'
 import { ConditionLatch } from '../conditionLatch'
 
 const cooldownStore = new Map<string, string>()
@@ -178,6 +183,7 @@ const buildBot = ({
     public holderStrategies: any[] = []
     public events: any[] = []
     public userRefusals: string[] = []
+    public raised: any[] = []
     public restoring = false
 
     isLong = isLong
@@ -260,7 +266,10 @@ const buildBot = ({
     async handleOrderErrors(reason: string) {
       this.orderErrors.push(`${reason}`)
     }
-    async processError() {}
+    async processError(...args: any[]) {
+      const [, subType, , setError, sendError, message, , , , symbol] = args
+      this.raised.push({ subType, setError, sendError, message, symbol })
+    }
     getErrorSubType() {
       return REFUSAL
     }
@@ -366,6 +375,48 @@ describe('one-way futures: opposite-direction deals share one net position (spec
     })
   })
 
+  describe('spec 359 a close refused against an opposite position reaches the user', () => {
+    it('§2.1 the refusal text alone classifies as the hidden "Futures position" subType', () => {
+      // Why handleOrderErrors cannot carry it: the message quotes the venue's
+      // reason, and that token is the `Futures position` pattern.
+      const text = closeHeldAgainstMessage({
+        dealId: DEAL_ID,
+        symbol: PAIR,
+        side: 'LONG',
+        heldSide: 'SHORT',
+        reason: REFUSAL,
+      })
+      expect(getErrorSubType(text)).to.equal(futuresPosition)
+    })
+
+    it('§3.1 LONG deal, venue net SHORT: raised once, shown, as a warning, under "Position left open"', async () => {
+      const bot: any = buildBot({
+        venue: { kind: 'positions', positions: [position(-0.0018)] },
+      })
+      await closeRefused(bot)
+      expect(bot.raised).to.have.lengthOf(1)
+      const [r] = bot.raised
+      expect(r.subType).to.equal(positionLeftOpen)
+      expect(r.sendError, 'shown to the user').to.equal(true)
+      expect(r.setError, 'does not stop the bot').to.equal(false)
+      expect(r.symbol).to.equal(PAIR)
+      expect(r.message).to.include(DEAL_ID)
+      expect(r.message).to.include('not booked closed')
+      expect(r.message).to.include('SHORT')
+      // §3.3 nothing re-sent
+      expect(bot.sent).to.have.lengthOf(1)
+    })
+
+    it('§3.2 a refusal on a flat venue (position already closed) raises nothing', async () => {
+      const bot: any = buildBot({
+        venue: { kind: 'positions', positions: [] },
+      })
+      await closeRefused(bot)
+      expect(bot.raised).to.deep.equal([])
+      expect(bot.closedDeals).to.deep.equal([DEAL_ID])
+    })
+  })
+
   describe('§4.2 unchanged: everything that is not an opposite position still books closed', () => {
     const cases: [string, BotOptions][] = [
       ['venue flat (no rows)', { venue: { kind: 'positions', positions: [] } }],
@@ -386,6 +437,7 @@ describe('one-way futures: opposite-direction deals share one net position (spec
         await closeRefused(bot)
         expect(bot.closedDeals).to.deep.equal([DEAL_ID])
         expect(bot.orderErrors).to.deep.equal([])
+        expect(bot.raised).to.deep.equal([])
         expect(bot.sent).to.have.lengthOf(1)
       })
     }
