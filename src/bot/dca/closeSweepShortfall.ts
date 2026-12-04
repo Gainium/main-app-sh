@@ -66,6 +66,20 @@ export const unsoldRemainderMessage = (p: {
   } unsold. The exchange refused the sale of the rest for insufficient balance; those coins are not in this deal's profit as quote and no bot manages them.`
 
 /**
+ * Spec `365` §1.1.5. A remainder sweep the exchange ended unsold twice: the
+ * coins stay in the account.
+ */
+export const canceledRemainderMessage = (p: {
+  dealId: string
+  symbol: string
+  baseAsset: string
+  unsold: number
+}) =>
+  `Deal ${p.dealId} (${p.symbol}) closed short: the sale of the remaining ${fmt(
+    p.unsold,
+  )} ${p.baseAsset} was cancelled by the exchange twice without filling. Those coins are still in the account, not in this deal's profit, and no bot manages them.`
+
+/**
  * Spec `293`. A close the venue refused for part of the position can leave a
  * deal open with a FILLED take-profit (spec 157 limit-only, spec 211, spec 267
  * `locked`): that fill is booked as a partial take profit in `tpHistory`, and

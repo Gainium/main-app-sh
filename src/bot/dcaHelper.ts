@@ -599,6 +599,7 @@ import {
   tpHistoryRealized,
   unsoldBaseProfit,
   unsoldRemainderMessage,
+  canceledRemainderMessage,
 } from './dca/closeSweepShortfall'
 import {
   closeFoundLessPositionMessage,
@@ -868,6 +869,8 @@ type SelfDescribingSettle = (() => Promise<unknown>) & {
  */
 const REMAINDER_SWEEP_WAIT_MS = 5 * 1000
 const REMAINDER_SWEEP_POLL_MS = 100
+/** Spec `226`. The statuses a remainder sweep has ended with. */
+const REMAINDER_SWEEP_TERMINAL = ['FILLED', 'CANCELED', 'EXPIRED']
 /** Spec `226`. A tracked sweep nobody reported on for this long is dropped. */
 const REMAINDER_SWEEP_MEMORY_MS = 60 * 60 * 1000
 /**
@@ -926,6 +929,14 @@ type RemainderSweep = {
    * closed deal's average (the fill is not in it).
    */
   costPrice?: number
+  /**
+   * Spec `365` §1.1.1. False from the send until `sellRemainder` booked the
+   * venue's answer: the entry exists so the sweep is waited for and its
+   * reports are recognised, but nothing is booked against it yet.
+   */
+  answered?: boolean
+  /** Spec `365` §1.1.6. The latest report received while not answered. */
+  last?: Order
 }
 
 /**
@@ -1279,6 +1290,11 @@ function createDCABotHelper<
      * client order id. See `trackRemainderSweep`.
      */
     remainderSweeps: Map<string, RemainderSweep> = new Map()
+    /**
+     * Spec `365` §1.1.4. The running `settleRemainderSweeps` of each closed
+     * deal: a second caller joins it, and a late cancel is left to it.
+     */
+    remainderSweepSettles?: Map<string, Promise<void>>
     /** Spec `226` §3.1. */
     remainderSweepWaitMs = REMAINDER_SWEEP_WAIT_MS
     /** Close after TP filled */
@@ -5581,6 +5597,11 @@ function createDCABotHelper<
                 : undefined,
             )
           }
+          // Spec `365`: a sweep sent above whose answer was not booked here
+          // is not waited for by the settle below.
+          if (sweep?.result && typeof sweep.result !== 'string') {
+            this.dropUnansweredRemainderSweep(sweep.result.clientOrderId)
+          }
           if (bookedAfterSweep > 0) {
             this.handleLog(
               `Deal ${dealId}: ${bookedAfterSweep} ${findDeal.deal.symbol.baseAsset} of entry fills booked after its close sweep was sized, selling them`,
@@ -6436,7 +6457,7 @@ function createDCABotHelper<
      * error; reporting never breaks the close path.
      */
     protected async reportCloseShortfall(
-      deal: ExcludeDoc<Deal>,
+      deal: Pick<ExcludeDoc<Deal>, '_id'> & { symbol: { symbol: string } },
       message: string,
     ) {
       this.handleWarn(`close shortfall | ${message}`)
@@ -12242,6 +12263,15 @@ function createDCABotHelper<
             )
         ) {
           let result: Order | string | void
+          // Spec `226` §3.2: the sweeps whose later reports are booked onto
+          // the closed deal. `comboHelper` handles its own filled and
+          // cancelled reports, so a combo sweep's would never reach it.
+          const tracked =
+            updateBalances &&
+            long &&
+            !this.futures &&
+            !this.combo &&
+            !(await this.profitBase(dealData))
           if (sweep && sweep !== 'send') {
             result = sweep.result
           } else {
@@ -12251,11 +12281,25 @@ function createDCABotHelper<
               price,
               ed,
             )
+            // Spec `365` §1.1.1: known from the send, not from its answer.
+            if (tracked) {
+              this.registerRemainderSweep(
+                grid.newClientOrderId,
+                dealId,
+                symbol,
+                sellQty,
+                false,
+                sellNotByOrder ? undefined : orderPrice,
+              )
+            }
             if (sweep !== 'send') {
               // `returnError` so a limit-only refusal can be told apart; the
               // report the send would have made is made here instead, same
               // call as the `'send'` branch below.
               result = await this.sendGridToExchange(grid, additional, ed, true)
+              if (!result || typeof result === 'string') {
+                this.dropUnansweredRemainderSweep(grid.newClientOrderId)
+              }
               if (typeof result === 'string') {
                 const order = this.convertGridToOrder(grid, additional, ed)
                 if (order) {
@@ -12296,6 +12340,9 @@ function createDCABotHelper<
                 ed,
                 true,
               )
+              if (!result || typeof result === 'string') {
+                this.dropUnansweredRemainderSweep(grid.newClientOrderId)
+              }
               if (typeof result === 'string') {
                 const order = this.convertGridToOrder(grid, additional, ed)
                 if (order) {
@@ -12483,15 +12530,7 @@ function createDCABotHelper<
             // Spec `361` §3.3: so is the sweep of a late entry fill. Its coins
             // were never in the deal's average, so a later report's profit is
             // measured against the fill's own price.
-            if (
-              updateBalances &&
-              long &&
-              !this.futures &&
-              // `comboHelper` handles its own filled and cancelled reports, so
-              // a combo sweep's later reports would never reach the booking.
-              !this.combo &&
-              !(await this.profitBase(dealData))
-            ) {
+            if (tracked) {
               this.trackRemainderSweep(
                 dealId,
                 symbol,
@@ -12578,6 +12617,10 @@ function createDCABotHelper<
       const qty = +answer.executedQty
       const price = +answer.price
       const booked = Number.isFinite(qty) && qty > 0 ? qty : 0
+      // Spec `365` §1.1.1: the entry `registerRemainderSweep` made at the
+      // send. A report it already holds is newer than the answer.
+      const pending = this.remainderSweeps.get(answer.clientOrderId)
+      const reported = pending && !pending.answered ? pending : undefined
       this.remainderSweeps.set(answer.clientOrderId, {
         dealId,
         symbol,
@@ -12585,12 +12628,120 @@ function createDCABotHelper<
         qty: booked,
         // The same quote `sellRemainder` booked for that quantity.
         quote: booked && Number.isFinite(price) ? booked * price : 0,
-        status: answer.status,
+        status:
+          reported && REMAINDER_SWEEP_TERMINAL.includes(reported.status)
+            ? reported.status
+            : answer.status,
         resent,
         ready,
         at: now,
         costPrice,
+        answered: true,
       })
+      // Spec `365` §1.1.6: book what that report sold beyond the answer, and
+      // act on how it ended (§1.1.4).
+      if (reported?.last) {
+        this.bookRemainderSweepReport(reported.last).catch((e) =>
+          this.handleWarn(
+            `Sell remainder | ${answer.clientOrderId} report not booked: ${
+              (e as Error)?.message ?? e
+            }`,
+          ),
+        )
+      }
+    }
+
+    /**
+     * Spec `365` §1.1.1. Remember a remainder sweep before it is sent, so a
+     * close or a new deal waits for it and its reports are recognised while
+     * the venue has not answered the send yet. `trackRemainderSweep` turns it
+     * into the booked entry once `sellRemainder` booked that answer.
+     */
+    protected registerRemainderSweep(
+      clientOrderId: string,
+      dealId: string,
+      symbol: string,
+      origQty: number,
+      resent: boolean,
+      costPrice?: number,
+    ) {
+      this.remainderSweeps ??= new Map()
+      this.remainderSweeps.set(clientOrderId, {
+        dealId,
+        symbol,
+        origQty,
+        qty: 0,
+        quote: 0,
+        status: 'NEW',
+        resent,
+        ready: Promise.resolve(),
+        at: Date.now(),
+        costPrice,
+        answered: false,
+      })
+    }
+
+    /** Spec `365`. Forget a registered sweep whose answer is never booked. */
+    protected dropUnansweredRemainderSweep(clientOrderId: string) {
+      if (this.remainderSweeps?.get(clientOrderId)?.answered === false) {
+        this.remainderSweeps.delete(clientOrderId)
+      }
+    }
+
+    /**
+     * Spec `365` §1.1.4 / §1.1.5. A tracked sweep the venue ended unsold when
+     * no settle of its deal is running to act on it: sent once more, or, if
+     * it was that one re-send, reported to the user. Claimed (dropped) before
+     * any await, so a repeated report cannot act twice.
+     */
+    protected actOnLateRemainderSweepEnd(
+      clientOrderId: string,
+      sweep: RemainderSweep,
+    ) {
+      if (
+        sweep.answered === false ||
+        !['CANCELED', 'EXPIRED'].includes(sweep.status) ||
+        !(sweep.origQty - sweep.qty > 0) ||
+        this.remainderSweepSettles?.has(sweep.dealId) ||
+        this.isOwnCancel(clientOrderId)
+      ) {
+        return
+      }
+      this.remainderSweeps.delete(clientOrderId)
+      ;(async () => {
+        if (sweep.resent) {
+          await this.reportUnsoldRemainderSweep(clientOrderId, sweep)
+          return
+        }
+        await this.resendRemainderSweep(clientOrderId, sweep)
+      })().catch((e) =>
+        this.handleWarn(
+          `Sell remainder | ${clientOrderId} not sent again: ${
+            (e as Error)?.message ?? e
+          }`,
+        ),
+      )
+    }
+
+    /** Spec `365` §1.1.5. The one re-send also ended with coins unsold. */
+    protected async reportUnsoldRemainderSweep(
+      clientOrderId: string,
+      sweep: RemainderSweep,
+    ) {
+      const unsold = sweep.origQty - sweep.qty
+      this.handleLog(
+        `Sell remainder | re-sent ${clientOrderId} of deal ${sweep.dealId} ended ${sweep.status} with ${unsold} unsold, not sent again`,
+      )
+      const ed = await this.getExchangeInfo(sweep.symbol)
+      await this.reportCloseShortfall(
+        { _id: sweep.dealId, symbol: { symbol: sweep.symbol } },
+        canceledRemainderMessage({
+          dealId: sweep.dealId,
+          symbol: sweep.symbol,
+          baseAsset: ed?.baseAsset?.name ?? '',
+          unsold,
+        }),
+      )
     }
 
     /**
@@ -12605,6 +12756,28 @@ function createDCABotHelper<
       if (!sweep) {
         return false
       }
+      // Spec `365` §1.1.6: `sellRemainder` has not booked the answer yet;
+      // `trackRemainderSweep` books this report on top of it.
+      if (sweep.answered === false) {
+        sweep.last = order
+        if (!REMAINDER_SWEEP_TERMINAL.includes(sweep.status)) {
+          sweep.status = order.status
+        }
+        return true
+      }
+      try {
+        return await this.bookRemainderSweepReportOnto(sweep, order)
+      } finally {
+        if (this.remainderSweeps.get(order.clientOrderId) === sweep) {
+          this.actOnLateRemainderSweepEnd(order.clientOrderId, sweep)
+        }
+      }
+    }
+
+    private async bookRemainderSweepReportOnto(
+      sweep: RemainderSweep,
+      order: Order,
+    ): Promise<boolean> {
       await sweep.ready
       const qty = +order.executedQty
       const reportedQuote = +(order.cummulativeQuoteQty ?? NaN)
@@ -12701,7 +12874,36 @@ function createDCABotHelper<
      * with quantity unsold, without being asked to, is sent once more for that
      * quantity, inside the same wait.
      */
-    protected async settleRemainderSweeps(dealId: string) {
+    protected settleRemainderSweeps(dealId: string): Promise<void> {
+      // Spec `365` §1.1.4: one settle per deal; a second caller joins it.
+      this.remainderSweepSettles ??= new Map()
+      const running = this.remainderSweepSettles.get(dealId)
+      if (running) {
+        return running
+      }
+      const settle = this.settleRemainderSweepsOnce(dealId).finally(() =>
+        this.remainderSweepSettles?.delete(dealId),
+      )
+      this.remainderSweepSettles.set(dealId, settle)
+      return settle
+    }
+
+    /**
+     * Spec `365` §1.1.2. Wait for the remainder sweeps on `symbol` of every
+     * closed deal, before a new deal on it places its base order.
+     */
+    protected async settleRemainderSweepsOn(symbol: string) {
+      const dealIds = new Set(
+        [...(this.remainderSweeps?.values() ?? [])]
+          .filter((s) => s.symbol === symbol)
+          .map((s) => s.dealId),
+      )
+      for (const dealId of dealIds) {
+        await this.settleRemainderSweeps(dealId)
+      }
+    }
+
+    private async settleRemainderSweepsOnce(dealId: string) {
       const ofDeal = () =>
         [...(this.remainderSweeps ?? new Map<string, RemainderSweep>())].filter(
           ([, s]) => s.dealId === dealId,
@@ -12709,14 +12911,18 @@ function createDCABotHelper<
       if (!ofDeal().length) {
         return
       }
-      const terminal = ['FILLED', 'CANCELED', 'EXPIRED']
+      const terminal = REMAINDER_SWEEP_TERMINAL
       // `??`: a bot built off the prototype has no field initialisers, and a
       // NaN deadline would never pass.
       const waitMs = this.remainderSweepWaitMs ?? REMAINDER_SWEEP_WAIT_MS
       const deadline = Date.now() + waitMs
       for (;;) {
         const sweeps = ofDeal()
-        const live = sweeps.filter(([, s]) => !terminal.includes(s.status))
+        // Spec `365` §1.1.6: not answered yet is still working; what the
+        // answer booked decides the quantity left unsold.
+        const live = sweeps.filter(
+          ([, s]) => !terminal.includes(s.status) || s.answered === false,
+        )
         if (live.length) {
           if (Date.now() >= deadline) {
             this.handleLog(
@@ -12740,6 +12946,20 @@ function createDCABotHelper<
         )
         for (const [id] of sweeps) {
           this.remainderSweeps.delete(id)
+        }
+        // Spec `365` §1.1.5: the one re-send also ended unsold.
+        const resentUnsold = sweeps.find(
+          ([id, s]) =>
+            s.resent &&
+            s.status !== 'FILLED' &&
+            s.origQty - s.qty > 0 &&
+            !this.isOwnCancel(id),
+        )
+        if (resentUnsold) {
+          await this.reportUnsoldRemainderSweep(
+            resentUnsold[0],
+            resentUnsold[1],
+          )
         }
         if (!unsold || Date.now() >= deadline) {
           return
@@ -12790,8 +13010,18 @@ function createDCABotHelper<
         price,
         ed,
       )
+      // Spec `365` §1.1.1: its reports may come before its answer too.
+      this.registerRemainderSweep(
+        grid.newClientOrderId,
+        dealId,
+        symbol,
+        qty,
+        true,
+        sweep.costPrice,
+      )
       const answer = await this.sendGridToExchange(grid, additional, ed)
       if (!answer) {
+        this.dropUnansweredRemainderSweep(grid.newClientOrderId)
         return false
       }
       // Tracked as unbooked, then its own answer is booked like any report.
@@ -15760,6 +15990,8 @@ function createDCABotHelper<
       const _id = this.startMethod('placeBaseOrder')
       let dealId: string | undefined
       if (!oldDealId) {
+        // Spec `365` §1.1.2: not into the book a closed deal's sweep sells to.
+        await this.settleRemainderSweepsOn(symbol)
         this.handleLog('Create new deal')
         dealId = await this.createDeal(
           symbol,
