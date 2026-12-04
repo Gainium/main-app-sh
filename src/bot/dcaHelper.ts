@@ -9890,6 +9890,7 @@ function createDCABotHelper<
                 findDeal.deal.symbol.symbol,
               )
             : undefined,
+          sl,
         )
       )?.sort((a, b) =>
         this.isLong ? b.price - a.price : a.price - b.price,
@@ -24774,6 +24775,11 @@ function createDCABotHelper<
       // skipped below the venue minimum. Only `prepareTpOrder` (the close
       // path) passes it; `undefined` everywhere else leaves sizing unchanged.
       shortCloseCarry?: number,
+      // Spec `362`. True when this order closes the deal by stop loss. `sl`
+      // above only marks a multi-target stop-loss source and is false on the
+      // single-target path, so it cannot carry this. Only `prepareTpOrder`
+      // sets it; a take profit never does.
+      stopLossClose = false,
     ) {
       if (this.data) {
         const ed = await this.getExchangeInfo(_symbol)
@@ -25064,8 +25070,15 @@ function createDCABotHelper<
                   : 1 / (1 - maxFee))) + add
         let origQty = qty
         const priceDisplacement = tpPriceDisplacement(priceFee, long)
+        // Spec `362`. The fixed take-profit price is a take profit's price
+        // only. A stop-loss close is priced from the market `price` its caller
+        // passes; given the take-profit price it went out as a reduce-only
+        // order the venue could not fill, and the stop loss did nothing.
         let tpPrice = this.math.round(
-          settings.useFixedTPPrices && settings.fixedTpPrice
+          settings.useFixedTPPrices &&
+            settings.fixedTpPrice &&
+            !sl &&
+            !stopLossClose
             ? +settings.fixedTpPrice
             : (price ??
                 avgPrice *
@@ -25326,6 +25339,7 @@ function createDCABotHelper<
         if (
           this.tpAr &&
           !sl &&
+          !stopLossClose &&
           settings.dealCloseCondition === CloseConditionEnum.dynamicAr &&
           settings.useTp &&
           deal
