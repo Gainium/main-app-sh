@@ -133,6 +133,7 @@ import {
   marketClosedRetryDelay,
   takeDueLevels,
 } from './marketClosedRetry'
+import { NoticeSpells } from './noticeSpell'
 import {
   BalanceRefusalSpells,
   balanceRefusalLevelKey,
@@ -2507,6 +2508,8 @@ class MainBot<T extends IMainBot> {
   >
   /** Per pair: when the user was last told its market is closed. */
   protected marketClosedNoticedAt?: Map<string, number>
+  /** Where the per-pair notice mark outlives this worker (Redis). */
+  protected noticeSpells?: Pick<typeof NoticeSpells, 'touch'> = NoticeSpells
   /**
    * Per held level: when the retry pass may send it again (its own back-off).
    * Spec 317.
@@ -2572,15 +2575,28 @@ class MainBot<T extends IMainBot> {
     const noticed = (this.marketClosedNoticedAt ??= new Map())
     const lastNotice = noticed.get(key)
     noticed.set(key, now)
-    if (!lastNotice || now - lastNotice >= MARKET_CLOSED_SPELL_GAP_MS) {
-      this.postUserNotice(
-        message,
-        symbol,
-        MessageTypeEnum.warning,
-        'Bot warning',
-        key.startsWith('balance|') ? 'Not enough balance' : marketClosed,
-      ).catch(() => undefined)
+    // Kept in Redis too, so a worker restart or bot reload during the spell
+    // does not tell the user again. Memory is set first, synchronously: the
+    // burst of refusals for one pair after a reload waits on one lookup.
+    const stored = this.noticeSpells
+      ? this.noticeSpells.touch(this.botId, key)
+      : Promise.resolve(false)
+    if (lastNotice && now - lastNotice < MARKET_CLOSED_SPELL_GAP_MS) {
+      return
     }
+    stored
+      .then((alreadyNoticed) =>
+        alreadyNoticed && !lastNotice
+          ? undefined
+          : this.postUserNotice(
+              message,
+              symbol,
+              MessageTypeEnum.warning,
+              'Bot warning',
+              key.startsWith('balance|') ? 'Not enough balance' : marketClosed,
+            ),
+      )
+      .catch(() => undefined)
   }
 
   /**

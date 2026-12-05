@@ -76,6 +76,9 @@ const level = (n: number, price: number, qty: number) => ({
 const level20 = level(20, 47.61, 21.86)
 const level21 = level(21, 45.36, 24.94)
 
+/** Notices post after the (stubbed) Redis notice-mark lookup resolves. */
+const settle = () => new Promise((r) => setImmediate(r))
+
 describe('safety order refused for balance is retried (spec 271)', () => {
   describe('§2 classification', () => {
     it('venue and local balance refusals are recognised', () => {
@@ -201,13 +204,14 @@ describe('safety order refused for balance is retried (spec 271)', () => {
       expect(bot.marketClosedAttempts.size).to.equal(0)
     })
 
-    it('§3.5 tells the user once per pair per spell', () => {
+    it('§3.5 tells the user once per pair per spell', async () => {
       const { bot, notices } = queueBot()
       bot.noteBalanceRefusal(refused())
       bot.noteBalanceRefusal(refused({ clientOrderId: 'D-RO-again' }))
       bot.noteBalanceRefusal(
         refused({ ladderLevel: 21, origPrice: '45.36', price: '45.36' }),
       )
+      await settle()
       expect(notices).to.have.length(1)
       expect(notices[0]).to.contain(SYMBOL)
       expect(notices[0]).to.contain('insufficient balance')
@@ -224,9 +228,10 @@ describe('safety order refused for balance is retried (spec 271)', () => {
       expect(other.delays).to.have.length(0)
     })
 
-    it('the closed-market retry keeps its own notice', () => {
+    it('the closed-market retry keeps its own notice', async () => {
       const { bot, notices, delays } = queueBot()
       bot.noteMarketClosedRefusal(refused())
+      await settle()
       expect(delays).to.deep.equal([MARKET_CLOSED_RETRY_MIN_MS])
       expect(notices[0]).to.contain('market for XAGUSDT is closed')
     })

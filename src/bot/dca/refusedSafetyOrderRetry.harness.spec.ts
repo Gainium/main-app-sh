@@ -57,6 +57,9 @@ const safety = (over: Record<string, unknown> = {}): any => ({
   ...over,
 })
 
+/** Notices post after the (stubbed) Redis notice-mark lookup resolves. */
+const settle = () => new Promise((r) => setImmediate(r))
+
 describe('refused safety order: band and closed market (spec 248)', () => {
   describe('classification', () => {
     it("the venue's percentage band is an Order price refusal", () => {
@@ -198,13 +201,14 @@ describe('refused safety order: band and closed market (spec 248)', () => {
       ])
     })
 
-    it('tells the user once per pair per closed spell', () => {
+    it('tells the user once per pair per closed spell', async () => {
       const { bot, notices } = queueBot()
       bot.noteMarketClosedRefusal(safety())
       bot.noteMarketClosedRefusal(safety({ dcaLevel: 3, origPrice: '143.63' }))
       bot.noteMarketClosedRefusal(
         safety({ symbol: 'RABCUSDT', dealId: 'deal-b' }),
       )
+      await settle()
       expect(notices).to.have.length(2)
       expect(notices[0]).to.contain('RXYZUSDT')
       expect(notices[0]).to.contain(
@@ -213,7 +217,7 @@ describe('refused safety order: band and closed market (spec 248)', () => {
       expect(notices[1]).to.contain('RABCUSDT')
     })
 
-    it('tells the user again after a gap longer than a closed spell', () => {
+    it('tells the user again after a gap longer than a closed spell', async () => {
       const { bot, notices, delays } = queueBot()
       bot.noteMarketClosedRefusal(safety())
       const past = Date.now() - MARKET_CLOSED_SPELL_GAP_MS - 1
@@ -222,11 +226,40 @@ describe('refused safety order: band and closed market (spec 248)', () => {
         v.at = past
       }
       bot.noteMarketClosedRefusal(safety({ clientOrderId: 'CMB-RO-next' }))
+      await settle()
       expect(notices).to.have.length(2)
       expect(delays).to.deep.equal([
         MARKET_CLOSED_RETRY_MIN_MS,
         MARKET_CLOSED_RETRY_MIN_MS,
       ])
+    })
+
+    it('does not tell the user again after a worker restart in the spell', async () => {
+      // The notice mark outlives the worker (Redis); a fresh bot whose memory
+      // is empty finds it and stays quiet, but still holds and retries.
+      const marks = new Map<string, number>()
+      const store = {
+        async touch(botId: string, key: string) {
+          const had = marks.has(`${botId}:${key}`)
+          marks.set(`${botId}:${key}`, Date.now())
+          return had
+        },
+      }
+      const first = queueBot()
+      first.bot.noticeSpells = store
+      first.bot.noteMarketClosedRefusal(safety())
+      await settle()
+      expect(first.notices).to.have.length(1)
+      const restarted = queueBot()
+      restarted.bot.noticeSpells = store
+      restarted.bot.noteMarketClosedRefusal(safety())
+      restarted.bot.noteMarketClosedRefusal(
+        safety({ symbol: 'RABCUSDT', dealId: 'deal-b' }),
+      )
+      await settle()
+      expect(restarted.notices).to.have.length(1)
+      expect(restarted.notices[0]).to.contain('RABCUSDT')
+      expect(restarted.delays).to.have.length(2)
     })
 
     it('skips an order type the engine does not place back', async () => {
