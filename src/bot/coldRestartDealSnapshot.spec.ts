@@ -297,7 +297,9 @@ describe('cold restart deal snapshot (spec 151)', () => {
     expect(q).to.have.length(1)
     expect(q[0].botId).to.equal(BOT_ID)
     expect(q[0].status).to.deep.equal({ $in: LIVE })
-    expect(q[0]._id).to.deep.equal({ $nin: [OLD_DEAL] })
+    // Spec 378 ORs in the deals that may hold a take-profit edit the
+    // snapshot lacks; the missing-deal term is still the first one.
+    expect(q[0].$or[0]._id).to.deep.equal({ $nin: [OLD_DEAL] })
     // The restored deal keeps the snapshot's copy.
     expect(bot.getDeal(OLD_DEAL).deal.levels.complete).to.equal(1)
   })

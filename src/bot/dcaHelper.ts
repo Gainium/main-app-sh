@@ -540,6 +540,7 @@ import {
   snapshotDb,
 } from '../db/dbInit'
 import { RunWithDelay } from '../utils/delay'
+import { dcaTpRestartFilter, dcaTpSnapshotStale } from './dca/tpSnapshotStale'
 import { DealStats } from './worker/statsService'
 import RedisClient from '../db/redis'
 import {
@@ -2090,6 +2091,26 @@ function createDCABotHelper<
       sendOptions: OrderAdditionalParams,
       ed: ClearPairsSchema,
     ): Promise<Order | string | void | undefined> {
+      // A single-TP deal already resting another take profit: that one holds
+      // the base, which is why this one was refused. Shrinking this one to the
+      // dust left free put a second take profit next to it (spec 378 §2); the
+      // refusal is reported to the user instead.
+      const siblings = this.combo
+        ? []
+        : this.restingTakeProfits(`${findDeal.deal._id}`).filter(
+            (o) => o.clientOrderId !== tpOrder.newClientOrderId,
+          )
+      if (
+        siblings.length &&
+        !(await this.getAggregatedSettings(findDeal.deal)).useMultiTp
+      ) {
+        this.handleLog(
+          `TP ${tpOrder.newClientOrderId} refused for balance while take profit ${siblings
+            .map((o) => o.clientOrderId)
+            .join(', ')} rests; adaptive close places nothing`,
+        )
+        return
+      }
       const sized = await this.adaptiveCloseQty(
         findDeal,
         tpOrder,
@@ -3446,7 +3467,8 @@ function createDCABotHelper<
         // Spec 151.
         //
         // The same read returns the restored deals whose stored copy may be
-        // newer than the snapshot (`snapshotStaleDealFilter`, none for DCA);
+        // newer than the snapshot (`snapshotStaleDealFilter`: a DCA take-profit
+        // edit, spec 378; a Combo funds change, main-app spec 047);
         // `snapshotStaleReason` decides which of them load from Mongo instead.
         const restoredIds = [...this.deals.keys()]
         const staleFilter = this.snapshotStaleDealFilter()
@@ -38733,21 +38755,23 @@ function createDCABotHelper<
 
     /**
      * Extra Mongo conditions (ORed) for the restored deals whose stored copy
-     * may be newer than the Redis snapshot. None on a DCA deal.
+     * may be newer than the Redis snapshot. On a DCA deal, a take-profit edit
+     * the snapshot may lack (spec 378); Combo overrides both hooks.
      */
     protected snapshotStaleDealFilter(): Record<string, unknown>[] {
-      return []
+      return dcaTpRestartFilter([...this.deals.values()].map((d) => d.deal))
     }
 
     /**
      * Why the stored copy of a restored deal must win over the snapshot, or
-     * `null` to keep the snapshot. Never on a DCA deal.
+     * `null` to keep the snapshot. On a DCA deal, take-profit settings that
+     * differ from the snapshot's (spec 378).
      */
     protected snapshotStaleReason(
-      _snapshot: ExcludeDoc<Deal>,
-      _stored: ExcludeDoc<Deal>,
+      snapshot: ExcludeDoc<Deal>,
+      stored: ExcludeDoc<Deal>,
     ): string | null {
-      return null
+      return dcaTpSnapshotStale(snapshot, stored)
     }
 
     /**
