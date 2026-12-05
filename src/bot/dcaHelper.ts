@@ -607,6 +607,7 @@ import {
   unsoldBaseProfit,
   canceledShortRemainderMessage,
   unaffordableShortRemainderMessage,
+  unfundedShortStopLossMessage,
   unsoldRemainderMessage,
   canceledRemainderMessage,
 } from './dca/closeSweepShortfall'
@@ -804,6 +805,19 @@ const tpCloseBackoff = new RetryBackoff({
   // restarted at 1 min, so the ladder never climbed (spec 353). Remembering
   // the run for an hour lets it reach 15 min; an accepted close still clears
   // it at once.
+  memoryMs: 60 * 60 * 1000,
+})
+
+/**
+ * Spec 375. The stop loss's twin of `tpCloseBackoff`: a spot SHORT stop loss
+ * whose market buy-back the venue refused for balance is released and asked
+ * again on the same 1 → 15 min ladder, never once a tick and never only after
+ * a worker restart.
+ */
+const slCloseBackoff = new RetryBackoff({
+  namespace: 'slc',
+  minMs: 60 * 1000,
+  maxMs: 15 * 60 * 1000,
   memoryMs: 60 * 60 * 1000,
 })
 
@@ -2418,6 +2432,78 @@ function createDCABotHelper<
           state.until,
         ).toISOString()} (attempt ${state.attempt})`,
       )
+    }
+
+    /**
+     * Spec 375. A spot SHORT's stop loss buys its coins back at market:
+     * `triggerStopLoss` sets `closeBySl` (or `notCheckSl` for a partial multi
+     * stop loss) and hands the close to `closeDealById`. Both flags live in
+     * memory only and `checkDealsStopLoss` skips a deal while either is set, so
+     * a buy-back the venue refused for balance left the deal open with no
+     * order and its stop loss off until a worker restart.
+     *
+     * Release them where the refusal is final, after recording it in
+     * `slCloseBackoff`, which `checkDealsStopLoss` asks before it fires again.
+     * The account's quote balance moves (other deals, the user), so the stop
+     * loss keeps being retried rather than the deal being closed on one
+     * reading. The first refusal of a run that the free quote cannot pay for
+     * tells the user how much is needed.
+     */
+    protected async releaseRefusedShortStopLoss(
+      dealId: string,
+      reason: string,
+      closeTrigger?: DCACloseTriggerEnum,
+    ) {
+      if (
+        (closeTrigger !== DCACloseTriggerEnum.sl &&
+          closeTrigger !== DCACloseTriggerEnum.trailing) ||
+        this.isLong ||
+        this.futures ||
+        this.combo ||
+        !this.isErrorNotEnoughBalance(reason)
+      ) {
+        return
+      }
+      const live = this.getDeal(dealId)
+      if (
+        !live ||
+        (!live.closeBySl && !live.notCheckSl) ||
+        live.deal.status !== DCADealStatusEnum.open
+      ) {
+        return
+      }
+      const state = await slCloseBackoff.record([this.botId, dealId], reason)
+      live.closeBySl = false
+      live.notCheckSl = false
+      this.saveDeal(live)
+      this.handleLog(
+        `Deal ${dealId} stop loss buy-back refused (${reason}) — released closeBySl; next attempt after ${new Date(
+          state.until,
+        ).toISOString()} (attempt ${state.attempt})`,
+      )
+      if (state.attempt !== 1) {
+        return
+      }
+      const { symbol, initialBalances, currentBalances } = live.deal
+      const owed = (initialBalances?.base ?? NaN) - (currentBalances?.base ?? NaN)
+      const free = Number(
+        (await this.closeSweepBaseBalance(symbol.quoteAsset))?.free,
+      )
+      const need = owed * (await this.getLatestPrice(symbol.symbol))
+      if (owed > 0 && Number.isFinite(free) && free < need) {
+        await this.reportCloseShortfall(
+          live.deal,
+          unfundedShortStopLossMessage({
+            dealId,
+            symbol: symbol.symbol,
+            baseAsset: symbol.baseAsset,
+            quoteAsset: symbol.quoteAsset,
+            unbought: owed,
+            need,
+            free,
+          }),
+        )
+      }
     }
 
     /** The deal's own resting take profit(s), reduce-funds orders excluded. */
@@ -5143,6 +5229,51 @@ function createDCABotHelper<
               if (Number.isFinite(free) && free < need) {
                 this.handleLog(
                   `Deal ${dealId}: ${unbought} ${findDeal.deal.symbol.baseAsset} of the short not bought back at close, ${free} ${sweepEd.quoteAsset.name} free of ${need} needed`,
+                )
+                unsoldBase = unbought
+                unaffordableShort = { need, free }
+              }
+            }
+          }
+          // Spec `375` §1.2. A profit-in-base spot SHORT is never swept (its
+          // remainder is the profit it keeps), so the block above does not run
+          // for it. A take-profit that bought back only part of the short
+          // (an adaptive close resized to the free quote) still leaves quote
+          // unspent and coins owed: stamp and report them the same way when
+          // the account cannot pay for them.
+          if (
+            profitBase &&
+            !this.isLong &&
+            !this.futures &&
+            !this.combo &&
+            sweepEd &&
+            Number.isFinite(preLedger?.quote) &&
+            Number.isFinite(preRemainder) &&
+            !(preLedger.base === 0 && preLedger.quote === 0)
+          ) {
+            const lastPrice = await this.getLatestPrice(
+              findDeal.deal.symbol.symbol,
+            )
+            const leftQuote = preLedger.quote + preQueued.quote - ledgerValue
+            const unbought = Math.min(preRemainder, leftQuote / lastPrice)
+            if (
+              lastPrice > 0 &&
+              unbought > sweepEd.baseAsset.minAmount &&
+              unbought * lastPrice >
+                closeOrderQuoteMinimum(
+                  this.data?.exchange,
+                  this.hedge,
+                  sweepEd.quoteAsset.minAmount,
+                )
+            ) {
+              const free = Number(
+                (await this.closeSweepBaseBalance(sweepEd.quoteAsset.name))
+                  ?.free,
+              )
+              const need = unbought * lastPrice
+              if (Number.isFinite(free) && free < need) {
+                this.handleLog(
+                  `Deal ${dealId}: ${unbought} ${findDeal.deal.symbol.baseAsset} of the profit-in-base short not bought back at close, ${free} ${sweepEd.quoteAsset.name} free of ${need} needed`,
                 )
                 unsoldBase = unbought
                 unaffordableShort = { need, free }
@@ -11250,6 +11381,11 @@ function createDCABotHelper<
                         // Spec 328 — same two gates: nothing can still be in
                         // flight for this close.
                         await this.releaseRefusedTpLevelClose(
+                          dealId,
+                          `${result}`,
+                          closeTrigger,
+                        )
+                        await this.releaseRefusedShortStopLoss(
                           dealId,
                           `${result}`,
                           closeTrigger,
@@ -35790,6 +35926,14 @@ function createDCABotHelper<
         if (slMovedIntoProfit && !!d.deal.moveSlArmed === levelHit) {
           d.deal.moveSlArmed = !levelHit
           await this.saveDeal(d, { moveSlArmed: d.deal.moveSlArmed }, false)
+        }
+        // Spec 375: a stop loss whose buy-back was just refused for balance
+        // waits out its retry window instead of firing again every tick.
+        if (
+          close &&
+          (await slCloseBackoff.check([this.botId, `${dealId}`])).suppressed
+        ) {
+          continue
         }
         // Spec 272 §1.6: a stop loss that exists only because a missing
         // `dealCloseConditionSL` now reads as `tp` is armed by a live tick on

@@ -87,7 +87,12 @@ const loadHelper = function (this: Mocha.Context) {
 type Answer = 'refused' | 'nothing' | 'filled'
 
 const makeShortBot = (
-  opts: { answer: Answer; free?: number; staleFlag?: boolean } = {
+  opts: {
+    answer: Answer
+    free?: number
+    staleFlag?: boolean
+    profitBase?: boolean
+  } = {
     answer: 'refused',
   },
 ) => {
@@ -187,7 +192,7 @@ const makeShortBot = (
     settleShortCloseCarry() {}
     async finishDealFunding() {}
     async profitBase() {
-      return false
+      return !!opts.profitBase
     }
     async getUserFee() {
       return { maker: 0, taker: TAKER }
@@ -341,5 +346,60 @@ describe('spot SHORT close whose buy-back the account cannot pay for (spec 369)'
     expect(stamped(saved, sets)).to.deep.equal([])
     expect(warnings).to.deep.equal([])
     expect(flagged(sets)).to.equal(false)
+  })
+})
+
+/**
+ * Spec `375` §1.2. A profit-in-base spot SHORT is never swept, so the spec 369
+ * check above never ran for it. An adaptive close resized to the free quote
+ * bought back only 100 of the 3930 sold and the deal closed as if flat.
+ */
+describe('profit-in-base spot SHORT closed by a partial buy-back (spec 375)', () => {
+  before(loadHelper)
+
+  /** An adaptive close: the take-profit bought only 100 of 3930 back. */
+  const PARTIAL = row('D-TP-close', 'BUY', 'dealTP', 'FILLED', '0.00413', '100')
+  const OWED = 3930 - 100
+
+  it('§4.5 the unbought coins are stamped and reported when the quote cannot pay', async () => {
+    const { bot, deal, sent, sets, saved, warnings } = makeShortBot({
+      answer: 'refused',
+      profitBase: true,
+    })
+    await bot.closeDeal(BOT_ID, DEAL_ID, { ...PARTIAL })
+    expect(deal.status).to.equal('closed')
+    // Profit-in-base: no sweep is sent, as before.
+    expect(sent).to.deep.equal([])
+    expect(stamped(saved, sets)).to.deep.equal([OWED])
+    expect(deal.unsoldBase).to.equal(OWED)
+    expect(warnings).to.have.length(1)
+    expect(warnings[0]).to.contain(`${OWED} ALT not bought back`)
+    expect(warnings[0]).to.contain('USDT free')
+  })
+
+  it('§4.5 a quote balance that covers the rest stamps nothing', async () => {
+    const { bot, deal, sets, saved, warnings } = makeShortBot({
+      answer: 'refused',
+      free: 100,
+      profitBase: true,
+    })
+    await bot.closeDeal(BOT_ID, DEAL_ID, { ...PARTIAL })
+    expect(deal.status).to.equal('closed')
+    expect(stamped(saved, sets)).to.deep.equal([])
+    expect(warnings).to.deep.equal([])
+  })
+
+  it('§4.5 a full buy-back that spent the quote stamps nothing', async () => {
+    const { bot, deal, sets, saved, warnings } = makeShortBot({
+      answer: 'refused',
+      profitBase: true,
+    })
+    // 16.699 USDT buys 4040 ALT at 0.00413: more than was sold (the profit).
+    await bot.closeDeal(BOT_ID, DEAL_ID, {
+      ...row('D-TP-close', 'BUY', 'dealTP', 'FILLED', '0.00413', '4040'),
+    })
+    expect(deal.status).to.equal('closed')
+    expect(stamped(saved, sets)).to.deep.equal([])
+    expect(warnings).to.deep.equal([])
   })
 })

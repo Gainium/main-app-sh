@@ -104,6 +104,30 @@ export const unaffordableShortRemainderMessage = (p: {
   } short. The short is still open on the account for those coins, not in this deal's profit, and no bot manages it.`
 
 /**
+ * Spec `375`. A spot SHORT deal's stop loss fired, but its market buy-back was
+ * refused because the account does not hold the quote to pay for it. The deal
+ * stays open and the stop loss is retried.
+ */
+export const unfundedShortStopLossMessage = (p: {
+  dealId: string
+  symbol: string
+  baseAsset: string
+  quoteAsset: string
+  unbought: number
+  need: number
+  free: number
+}) =>
+  `Deal ${p.dealId} (${p.symbol}) reached its stop loss, but the exchange refused to buy back ${fmt(
+    p.unbought,
+  )} ${p.baseAsset}: it needs about ${fmt(p.need)} ${p.quoteAsset}, the account has ${fmt(
+    Math.max(p.free, 0),
+  )} ${p.quoteAsset} free, ${fmt(p.need - Math.max(p.free, 0))} ${
+    p.quoteAsset
+  } short. The deal stays open and the stop loss is retried every few minutes; it can only close once the account holds that ${
+    p.quoteAsset
+  }.`
+
+/**
  * Spec `368` §1.4. A spot SHORT's remainder buy-back the exchange cancelled
  * twice without filling.
  */
