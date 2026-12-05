@@ -1361,6 +1361,34 @@ class Exchange extends AbstractExchange {
    * the next read is current. Waits on a live fetch only when no table has
    * ever been stored. Bot callers keep using `getAllPrices`.
    */
+  /**
+   * `getAllPrices` for a reader that cannot act on a minute-old table — the
+   * stop-loss price poll that stands in for a silent live stream. A cached
+   * table older than `maxAgeMs` is dropped the same way an expired one is, so
+   * the refetch still goes through the single-flight connector call and
+   * refreshes the shared cache for every other reader.
+   */
+  override async getAllPricesFresh(
+    maxAgeMs: number,
+  ): Promise<BaseReturn<AllPricesResponse[]>> {
+    try {
+      const client = await RedisClient.getInstance()
+      if (client.isReady) {
+        const prices = await client.hGet('allPrice', this.exchange)
+        const parse = prices
+          ? (JSON.parse(prices) as BaseReturn<AllPricesResponse[]>)
+          : undefined
+        const endTime = parse?.timeProfile?.exchangeRequestEndTime
+        if (parse?.data?.length && (!endTime || +new Date() - endTime > maxAgeMs)) {
+          await client.hDel('allPrice', this.exchange)
+        }
+      }
+    } catch (e) {
+      logger.error(`Error in getAllPricesFresh redis cache: ${e}`)
+    }
+    return this.getAllPrices(true)
+  }
+
   override async getAllPricesStaleOk(): Promise<
     BaseReturn<AllPricesResponse[]>
   > {

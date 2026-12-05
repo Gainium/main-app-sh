@@ -10121,9 +10121,15 @@ function createDCABotHelper<
       // the market, never at the fixed take-profit price. A stop loss (`sl`)
       // always is.
       marketClose = false,
+      // Spec `374`. Closing a deal: a held price older than `stopPriceStaleMs`
+      // is replaced by a fresh venue read instead of being trusted for up to
+      // `priceTimeout`.
+      freshPrice = false,
     ) {
       const symbol = await this.getExchangeInfo(findDeal.deal.symbol.symbol)
-      const priceRequest = await this.getLatestPrice(symbol?.pair ?? '')
+      const priceRequest = freshPrice
+        ? await this.getFreshPrice(symbol?.pair ?? '')
+        : await this.getLatestPrice(symbol?.pair ?? '')
       if (priceRequest === 0) {
         return this.handleErrors(
           'Latest price = 0',
@@ -10440,6 +10446,7 @@ function createDCABotHelper<
           false,
           true,
           marketClose,
+          true,
         )
       }
       const dealId = findDeal.deal._id
@@ -10473,6 +10480,7 @@ function createDCABotHelper<
         false,
         true,
         marketClose,
+        true,
       )
       if (!tpOrder || !pending.length || this.coinm) {
         return tpOrder
@@ -11597,7 +11605,8 @@ function createDCABotHelper<
         }
       }
       if (typeof value !== 'undefined') {
-        const price = await this.getLatestPrice(symbol)
+        // Spec 374: judging profit on a minutes-old price closed deals at a loss.
+        const price = await this.getFreshPrice(symbol)
         const fee = await this.getUserFee(symbol)
         if (price === 0) {
           return false
@@ -36350,12 +36359,23 @@ function createDCABotHelper<
         () => this.priceTimerFn(this.data?.exchange),
         this.priceTimeout,
       )
+      if (this.stopPricePollTimer) {
+        clearInterval(this.stopPricePollTimer)
+      }
+      this.stopPricePollTimer = setInterval(
+        () => this.stopPricePollFn(this.botId),
+        this.stopPricePollMs,
+      )
     }
     /** Stop price timer */
 
     stopPriceTimer() {
       if (this.priceTimer) {
         clearTimeout(this.priceTimer)
+      }
+      if (this.stopPricePollTimer) {
+        clearInterval(this.stopPricePollTimer)
+        this.stopPricePollTimer = null
       }
     }
     /** Check if price not update */
@@ -36437,6 +36457,99 @@ function createDCABotHelper<
           true,
           priceMovedSince(held, restPrices.get(symbol)),
         )
+      }
+    }
+    /**
+     * Symbols the stop-loss poll is serving: when the last genuine tick
+     * arrived (`since`) and the time stamped on our last injection.
+     */
+    stopPollGaps: Map<string, { since: number; lastStamp: number }> = new Map()
+
+    /**
+     * Keep stop-losses watched while a symbol's live stream is silent.
+     *
+     * `priceTimerFn` only refreshes a symbol after `priceTimeout` (2.5 min) of
+     * silence, so a stop crossed inside that gap went unseen for minutes. This
+     * poll covers only symbols with an open deal whose stop is armed (fixed,
+     * moved or combo), and only once their price is `stopPriceStaleMs` old. It
+     * reads the exchange-wide price table (one shared, single-flight read per
+     * exchange, at most `stopPriceStaleMs` old) and feeds it through
+     * `priceUpdateCallback`, the same path a tick takes. Spec 374.
+     */
+    @IdMute(mutex, (botId: string) => `${botId}stopPricePoll`)
+    async stopPricePollFn(_botId: string) {
+      if (!this.exchange) {
+        return
+      }
+      const now = +new Date()
+      const held: Map<string, number | undefined> = new Map()
+      for (const d of this.getDealsByStatusAndSymbol({
+        status: DCADealStatusEnum.open,
+      }).filter((d) => !d.closeBySl && !d.deal.blockSl && !d.notCheckSl)) {
+        const id = `${d.deal._id}`
+        if (
+          !this.dealsForStopLoss.has(id) &&
+          !this.dealsForStopLossCombo.has(id)
+        ) {
+          continue
+        }
+        const symbol = d.deal.symbol.symbol
+        if (held.has(symbol)) {
+          continue
+        }
+        const last = this.getLastStreamData(symbol)
+        const time = last?.time ?? 0
+        const gap = this.stopPollGaps.get(symbol)
+        if (gap && time > gap.lastStamp) {
+          // A genuine tick arrived after our last injection.
+          this.stopPollGaps.delete(symbol)
+        }
+        if (now - time < this.stopPriceStaleMs) {
+          continue
+        }
+        held.set(symbol, last?.price)
+      }
+      if (!held.size) {
+        return
+      }
+      const allPrices = await this.exchange.getAllPricesFresh(
+        this.stopPriceStaleMs,
+      )
+      if (allPrices.status !== StatusEnum.ok) {
+        return
+      }
+      const stamp = Math.min(
+        allPrices.timeProfile?.exchangeRequestEndTime || now,
+        +new Date(),
+      )
+      for (const p of allPrices.data) {
+        if (!held.has(p.pair)) {
+          continue
+        }
+        const last = this.getLastStreamData(p.pair)
+        const gap = this.stopPollGaps.get(p.pair) ?? {
+          since: last?.time ?? now,
+          lastStamp: 0,
+        }
+        gap.lastStamp = stamp
+        this.stopPollGaps.set(p.pair, gap)
+        this.checkOutOfBandOrders(p.pair, p.price)
+        this.priceUpdateCallback(this.botId, {
+          symbol: p.pair,
+          price: p.price,
+          time: stamp,
+          volume: 0,
+        })
+        // Our injection makes the symbol look fresh to `priceTimerFn`, so once
+        // the stream has been silent for its threshold we report the gap here
+        // instead — otherwise the slow timer would read it as a recovery.
+        if (now - gap.since >= this.priceTimeout) {
+          this.trackPriceStreamHealth(
+            p.pair,
+            true,
+            priceMovedSince(held.get(p.pair), p.price),
+          )
+        }
       }
     }
     /** Check trailing conditions */

@@ -1228,6 +1228,15 @@ class MainBot<T extends IMainBot> {
   blockPriceCheck = false
   priceTimeout = 2.5 * 60 * 1000
   priceTimer: NodeJS.Timeout | null = null
+  /**
+   * A symbol whose last price is older than this is not trusted to judge a
+   * stop or to price a close. `priceTimeout` is how long the slow fallback
+   * waits; a stop crossed inside that gap used to go unseen for minutes.
+   */
+  stopPriceStaleMs = 10 * 1000
+  /** Cadence of the stop-loss price poll for stale symbols. */
+  stopPricePollMs = 15 * 1000
+  stopPricePollTimer: NodeJS.Timeout | null = null
   /** Periodic reconciliation-sweep timer (opt-in). See startReconcileSweep. */
   consumerHeartbeatTimer: NodeJS.Timeout | null = null
   /**
@@ -7412,6 +7421,29 @@ class MainBot<T extends IMainBot> {
    * If set {@link MainBot#lastStreamPrice} return it, if not - make request using {@link MainBot#exchange}<br />
    * @returns {Promise<number>} Latest price or 0 if catch an error
    */
+
+  /**
+   * `getLatestPrice` for a decision that cannot use a price older than
+   * `maxAgeMs` — closing a deal. A held stream price inside that age is used
+   * as is; an older one is replaced by an uncached venue read. Does not write
+   * the stream cache, so the stream-health tracker still sees the gap.
+   */
+  async getFreshPrice(
+    symbol: string,
+    maxAgeMs = this.stopPriceStaleMs,
+  ): Promise<number> {
+    const last = this.getLastStreamData(symbol)
+    if (last?.price && +new Date() - (last.time ?? 0) < maxAgeMs) {
+      return last.price
+    }
+    if (this.exchange) {
+      const result = await this.exchange.latestPrice(symbol || '', false)
+      if (result.status === StatusEnum.ok && result.data) {
+        return result.data
+      }
+    }
+    return this.getLatestPrice(symbol)
+  }
 
   async getLatestPrice(symbol: string): Promise<number> {
     const lastStreamData = this.getLastStreamData(symbol)

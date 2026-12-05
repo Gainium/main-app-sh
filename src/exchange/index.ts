@@ -562,6 +562,13 @@ abstract class AbsctractExchange implements Exchange {
   getAllPricesStaleOk(): Promise<BaseReturn<AllPricesResponse[]>> {
     return this.getAllPrices()
   }
+  /**
+   * Price table no older than `maxAgeMs` (the shared cache is otherwise
+   * trusted for a minute). Without a shared cache it is plain `getAllPrices()`.
+   */
+  getAllPricesFresh(_maxAgeMs: number): Promise<BaseReturn<AllPricesResponse[]>> {
+    return this.getAllPrices()
+  }
   abstract changeMargin(data: {
     symbol: string
     margin: MarginType

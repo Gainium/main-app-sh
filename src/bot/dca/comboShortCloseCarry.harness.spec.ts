@@ -162,6 +162,10 @@ const makeBot = (
     async getLatestPrice() {
       return PRICE
     }
+    // spec 374: the close path prices through getFreshPrice
+    async getFreshPrice() {
+      return PRICE
+    }
     async getUsdRate() {
       return 1
     }

@@ -119,6 +119,8 @@ function makeBot(deals: any[], price: number) {
     checkDealsAllowedMethods: async () => undefined,
     getDealsByStatusAndSymbol: () => deals,
     getLatestPrice: async () => price,
+    // spec 374: checkMinTp prices through getFreshPrice
+    getFreshPrice: async () => price,
     getUserFee: async () => ({ maker: 0, taker: 0 }),
     startMethod: () => 'm',
     endMethod: () => undefined,

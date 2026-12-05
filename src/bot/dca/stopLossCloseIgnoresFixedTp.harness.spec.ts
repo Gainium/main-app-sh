@@ -151,6 +151,10 @@ const buildBot = (isLong: boolean, botSettings: any, deal: any) => {
     async getLatestPrice() {
       return deal.lastPrice
     }
+    // spec 374: the close path prices through getFreshPrice
+    async getFreshPrice() {
+      return deal.lastPrice
+    }
     async profitBase() {
       return false
     }

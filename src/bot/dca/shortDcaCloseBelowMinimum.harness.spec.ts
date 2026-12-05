@@ -190,6 +190,10 @@ const makeBot = (market = TP_LEVEL) => {
     async getLatestPrice() {
       return market
     }
+    // spec 374: the close path prices through getFreshPrice
+    async getFreshPrice() {
+      return market
+    }
     async getUsdRate() {
       return 1
     }
