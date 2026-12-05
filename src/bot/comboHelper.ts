@@ -234,6 +234,11 @@ function createComboBotHelper<
     /** Spec `175`: deals whose venue position is being asked about right now. */
     private flatProbeRunning: Set<string> = new Set()
     /**
+     * Spec `371`: symbols refused for balance while the start-time new-deal
+     * pass runs. Set only by that pass.
+     */
+    startPassBalanceRefused?: Set<string>
+    /**
      * Spec `266`: closing grid levels held back per deal, because the venue
      * holds less than the deal records and refuses them. In memory only: a
      * reload sends them once more and a refusal re-holds them.
@@ -9083,6 +9088,7 @@ function createComboBotHelper<
               )
             }
             this.resetPending(this.botId, symbol)
+            this.startPassBalanceRefused?.add(symbol)
             if (cbIfNotOpened) {
               cbIfNotOpened()
             }
@@ -9933,6 +9939,7 @@ function createComboBotHelper<
       this.handleLog('Checking for existing deals')
       const settings = await this.getAggregatedSettings()
       const asapSymbols = await this.getSymbolsToOpenAsapDeals()
+      let multiAsapSymbols: string[] = []
       // Orders this start held as open before asking the venue about them. A
       // level whose order the reconcile below finds FILLED is being rebuilt by
       // the fill handler, which runs unawaited; the active-deal loop must not
@@ -10165,11 +10172,8 @@ function createComboBotHelper<
           }
         }
         if (settings.useMulti) {
-          for (const symbol of asapSymbols) {
-            if (await this.checkInRange(symbol)) {
-              await this.openNewDeal(this.botId, symbol)
-            }
-          }
+          // Spec 371: opened after the start's own work, detached from it.
+          multiAsapSymbols = asapSymbols
         }
       }
       if (
@@ -10185,7 +10189,54 @@ function createComboBotHelper<
         this.handleDebug('Service restart skip calculate bot balances')
       }
       await this.calculateUsage()
+      if (multiAsapSymbols.length) {
+        void this.openStartAsapDeals(multiAsapSymbols)
+      }
       this.endMethod(_id)
+    }
+
+    /**
+     * Spec 371. The start-time new-deal pass of a multi-pair ASAP bot. Each
+     * slot used to be awaited inside `restoreWork`, and a balance refusal takes
+     * seconds, so a start with many slots and a short balance never reached
+     * its unlock. Detached now, but still one `openNewDeal` at a time in the
+     * order given, so the balance check never over-commits. A symbol refused
+     * for balance has already armed its spec-152 retry, so its remaining slots
+     * in this pass are skipped. Ends when the bot is closed or started again.
+     */
+    protected async openStartAsapDeals(symbols: string[]) {
+      const startTime = this.startTime
+      const refused = new Set<string>()
+      this.startPassBalanceRefused = refused
+      try {
+        for (const symbol of symbols) {
+          if (
+            this.startTime !== startTime ||
+            this.data?.status === BotStatusEnum.closed
+          ) {
+            break
+          }
+          if (refused.has(symbol)) {
+            continue
+          }
+          if (await this.checkInRange(symbol)) {
+            await this.openNewDeal(this.botId, symbol)
+          }
+        }
+      } catch (e) {
+        this.handleErrors(
+          `Get error during bot start ${(e as Error)?.message ?? e}`,
+          'start',
+          '',
+          false,
+          false,
+          false,
+        )
+      } finally {
+        if (this.startPassBalanceRefused === refused) {
+          this.startPassBalanceRefused = undefined
+        }
+      }
     }
   }
 
