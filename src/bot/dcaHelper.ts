@@ -2475,7 +2475,15 @@ function createDCABotHelper<
       const state = await slCloseBackoff.record([this.botId, dealId], reason)
       live.closeBySl = false
       live.notCheckSl = false
-      this.saveDeal(live)
+      // Spec 375 §1.5: persisted so the invariant sentinel can tell a stop
+      // loss that is waiting on its retry from one whose retry never ran.
+      const slRefusedAt = {
+        at: Date.now(),
+        next: state.until,
+        attempt: state.attempt,
+      }
+      live.deal.slRefusedAt = slRefusedAt
+      this.saveDeal(live, { slRefusedAt }, false)
       this.handleLog(
         `Deal ${dealId} stop loss buy-back refused (${reason}) — released closeBySl; next attempt after ${new Date(
           state.until,
@@ -3924,6 +3932,18 @@ function createDCABotHelper<
       const dealId = fullDeal.deal._id
       let fullResult: FullDeal<ExcludeDoc<Deal>> = fullDeal
       const get = this.getDeal(dealId)
+      // Spec 375 §1.5: a deal that closes or cancels carries no pending
+      // stop-loss retry. Every close path writes `status` through here.
+      if (
+        deal &&
+        (deal.status === DCADealStatusEnum.closed ||
+          deal.status === DCADealStatusEnum.canceled) &&
+        (get ?? fullDeal).deal.slRefusedAt &&
+        !('slRefusedAt' in deal)
+      ) {
+        deal = { ...deal, slRefusedAt: undefined }
+        fullDeal.deal.slRefusedAt = undefined
+      }
       if (get) {
         const result = {
           ...fullDeal,
@@ -3937,8 +3957,17 @@ function createDCABotHelper<
       }
 
       if (deal && Object.entries(deal).length && this.shouldProceed()) {
+        // Mongoose drops `undefined` keys from `$set`, so clearing the
+        // spec 375 §1.5 marker needs an explicit `$unset`.
+        const set: Record<string, unknown> = { ...deal }
+        const clearSlRefused =
+          'slRefusedAt' in set && set.slRefusedAt === undefined
+        if (clearSlRefused) delete set.slRefusedAt
         this.dealsDb
-          .updateData({ _id: dealId }, { $set: { ...deal } as any })
+          .updateData({ _id: dealId }, {
+            $set: set,
+            ...(clearSlRefused ? { $unset: { slRefusedAt: 1 } } : {}),
+          } as any)
           .then((res) => {
             if (res.status === StatusEnum.notok) {
               this.handleErrors(
@@ -11401,6 +11430,23 @@ function createDCABotHelper<
                       }
                     }
                   } else {
+                    // Spec 375 §1.5: the venue took the stop-loss close, so
+                    // no refused retry is pending any more.
+                    if (
+                      (closeTrigger === DCACloseTriggerEnum.sl ||
+                        closeTrigger === DCACloseTriggerEnum.trailing) &&
+                      this.getDeal(dealId)?.deal.slRefusedAt
+                    ) {
+                      const accepted = this.getDeal(dealId)
+                      if (accepted) {
+                        accepted.deal.slRefusedAt = undefined
+                        this.saveDeal(
+                          accepted,
+                          { slRefusedAt: undefined },
+                          false,
+                        )
+                      }
+                    }
                     if (result.status === 'FILLED') {
                       this.processFilledOrder(result)
                     }

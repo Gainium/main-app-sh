@@ -2350,6 +2350,12 @@ const dealFundingHold = {
 const dcaDealSchema: Schema<DCADealsSchema> = new Schema({
   startBlocked,
   trailingClose,
+  // Spec 375 §1.5: a refused spot SHORT stop-loss buy-back awaiting its retry.
+  slRefusedAt: {
+    type: { at: Number, next: Number, attempt: Number },
+    _id: false,
+    required: false,
+  },
   feeSizingFallback,
   closeTrigger: { type: String, enum: DCACloseTriggerEnum },
   // Spec 267: base a short close left unsold (see DCADealsSchema.unsoldBase).
@@ -4085,6 +4091,15 @@ export const registerIndexes = () => {
   dcaDealSchema.index(
     { createTime: 1 },
     { partialFilterExpression: { status: 'start' } },
+  )
+  // Spec 375 §1.5 invariant: open deals whose refused stop-loss retry is
+  // overdue ({status:'open', 'slRefusedAt.next':{$lt}}). Only deals carrying
+  // the marker are indexed — it exists only between a refused spot SHORT
+  // stop-loss buy-back and the next accepted close — so it stays a handful
+  // of keys.
+  dcaDealSchema.index(
+    { status: 1, 'slRefusedAt.next': 1 },
+    { partialFilterExpression: { 'slRefusedAt.next': { $exists: true } } },
   )
 
   favoritePairsSchema.index({ userId: 1 })

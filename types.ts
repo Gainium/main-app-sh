@@ -2086,6 +2086,14 @@ export interface DCADealsSchema extends SchemaI {
    */
   trailingClose?: TrailingCloseRetry
   /**
+   * Spec 375 §1.5 — a spot SHORT stop-loss buy-back the venue refused for
+   * balance and the retry it is waiting on: `at` when the latest refusal was
+   * seen, `next` when the stop loss may fire again, `attempt` the count in the
+   * current backoff run. Cleared when a stop-loss close is accepted or the
+   * deal closes. Descriptive only — the retry itself is driven by the backoff.
+   */
+  slRefusedAt?: { at: number; next: number; attempt: number }
+  /**
    * Spec 015 §7 — set only for a deal that zeroed its TP quantity gross-up
    * (spec §2, `quantityFeeIsThirdAssetOnly`) and had that real-fee-sized TP
    * rejected by the venue in a way that looks size-shaped. `pending` is

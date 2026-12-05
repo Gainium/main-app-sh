@@ -130,7 +130,11 @@ const buildBot = (
     getDeal(id: string) {
       return id === DEAL_ID ? full : undefined
     }
-    saveDeal() {
+    saves: any[] = []
+    saveDeal(_full: any, patch?: any) {
+      if (patch) {
+        this.saves.push(patch)
+      }
       return Promise.resolve()
     }
     getLastStreamData() {
@@ -362,6 +366,54 @@ describe('a refused spot SHORT stop-loss buy-back is retried without a restart (
     expect(warnings).to.deep.equal([])
   })
 
+  const markerSaves = (bot: any) =>
+    bot.saves.filter((p: any) => 'slRefusedAt' in p)
+
+  it('§4.7 a refused buy-back persists slRefusedAt with the next attempt time', async () => {
+    const { bot, full } = buildBot()
+    const t0 = Date.now()
+    await tick(bot)
+    const saves = markerSaves(bot)
+    expect(saves).to.have.length(1)
+    expect(saves[0].slRefusedAt.attempt).to.equal(1)
+    expect(saves[0].slRefusedAt.at).to.be.at.least(t0)
+    expect(saves[0].slRefusedAt.next).to.equal(saves[0].slRefusedAt.at + MIN)
+    expect(full.deal.slRefusedAt).to.deep.equal(saves[0].slRefusedAt)
+  })
+
+  it('§4.7 a refused retry moves slRefusedAt.next forward', async () => {
+    const { bot, full } = buildBot()
+    await tick(bot)
+    await clock.tickAsync(MIN)
+    await tick(bot)
+    const saves = markerSaves(bot)
+    expect(bot.sent).to.have.length(2)
+    expect(saves).to.have.length(2)
+    expect(saves[1].slRefusedAt.attempt).to.equal(2)
+    expect(saves[1].slRefusedAt.next).to.be.greaterThan(
+      saves[0].slRefusedAt.next,
+    )
+    expect(full.deal.slRefusedAt.attempt).to.equal(2)
+  })
+
+  it('§4.7 an accepted stop-loss close clears slRefusedAt', async () => {
+    const { bot, full } = buildBot()
+    await tick(bot)
+    await clock.tickAsync(MIN)
+    bot.answer = 'accept'
+    await tick(bot)
+    const saves = markerSaves(bot)
+    expect(saves).to.have.length(2)
+    expect(saves[1].slRefusedAt).to.equal(undefined)
+    expect(full.deal.slRefusedAt).to.equal(undefined)
+  })
+
+  it('§4.7 a LONG stop loss never writes slRefusedAt', async () => {
+    const { bot } = buildBot({ long: true })
+    await tick(bot)
+    expect(markerSaves(bot)).to.deep.equal([])
+  })
+
   it('§4.6 a futures SHORT stop loss is unchanged', async () => {
     const { bot, full } = buildBot({ futures: true })
     await tick(bot)
@@ -370,5 +422,77 @@ describe('a refused spot SHORT stop-loss buy-back is retried without a restart (
     expect([...store.keys()].filter((k) => k.startsWith('slc:'))).to.deep.equal(
       [],
     )
+  })
+})
+
+describe('a deal saved as closed carries no pending stop-loss retry (spec 375 §4.7)', () => {
+  before(function () {
+    this.timeout(240000)
+    Dca = Dca ?? createRequire(__filename)('./dcaHelper').default(FakeBase)
+  })
+
+  const build = (slRefusedAt?: any) => {
+    const full: any = {
+      deal: {
+        _id: DEAL_ID,
+        botId: BOT_ID,
+        status: DCADealStatusEnum.open,
+        ...(slRefusedAt ? { slRefusedAt } : {}),
+      },
+    }
+    const writes: any[] = []
+    class SaveBot extends Dca {
+      deals = new Map([[DEAL_ID, full]])
+      dealsDb = {
+        updateData: async (_q: any, u: any) => {
+          writes.push(u)
+          return { status: 'OK' }
+        },
+      }
+      getDeal(id: string) {
+        return this.deals.get(id)
+      }
+      setDeal(d: any) {
+        this.deals.set(d.deal._id, d)
+      }
+      emit() {}
+    }
+    const bot = new (SaveBot as any)(BOT_ID, ExchangeEnum.binance, false)
+    return { bot, full, writes }
+  }
+
+  it('clears slRefusedAt when the deal closes', async () => {
+    const marker = { at: 1, next: 2, attempt: 1 }
+    const { bot, full, writes } = build(marker)
+    await bot.saveDeal(full, { status: DCADealStatusEnum.closed })
+    expect(writes).to.have.length(1)
+    // Mongoose drops `undefined` from `$set`: the clear must be an `$unset`.
+    expect(writes[0].$set).to.not.have.property('slRefusedAt')
+    expect(writes[0].$unset).to.deep.equal({ slRefusedAt: 1 })
+    expect(writes[0].$set.status).to.equal(DCADealStatusEnum.closed)
+    expect(bot.getDeal(DEAL_ID).deal.slRefusedAt).to.equal(undefined)
+  })
+
+  it('an explicit clear is written as $unset', async () => {
+    const { bot, full, writes } = build({ at: 1, next: 2, attempt: 1 })
+    await bot.saveDeal(full, { slRefusedAt: undefined }, false)
+    expect(writes[0].$unset).to.deep.equal({ slRefusedAt: 1 })
+    expect(writes[0].$set).to.not.have.property('slRefusedAt')
+  })
+
+  it('leaves a deal without the marker untouched', async () => {
+    const { bot, full, writes } = build()
+    await bot.saveDeal(full, { status: DCADealStatusEnum.closed })
+    expect(writes[0].$set).to.not.have.property('slRefusedAt')
+    expect(writes[0]).to.not.have.property('$unset')
+  })
+
+  it('keeps the marker on a save that does not close the deal', async () => {
+    const marker = { at: 1, next: 2, attempt: 1 }
+    const { bot, full, writes } = build(marker)
+    await bot.saveDeal(full, { lastPrice: 5 })
+    expect(writes[0].$set).to.not.have.property('slRefusedAt')
+    expect(writes[0]).to.not.have.property('$unset')
+    expect(bot.getDeal(DEAL_ID).deal.slRefusedAt).to.deep.equal(marker)
   })
 })
