@@ -1,0 +1,345 @@
+process.env.NODE_ENV = 'testing'
+
+/**
+ * Regression tests for spec
+ * `369.spot-short-close-buyback-refused-marked-bought`.
+ *
+ * A spot SHORT sold 3930 coins. Its take-profit buys 1389 back with the only
+ * quote the account had, and the close sweeps the rest with a market BUY that
+ * the account cannot pay for. Before the fix the refused sweep was not
+ * classified (spec 267 reads a LONG's base balance only), the close booked
+ * nothing for it, then wrote `sellRemainder: true` as if it had been bought
+ * back: no `unsoldBase`, no warning.
+ *
+ * Drives the REAL `closeDeal` and `sellRemainder`; the venue send, the deal
+ * writes and the user warnings are recorded. Harness shape from
+ * `closeSweepMidCloseEntryFill.spec.ts` (spec 361).
+ *
+ * Run: `npm test` (mocha) from core/.
+ */
+import { describe, it, before } from 'mocha'
+import { expect } from 'chai'
+import { ExchangeEnum, StatusEnum } from '../../types'
+import { MathHelper } from '../utils/math'
+import { createRequire } from 'module'
+
+const DEAL_ID = 'aaaaaaaaaaaaaaaaaaaa0369'
+const BOT_ID = 'bbbbbbbbbbbbbbbbbbbb0369'
+const TAKER = 0.001
+const REFUSAL = 'Account has insufficient balance for requested action.'
+
+type Row = Record<string, any>
+
+const row = (
+  clientOrderId: string,
+  side: 'BUY' | 'SELL',
+  typeOrder: string,
+  status: string,
+  price: string,
+  qty: string,
+): Row => ({
+  clientOrderId,
+  botId: BOT_ID,
+  dealId: DEAL_ID,
+  symbol: 'ALTUSDT',
+  side,
+  type: 'LIMIT',
+  typeOrder,
+  status,
+  price,
+  origPrice: price,
+  origQty: qty,
+  executedQty: qty,
+  updateTime: 1796378443000,
+})
+
+const INFO = {
+  pair: 'ALTUSDT',
+  priceAssetPrecision: 5,
+  baseAsset: { minAmount: 1, step: 1, name: 'ALT' },
+  quoteAsset: { minAmount: 5, step: 0.00000001, name: 'USDT' },
+}
+
+/** The short's entries: 3930 ALT sold. */
+const ENTRIES = [
+  row('D-BO-base', 'SELL', 'dealStart', 'FILLED', '0.0042', '2000'),
+  row('D-RO-so1', 'SELL', 'dealRegular', 'FILLED', '0.0043', '1930'),
+]
+const TP = row('D-TP-close', 'BUY', 'dealTP', 'FILLED', '0.00413', '1389')
+/** 9506 − 3930 + 1389 = 6965 held; 2541 left to buy back. */
+const PRE_REMAINDER = 2541
+/** Net of the entries' base fees (3930 × 0.1 %), floored on the 1 ALT step. */
+const SWEPT = 2537
+
+let Helper: any
+
+const loadHelper = function (this: Mocha.Context) {
+  // One ts-node compile of a 34k-line module.
+  this.timeout(180000)
+  Helper ??= createRequire(__filename)('./dcaHelper').default(
+    class {
+      math = new MathHelper()
+      constructor(..._a: any[]) {}
+    } as any,
+  )
+}
+
+type Answer = 'refused' | 'nothing' | 'filled'
+
+const makeShortBot = (
+  opts: { answer: Answer; free?: number; staleFlag?: boolean } = {
+    answer: 'refused',
+  },
+) => {
+  const rows: Row[] = ENTRIES.map((r) => ({ ...r }))
+  const deal: Row = {
+    _id: DEAL_ID,
+    botId: BOT_ID,
+    status: 'open',
+    strategy: 'SHORT',
+    symbol: { symbol: 'ALTUSDT', baseAsset: 'ALT', quoteAsset: 'USDT' },
+    size: 3930,
+    avgPrice: 0.004249,
+    lastPrice: 0.0042,
+    tpHistory: [],
+    reduceFunds: [],
+    funds: [],
+    pendingAddFunds: [],
+    levels: { all: 5, complete: 2 },
+    commission: 0,
+    profit: { total: 0, totalUsd: 0, pureBase: 0, pureQuote: 0 },
+    initialBalances: { base: 9506, quote: 0 },
+    currentBalances: { base: 9506 - 3930, quote: 16.699 },
+    assets: { used: { base: 0, quote: 0 }, required: { base: 0, quote: 0 } },
+    updateTime: 1796378443000,
+    ...(opts.staleFlag ? { sellRemainder: true } : {}),
+  }
+  const sent: Row[] = []
+  const sets: Row[] = []
+  const saved: Row[] = []
+  const warnings: string[] = []
+  class TestBot extends Helper {
+    public math = new MathHelper()
+    public pendingClose = new Set<string>()
+    public orders = new Map()
+    public deals = new Map()
+    public allowToPlaceOrders = new Map()
+    public ordersInBetweenUpdates = new Set<string>()
+    public dealUpdateOrders = new Map([
+      [DEAL_ID, new Set(ENTRIES.map((r) => r.clientOrderId))],
+    ])
+    public isLong = false
+    public futures = false
+    public coinm = false
+    public hedge = false
+    public combo = false
+    public botId = BOT_ID
+    public userId = 'user'
+    public botType = 'dca'
+    public data: any = {
+      exchange: ExchangeEnum.binance,
+      settings: { name: 'bot', pair: ['ALTUSDT'], type: 'regular' },
+      flags: [],
+      profit: { total: 0, totalUsd: 0, pureBase: 0, pureQuote: 0 },
+    }
+    dealsDb = {
+      readData: async () => ({ status: StatusEnum.ok, data: { result: deal } }),
+      updateData: async (_q: Row, u: Row) => {
+        if (u.$set) sets.push(u.$set)
+        return { status: StatusEnum.ok, data: null }
+      },
+    }
+    ordersDb = {
+      // The SHORT fee query: the deal's FILLED entry SELLs.
+      readData: async () => ({
+        status: StatusEnum.ok,
+        data: { result: ENTRIES.map((r) => ({ ...r })) },
+      }),
+    }
+    botEventDb = {
+      createData: (e: Row) => {
+        warnings.push(e.description)
+      },
+    }
+    async processError() {}
+    async checkAssets() {
+      return new Map([
+        [
+          'USDT',
+          { asset: 'USDT', free: `${opts.free ?? 0.0000038}`, locked: '0' },
+        ],
+        ['ALT', { asset: 'ALT', free: '6968', locked: '0' }],
+      ])
+    }
+    private full = { deal, initialOrders: [], currentOrders: [] }
+    getDeal(id: string) {
+      return id === DEAL_ID ? this.full : undefined
+    }
+    setDeal() {}
+    saveDeal(_d: unknown, fields: Row) {
+      saved.push(fields)
+      return Promise.resolve()
+    }
+    getOrdersByStatusAndDealId({ status }: any) {
+      const wanted = status ? [status].flat() : ['NEW', 'PARTIALLY_FILLED']
+      return rows.filter((o) => wanted.includes(o.status))
+    }
+    settleShortCloseCarry() {}
+    async finishDealFunding() {}
+    async profitBase() {
+      return false
+    }
+    async getUserFee() {
+      return { maker: 0, taker: TAKER }
+    }
+    async getCommDeal() {
+      return 0
+    }
+    async getUsdRate() {
+      return 1
+    }
+    async getExchangeInfo() {
+      return INFO
+    }
+    async getLatestPrice() {
+      return 0.00413
+    }
+    async baseAssetPrecision() {
+      return 0
+    }
+    getOrderId(prefix: string) {
+      return `${prefix}-${sent.length}`
+    }
+    convertGridToOrder(grid: any, additional: any) {
+      return { ...grid, ...additional, clientOrderId: grid.newClientOrderId }
+    }
+    async sendGridToExchange(grid: any, additional: any) {
+      sent.push({ ...grid, orderType: additional.type })
+      if (opts.answer === 'refused') return REFUSAL
+      if (opts.answer === 'nothing') return undefined
+      return {
+        ...grid,
+        clientOrderId: grid.newClientOrderId,
+        status: 'FILLED',
+        type: additional.type,
+        executedQty: `${grid.qty}`,
+        origQty: `${grid.qty}`,
+        price: '0.00413',
+        updateTime: 1796378444000,
+      }
+    }
+    async handleOrderErrors() {}
+    isErrorNotEnoughBalance(reason: string) {
+      return reason === REFUSAL
+    }
+    closeDealById() {}
+    closeRemainderByLimit() {}
+    async cancelOrderOnExchange(o: any) {
+      return { ...o, status: 'CANCELED' }
+    }
+    handleUnknownOrder() {}
+    async restoreOrReportRefusedClose() {}
+    getPendingReduceFunds() {
+      return { base: 0, quote: 0 }
+    }
+    async processDealClose() {
+      return false
+    }
+    async computeObservedFeeLedger() {
+      return null
+    }
+    saveProfitToDb() {}
+    shouldProceed() {
+      return true
+    }
+    updateUserProfitStep() {}
+    updateData() {}
+    emit() {}
+    handleLog() {}
+    handleDebug() {}
+    handleWarn() {}
+    handleErrors() {}
+    startMethod() {
+      return '1'
+    }
+    endMethod() {}
+  }
+  const bot = new (TestBot as any)()
+  return { bot, deal, sent, sets, saved, warnings }
+}
+
+const flagged = (sets: Row[]) => sets.some((s) => s.sellRemainder === true)
+const stamped = (saved: Row[], sets: Row[]) =>
+  [...saved, ...sets].map((s) => s.unsoldBase).filter((v) => v !== undefined)
+
+describe('spot SHORT close whose buy-back the account cannot pay for (spec 369)', () => {
+  before(loadHelper)
+
+  it('§4.1 a refused sweep stamps unsoldBase, warns, and does not mark it bought', async () => {
+    const { bot, deal, sent, sets, saved, warnings } = makeShortBot({
+      answer: 'refused',
+    })
+    await bot.closeDeal(BOT_ID, DEAL_ID, { ...TP })
+    expect(deal.status).to.equal('closed')
+    // The gate: the sweep WAS sent (a BUY for the rest), and refused.
+    expect(sent.map((g) => [g.side, g.qty])).to.deep.equal([['BUY', SWEPT]])
+    expect(PRE_REMAINDER - SWEPT).to.equal(4)
+    expect(stamped(saved, sets)).to.deep.equal([SWEPT])
+    expect(deal.unsoldBase).to.equal(SWEPT)
+    expect(warnings).to.have.length(1)
+    expect(warnings[0]).to.contain(`${SWEPT} ALT not bought back`)
+    expect(warnings[0]).to.contain('USDT free')
+    expect(flagged(sets)).to.equal(false)
+  })
+
+  it('§4.2 a sweep that answers nothing is treated the same', async () => {
+    const { bot, deal, sent, sets, saved, warnings } = makeShortBot({
+      answer: 'nothing',
+    })
+    await bot.closeDeal(BOT_ID, DEAL_ID, { ...TP })
+    expect(deal.status).to.equal('closed')
+    expect(sent).to.have.length(1)
+    expect(stamped(saved, sets)).to.deep.equal([SWEPT])
+    expect(warnings).to.have.length(1)
+    expect(flagged(sets)).to.equal(false)
+  })
+
+  it('§4.3 a stale sellRemainder flag on the open deal does not skip the sweep', async () => {
+    const { bot, deal, sent, sets } = makeShortBot({
+      answer: 'filled',
+      free: 100,
+      staleFlag: true,
+    })
+    await bot.closeDeal(BOT_ID, DEAL_ID, { ...TP })
+    expect(deal.status).to.equal('closed')
+    expect(sent.map((g) => [g.side, g.qty])).to.deep.equal([['BUY', SWEPT]])
+    // And its fill is booked: the ledger holds the bought-back coins.
+    expect(deal.currentBalances.base).to.equal(9506 - 3930 + 1389 + SWEPT)
+    expect(flagged(sets)).to.equal(true)
+  })
+
+  it('§4.4 a sweep that fills books and sets the flag; nothing is stamped', async () => {
+    const { bot, deal, sets, saved, warnings } = makeShortBot({
+      answer: 'filled',
+      free: 100,
+    })
+    await bot.closeDeal(BOT_ID, DEAL_ID, { ...TP })
+    expect(deal.status).to.equal('closed')
+    expect(deal.currentBalances.base).to.equal(9506 - 3930 + 1389 + SWEPT)
+    expect(stamped(saved, sets)).to.deep.equal([])
+    expect(warnings).to.deep.equal([])
+    expect(flagged(sets)).to.equal(true)
+  })
+
+  it('§4.4 a refused sweep the balance could pay for: no stamp, still not marked bought', async () => {
+    const { bot, deal, sets, saved, warnings } = makeShortBot({
+      answer: 'refused',
+      free: 100,
+    })
+    await bot.closeDeal(BOT_ID, DEAL_ID, { ...TP })
+    expect(deal.status).to.equal('closed')
+    expect(stamped(saved, sets)).to.deep.equal([])
+    expect(warnings).to.deep.equal([])
+    expect(flagged(sets)).to.equal(false)
+  })
+})

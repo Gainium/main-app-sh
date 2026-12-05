@@ -4941,6 +4941,9 @@ function createDCABotHelper<
             undefined
           // Spec `267`: base a short close leaves unsold, stamped on the deal.
           let unsoldBase: number | undefined
+          // Spec `369`: a spot SHORT's remainder the account could not pay to
+          // buy back (`unsoldBase` is then that remainder).
+          let unaffordableShort: { need: number; free: number } | undefined
           // A futures sweep refused as "no position to close": the deal held
           // more than the exchange did. Reported after the close below.
           let missingPosition:
@@ -5099,6 +5102,34 @@ function createDCABotHelper<
               // take-profit), so it queues behind it.
               this.closeRemainderByLimit(this.botId, dealId, sweep.qty)
               return
+            }
+            // Spec `369` §1.1.1. A spot SHORT's sweep is a market BUY, paid in
+            // quote. When it bought nothing (refused for any reason, no
+            // answer, or not sent) and the account cannot pay for it, those
+            // coins stay owed on the account: close, but stamp and report
+            // them, as the re-send path of spec `368` §1.2 does. An unreadable
+            // balance changes nothing.
+            if (
+              !this.isLong &&
+              !this.futures &&
+              !this.combo &&
+              !(sweep && sweep.result && typeof sweep.result !== 'string')
+            ) {
+              const unbought = sweep ? sweep.qty : preRemainder
+              const free = Number(
+                (await this.closeSweepBaseBalance(sweepEd.quoteAsset.name))
+                  ?.free,
+              )
+              const need =
+                unbought *
+                (await this.getLatestPrice(findDeal.deal.symbol.symbol))
+              if (Number.isFinite(free) && free < need) {
+                this.handleLog(
+                  `Deal ${dealId}: ${unbought} ${findDeal.deal.symbol.baseAsset} of the short not bought back at close, ${free} ${sweepEd.quoteAsset.name} free of ${need} needed`,
+                )
+                unsoldBase = unbought
+                unaffordableShort = { need, free }
+              }
             }
           }
 
@@ -5558,13 +5589,23 @@ function createDCABotHelper<
           if (unsoldBase !== undefined) {
             await this.reportCloseShortfall(
               findDeal.deal,
-              unsoldRemainderMessage({
-                dealId,
-                symbol: findDeal.deal.symbol.symbol,
-                baseAsset: findDeal.deal.symbol.baseAsset,
-                sold: qty,
-                unsold: unsoldBase,
-              }),
+              unaffordableShort
+                ? unaffordableShortRemainderMessage({
+                    dealId,
+                    symbol: findDeal.deal.symbol.symbol,
+                    baseAsset: findDeal.deal.symbol.baseAsset,
+                    quoteAsset: findDeal.deal.symbol.quoteAsset,
+                    unbought: unsoldBase,
+                    need: unaffordableShort.need,
+                    free: unaffordableShort.free,
+                  })
+                : unsoldRemainderMessage({
+                    dealId,
+                    symbol: findDeal.deal.symbol.symbol,
+                    baseAsset: findDeal.deal.symbol.baseAsset,
+                    sold: qty,
+                    unsold: unsoldBase,
+                  }),
             )
           }
           if (missingPosition) {
@@ -5616,7 +5657,10 @@ function createDCABotHelper<
           if (
             // A sweep already sent above is booked whatever this re-reads.
             sweep ||
-            (ed &&
+            // Spec `369`: a short's buy-back the account cannot pay for is
+            // not sent again; it is stamped and reported above.
+            (!unaffordableShort &&
+              ed &&
               remainder > ed.baseAsset.minAmount &&
               remainder * findDeal.deal.avgPrice >
                 closeOrderQuoteMinimum(
@@ -12181,7 +12225,12 @@ function createDCABotHelper<
       // entry-side fill is a separate quantity, already deduplicated per order
       // by `updateDeal`'s `dealUpdateOrders`; checking the deal flag for it
       // sold only the first late fill and left the others in the account.
-      if (dealData.sellRemainder && !lateEntryFill) {
+      //
+      // Spec `369` §1.1.3: nor for the close path's own sweep (`sweep`) and
+      // its booking. That sweep is sized from the ledger, so a remainder
+      // already booked is nothing left to sweep; a flag left on an open deal
+      // must not skip it.
+      if (dealData.sellRemainder && !lateEntryFill && !sweep) {
         this.handleDebug(`Sell remainder | Deal ${dealId} already sold`)
         this.endMethod(_id)
         return
@@ -12588,14 +12637,18 @@ function createDCABotHelper<
               )
             }
           }
-          const getDeal = this.deals.get(`${dealId}`)
-          if (getDeal && getDeal.deal.status === DCADealStatusEnum.open) {
-            getDeal.deal.sellRemainder = true
-            this.setDeal(getDeal)
+          // Spec `369` §1.1.2: the flag says the remainder was sold (bought
+          // back, for a SHORT). A sweep refused or unanswered sold nothing.
+          if (result) {
+            const getDeal = this.deals.get(`${dealId}`)
+            if (getDeal && getDeal.deal.status === DCADealStatusEnum.open) {
+              getDeal.deal.sellRemainder = true
+              this.setDeal(getDeal)
+            }
+            this.dealsDb.updateData({ _id: dealId } as any, {
+              $set: { sellRemainder: true },
+            })
           }
-          this.dealsDb.updateData({ _id: dealId } as any, {
-            $set: { sellRemainder: true },
-          })
         } else {
           this.handleDebug(
             `Sell remainder | qty less than minimals qty: ${sellQty} (before rounding ${qtyWithoutFee}), min: ${

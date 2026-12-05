@@ -80,7 +80,8 @@ export const canceledRemainderMessage = (p: {
   )} ${p.baseAsset} was cancelled by the exchange twice without filling. Those coins are still in the account, not in this deal's profit, and no bot manages them.`
 
 /**
- * Spec `368` §1.2. A spot SHORT's remainder buy-back the exchange cancelled,
+ * Spec `368` §1.2 / spec `369` §1.1.1. A spot SHORT's remainder buy-back that
+ * did not fill (cancelled, refused or unanswered),
  * and the account does not hold the quote to buy it back again.
  */
 export const unaffordableShortRemainderMessage = (p: {
@@ -94,7 +95,7 @@ export const unaffordableShortRemainderMessage = (p: {
 }) =>
   `Deal ${p.dealId} (${p.symbol}) closed with ${fmt(p.unbought)} ${
     p.baseAsset
-  } not bought back: the exchange cancelled the market buy of the rest of the short. Buying it back needs about ${fmt(
+  } not bought back: the market buy of the rest of the short did not fill. Buying it back needs about ${fmt(
     p.need,
   )} ${p.quoteAsset}, the account has ${fmt(Math.max(p.free, 0))} ${
     p.quoteAsset
