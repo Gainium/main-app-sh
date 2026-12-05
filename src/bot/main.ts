@@ -7014,6 +7014,13 @@ class MainBot<T extends IMainBot> {
      * where `loadData` has already read the position's side from the venue.
      */
     strategy?: StrategyEnum,
+    /**
+     * Also count deals still in `start` — their base order resting, nothing
+     * filled yet. Only for the opposite-side checks of a new or re-sent entry:
+     * such a deal holds no position yet, but its entry and ours would net
+     * against each other once both fill.
+     */
+    includeStarting = false,
   ): Promise<OpposingHolder> {
     try {
       if (!this.userId || !this.botId) {
@@ -7029,12 +7036,15 @@ class MainBot<T extends IMainBot> {
         (!uuid || !deal.exchangeUUID || deal.exchangeUUID === uuid)
       const fields = { botId: 1, exchangeUUID: 1 } as const
       const options = { limit: 5 } as const
+      const dealStatus = includeStarting
+        ? { $in: [DCADealStatusEnum.open, DCADealStatusEnum.start] }
+        : DCADealStatusEnum.open
 
       const dcaRes = await dcaDealsDb.readData(
         {
           userId: this.userId,
           'symbol.symbol': symbol,
-          status: DCADealStatusEnum.open,
+          status: dealStatus,
           isDeleted: { $ne: true },
           botId: { $ne: `${this.botId}` },
           paperContext: paperContext ? { $eq: true } : { $ne: true },
@@ -7053,7 +7063,7 @@ class MainBot<T extends IMainBot> {
           {
             userId: this.userId,
             'symbol.symbol': symbol,
-            status: DCADealStatusEnum.open,
+            status: dealStatus,
             isDeleted: { $ne: true },
             botId: { $ne: `${this.botId}` },
             paperContext: paperContext ? { $eq: true } : { $ne: true },

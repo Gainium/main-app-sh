@@ -14579,6 +14579,14 @@ function createDCABotHelper<
               return
             }
             if (deal?.deal.status === DCADealStatusEnum.start) {
+              if (
+                await this.refuseBaseEntryResendAgainstOpposingPosition(
+                  `${deal.deal._id}`,
+                  symbol,
+                )
+              ) {
+                return
+              }
               this.placeBaseOrder(
                 this.botId,
                 symbol,
@@ -14675,6 +14683,14 @@ function createDCABotHelper<
             // and no path back — see Claus #505, on a Coinbase book in
             // limit-only mode. The latch now lives in `placeBaseOrder`, where
             // the venue's answer is known.
+            if (
+              await this.refuseBaseEntryResendAgainstOpposingPosition(
+                dealId,
+                symbol,
+              )
+            ) {
+              return
+            }
             this.placeBaseOrder(
               this.botId,
               symbol,
@@ -22490,6 +22506,88 @@ function createDCABotHelper<
     }
 
     /**
+     * Do not re-send the base order of a `start` deal on a one-way futures
+     * account once the account holds, or another bot's deal is entering, the
+     * OTHER direction on `symbol`. The deal opened before that side appeared;
+     * a re-sent entry would only net against it, leaving this deal with a
+     * position the venue does not hold and a reduce-only close it refuses.
+     *
+     * When held against, the deal is cancelled with no order, the way a new
+     * deal is refused (`refuseNewDealAgainstOpposingPosition`), and the same
+     * warning is reported once per re-arm window. Hedge accounts, spot, grid
+     * and same-direction deals are untouched; an unreadable venue does not
+     * refuse. The cancel is not awaited: it can reopen a deal through
+     * `placeBaseOrder`, whose lock the caller (`checkBaseOrder`) holds.
+     *
+     * @returns {boolean} true when the re-send was refused and the deal cancelled
+     */
+    async refuseBaseEntryResendAgainstOpposingPosition(
+      dealId: string,
+      symbol: string,
+    ): Promise<boolean> {
+      if (
+        !this.futures ||
+        this.hedge ||
+        (this.botType !== BotType.dca && this.botType !== BotType.combo)
+      ) {
+        return false
+      }
+      const side: NetSide = this.isLong ? 'LONG' : 'SHORT'
+      const holder = await this.findOpposingDealHolder(
+        symbol,
+        this.isLong ? StrategyEnum.short : StrategyEnum.long,
+        true,
+      )
+      const probe = holder ? null : await this.readVenuePositionProbe(symbol)
+      const heldSide: NetSide | null = holder
+        ? side === 'LONG'
+          ? 'SHORT'
+          : 'LONG'
+        : probe
+          ? heldAgainst(probe, symbol, side)
+          : null
+      if (!heldSide) {
+        return false
+      }
+      const message = opposingNewDealRefusal({ symbol, side, heldSide, holder })
+      this.handleLog(
+        `Base order of deal ${dealId} not re-sent, cancelling the deal: ${message}`,
+      )
+      const key = standingConditionKey(newDealAgainstOpposingPosition, symbol)
+      if (this.standingConditionLatch.shouldReport(key, +new Date())) {
+        this.botEventDb.createData({
+          userId: this.userId,
+          botId: this.botId,
+          event: 'Bot warning',
+          botType: this.botType,
+          description: `Warning: ${message}`,
+          paperContext: !!this.data?.paperContext,
+          deal: dealId,
+          symbol,
+          type: MessageTypeEnum.warning,
+        })
+      }
+      void this.closeDealById(
+        this.botId,
+        dealId,
+        CloseDCATypeEnum.cancel,
+        true,
+        false,
+        false,
+        false,
+        '',
+        undefined,
+        false,
+        DCACloseTriggerEnum.auto,
+      ).catch((e: unknown) =>
+        this.handleWarn(
+          `Cannot cancel deal ${dealId} after refusing its base order: ${(e as Error)?.message ?? e}`,
+        ),
+      )
+      return true
+    }
+
+    /**
      * Spec 262 §4.1. Refuse a new deal on a one-way futures account when the
      * account already holds the OTHER direction on `symbol` — an open deal of
      * the opposite strategy on another of this user's bots on the same
@@ -22525,9 +22623,12 @@ function createDCABotHelper<
       }
       const key = standingConditionKey(newDealAgainstOpposingPosition, symbol)
       const side: NetSide = this.isLong ? 'LONG' : 'SHORT'
+      // An opposite deal whose base order is still resting counts too: the
+      // venue shows nothing yet, and both entries would net once they fill.
       const holder = await this.findOpposingDealHolder(
         symbol,
         this.isLong ? StrategyEnum.short : StrategyEnum.long,
+        true,
       )
       const probe = holder ? null : await this.readVenuePositionProbe(symbol)
       const heldSide: NetSide | null = holder
