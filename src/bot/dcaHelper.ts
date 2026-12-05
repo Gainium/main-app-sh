@@ -265,6 +265,7 @@ import {
 import { bookReduceFundsFill } from './dca/reduceFundsFill'
 import { sweepBaseFeesPaid } from './dca/sweepBaseFee'
 import { executedFillQty } from './dca/executedFill'
+import { findUnbookedEntryFills, ledgerFromFills } from './dca/ledgerReplay'
 import {
   isDatedCanceledRegularFill,
   shouldBookCanceledRegularFill,
@@ -3645,6 +3646,8 @@ function createDCABotHelper<
           this.serviceRestart && !this.secondRestart,
         )
       }
+      // Spec `367`: every deal and row is in memory now.
+      await this.queueUnbookedEntryFills()
       const count = await this.dealsDb.countData({
         botId: this.botId,
       } as any)
@@ -4754,6 +4757,61 @@ function createDCABotHelper<
       )
     }
     /**
+     * Spec `367`. The reconnect sweep writes a row FILLED as soon as the venue
+     * answers and books the fill only once its whole paced loop ends; a
+     * process stopped in between leaves a FILLED safety order the ledger
+     * never counted, and nothing after a restart books it. Called at the end
+     * of `loadOrders`: for each open deal, a gap between the ledger and the
+     * rebuild from its rows (spec `024`) that is exactly a set of FILLED
+     * safety orders is handed to `processFilledOrder`, which queues it for
+     * `runAfterLoading`, before `restoreWork` sizes or closes anything. Its
+     * `processedFilled` check answers a stream report of the same fill
+     * "already processed". Any other gap is reported and left alone.
+     */
+    private async queueUnbookedEntryFills(): Promise<void> {
+      if (this.combo) {
+        return
+      }
+      for (const { deal } of this.getOpenDeals()) {
+        if (!deal?.initialBalances || !deal.currentBalances) {
+          continue
+        }
+        const dealId = `${deal._id}`
+        const booked = this.dealUpdateOrders.get(dealId)
+        const processed = this.processedFilled.get(dealId)
+        const found = findUnbookedEntryFills({
+          initial: deal.initialBalances,
+          ledger: deal.currentBalances,
+          rows: this.getOrdersByStatusAndDealId({
+            dealId,
+            status: ['FILLED', 'CANCELED'],
+          }),
+          handled: (id) =>
+            !!booked?.has(id) ||
+            !!processed?.has(id) ||
+            this.ordersInBetweenUpdates.has(id),
+          time: (o) => +o.updateTime || 0,
+        })
+        if (found.kind === 'unexplained') {
+          this.handleWarn(
+            `Deal ${dealId} balance ledger differs from its filled orders by base ${found.gap.base}, quote ${found.gap.quote}, and no unbooked safety order explains it. Left as is`,
+          )
+          continue
+        }
+        if (found.kind !== 'unbooked') {
+          continue
+        }
+        this.handleLog(
+          `Deal ${dealId}: ${found.fills.length} safety order fill(s) FILLED but never booked (${found.fills
+            .map((o) => o.clientOrderId)
+            .join(', ')}), booking them now`,
+        )
+        for (const o of found.fills) {
+          await this.processFilledOrder({ ...o })
+        }
+      }
+    }
+    /**
      * Close deal when TP is filled
      *
      * @param {Order} tpOrder Order which close the deal
@@ -5131,30 +5189,12 @@ function createDCABotHelper<
               (o) => !closedTp.has(o.clientOrderId) && executedFillQty(o) > 0,
             )
             if (replay.length) {
-              const rebuilt = replay.reduce(
-                (acc, o) => {
-                  const oQty = executedFillQty(o)
-                  const oPrice = +o.price
-                  // Add-funds fills move `initialBalances` too — see the
-                  // `roa` branch of `processFilledOrder` — so only the side
-                  // they credited belongs on the ledger. Treating one as a
-                  // normal buy would subtract the added funds a second time.
-                  const roa = o.clientOrderId.indexOf('ROA') !== -1
-                  const buy = o.side === OrderSideEnum.buy
-                  return roa
-                    ? {
-                        base: acc.base + oQty * (buy ? 1 : 0),
-                        quote: acc.quote + oQty * oPrice * (buy ? 0 : 1),
-                      }
-                    : {
-                        base: acc.base + oQty * (buy ? 1 : -1),
-                        quote: acc.quote + oQty * oPrice * (buy ? -1 : 1),
-                      }
-                },
-                {
-                  base: findDeal.deal.initialBalances.base,
-                  quote: findDeal.deal.initialBalances.quote,
-                },
+              // Add-funds fills move `initialBalances` too — see the `roa`
+              // branch of `processFilledOrder` — so only the side they
+              // credited belongs on the ledger. Shared with spec `367`.
+              const rebuilt = ledgerFromFills(
+                findDeal.deal.initialBalances,
+                replay,
               )
               this.handleErrors(
                 `Deal ${dealId} balance ledger was lost (base ${ledger?.base}, quote ${ledger?.quote}) — rebuilt from ${replay.length} filled order(s) as base ${rebuilt.base}, quote ${rebuilt.quote} before closing`,
