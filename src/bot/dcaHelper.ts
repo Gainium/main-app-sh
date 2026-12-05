@@ -916,6 +916,11 @@ const LIMIT_REMAINDER_SWEEP_RETRIES = 3
 const LOST_CLOSE_DELAY_MS = 2_000
 /** Close orders the venue may take off the book before the close is given up. */
 const MAX_LOST_CLOSE_ORDERS = 5
+/**
+ * Spec `377`. How long a Hyperliquid stop-loss market close may rest unfilled
+ * before the bot cancels it and lets the stop loss fire again.
+ */
+const STUCK_SL_CLOSE_CHECK_MS = 45_000
 /** A run or close nothing has worked for this long is not resumed. */
 const EXECUTION_STALE_MS = 60 * 60 * 1000
 
@@ -11534,6 +11539,19 @@ function createDCABotHelper<
                         this.dealTimersMap.set(deal.deal._id, dealTimer)
                       }
                     }
+                    // Spec 377: a Hyperliquid "market" close is a padded GTC
+                    // limit the venue can leave resting.
+                    if (
+                      result.status !== 'FILLED' &&
+                      sendOptions.type === OrderTypeEnum.market &&
+                      (closeTrigger === DCACloseTriggerEnum.sl ||
+                        closeTrigger === DCACloseTriggerEnum.trailing)
+                    ) {
+                      this.armStuckStopLossCloseCheck(
+                        dealId,
+                        result.clientOrderId ?? realFeeOrder.newClientOrderId,
+                      )
+                    }
                   }
                 }
               }
@@ -20058,6 +20076,8 @@ function createDCABotHelper<
           // Spec 050 §6.2: a refused trailing take profit may have a retry
           // outstanding. Its deadline is on the deal; the timer is not.
           await this.resumeTrailingCloseRetry(d)
+          // Spec 377 §1.1.4: a Hyperliquid market close left resting.
+          this.resumeStuckStopLossClose(d)
           // Spec 111 §4.4: on both branches below, service restart included.
           this.resumeBaseEntryRemainder(d)
           // Spec 129: before anything below places from `currentOrders`.
@@ -32384,6 +32404,148 @@ function createDCABotHelper<
       )
       this.setCloseTimer(dealId, delay, () => this.replaceLostClose(dealId))
       return true
+    }
+
+    /**
+     * Spec `377`. Hyperliquid has no market order: the connector sends a
+     * "market" close as a GTC limit padded through the market, and the venue
+     * can accept it and leave it resting. A stop loss's `closeBySl` /
+     * `notCheckSl` are released only by the close's fill, so such an order
+     * kept `checkDealsStopLoss` off the deal until a worker restart. Check it
+     * again after `STUCK_SL_CLOSE_CHECK_MS` (or `delayMs`).
+     */
+    protected armStuckStopLossCloseCheck(
+      dealId: string,
+      orderId: string,
+      delayMs = STUCK_SL_CLOSE_CHECK_MS,
+    ) {
+      if (!this.hyperliquid || this.combo || !orderId) {
+        return
+      }
+      this.setCloseTimer(dealId, delayMs, () =>
+        this.checkStuckStopLossClose(this.botId, orderId, dealId),
+      )
+    }
+
+    /**
+     * Spec `377` §1.1.4. After a restart, an open deal may still hold the
+     * market close that was resting when the worker went down.
+     */
+    protected resumeStuckStopLossClose(d: FullDeal<ExcludeDoc<Deal>>) {
+      if (!this.hyperliquid || this.combo) {
+        return
+      }
+      const dealId = `${d.deal._id}`
+      const stuck = this.getOrdersByStatusAndDealId({
+        dealId,
+        status: ['NEW', 'PARTIALLY_FILLED'],
+      }).find(
+        (o) =>
+          o.typeOrder === TypeOrderEnum.dealTP &&
+          o.type === 'MARKET' &&
+          !o.reduceFundsId &&
+          !o.tpSlTarget,
+      )
+      if (stuck) {
+        this.armStuckStopLossCloseCheck(dealId, stuck.clientOrderId)
+      }
+    }
+
+    /**
+     * Spec `377` §1.1.2/§1.1.3. Cancel a market close that is still resting,
+     * book what it filled, and release the stop loss behind `slCloseBackoff`
+     * so `checkDealsStopLoss` fires again at the price of that moment.
+     */
+    @IdMute(
+      mutex,
+      (botId: string, _id: string, dealId: string) => `${botId}${dealId}`,
+    )
+    async checkStuckStopLossClose(_botId: string, id: string, dealId: string) {
+      const find = this.getOrderFromMap(id)
+      const live = this.getDeal(dealId)
+      if (
+        !find ||
+        (find.status !== 'NEW' && find.status !== 'PARTIALLY_FILLED') ||
+        !live ||
+        live.deal.status !== DCADealStatusEnum.open
+      ) {
+        this.tpRecheckAttempts?.delete(id)
+        return
+      }
+      this.handleLog(
+        `Deal ${dealId} market close ${id} still ${find.status} on the exchange after ${STUCK_SL_CLOSE_CHECK_MS / 1000}s, cancelling it`,
+      )
+      // Not promoted: a part fill is a partial close, not the whole close.
+      const cancelOrder = await this.cancelOrderOnExchange(
+        find,
+        true,
+        true,
+        false,
+      )
+      if (!cancelOrder) {
+        // The venue did not confirm the cancel: the order may still rest, so
+        // the stop loss is not released yet. Spec 295's back-off.
+        const attempt = this.tpRecheckAttempts?.get(id) ?? 0
+        ;(this.tpRecheckAttempts ??= new Map()).set(id, attempt + 1)
+        const delay =
+          TP_RECHECK_DELAYS_MS[
+            Math.min(attempt, TP_RECHECK_DELAYS_MS.length - 1)
+          ]
+        this.handleLog(
+          `Deal ${dealId} cancel of market close ${id} not confirmed, checking again in ${delay}ms (attempt ${attempt + 1})`,
+        )
+        this.armStuckStopLossCloseCheck(dealId, id, delay)
+        return
+      }
+      this.tpRecheckAttempts?.delete(id)
+      if (
+        cancelOrder.status === 'FILLED' ||
+        (+cancelOrder.executedQty > 0 &&
+          +cancelOrder.executedQty >= +cancelOrder.origQty)
+      ) {
+        // It filled before the cancel landed: that is the close.
+        return this.handleUnknownOrder({ ...cancelOrder, status: 'FILLED' })
+      }
+      if (+cancelOrder.executedQty > 0) {
+        await this.updatePartiallyFilledTP(cancelOrder)
+      }
+      const reason = `market close ${id} left resting on the exchange`
+      if (live.closeBySl || live.notCheckSl) {
+        await this.releaseStuckStopLoss(live, id, reason)
+      }
+      // Nothing rests for the deal now; put its take profit back while the
+      // stop loss waits (the restore checks there is nothing resting).
+      await this.restoreCloseAfterRefusal(
+        dealId,
+        live.deal.symbol.symbol,
+        reason,
+      )
+    }
+
+    /** Spec `377` §1.1.3: release the stop loss the way spec 375 does. */
+    private async releaseStuckStopLoss(
+      live: FullDeal<ExcludeDoc<Deal>>,
+      id: string,
+      reason: string,
+    ) {
+      const dealId = `${live.deal._id}`
+      // Same back-off and marker as a refused stop loss (spec 375).
+      const state = await slCloseBackoff.record([this.botId, dealId], reason)
+      this.endCloseExecution(dealId)
+      live.closeBySl = false
+      live.notCheckSl = false
+      const slRefusedAt = {
+        at: Date.now(),
+        next: state.until,
+        attempt: state.attempt,
+      }
+      live.deal.slRefusedAt = slRefusedAt
+      this.saveDeal(live, { slRefusedAt }, false)
+      this.handleLog(
+        `Deal ${dealId} stop loss close ${id} did not fill, cancelled it and released closeBySl (${reason}); next attempt after ${new Date(
+          state.until,
+        ).toISOString()} (attempt ${state.attempt})`,
+      )
     }
 
     async replaceLostClose(dealId: string) {
