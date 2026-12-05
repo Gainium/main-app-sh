@@ -6274,6 +6274,7 @@ export type InputDeal = {
   reduceFunds: CleanDCADealsSchema['reduceFunds']
   flags: CleanDCADealsSchema['flags']
   tpFilledHistory: CleanDCADealsSchema['tpFilledHistory']
+  tpHistory?: CleanDCADealsSchema['tpHistory']
   botId: string
 }
 

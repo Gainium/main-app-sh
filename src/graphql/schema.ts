@@ -5118,6 +5118,7 @@ export const BotSchema = /* GraphQL */ `
     stats: profitLossStats
     tpSlTargetFilled: [String]
     tpFilledHistory: [filledHistory]
+    tpHistory: [filledHistory]
     dynamicAr: [dynamicAr]
     funds: [dealFunds]
     reduceFunds: [dealFunds]
@@ -5232,6 +5233,7 @@ export const BotSchema = /* GraphQL */ `
     stats: profitLossStats
     tpSlTargetFilled: [String]
     tpFilledHistory: [filledHistory]
+    tpHistory: [filledHistory]
     dynamicAr: [dynamicAr]
     cost: Float
     value: Float

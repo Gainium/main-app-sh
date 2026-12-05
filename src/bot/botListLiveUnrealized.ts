@@ -43,6 +43,7 @@ export const LIVE_UNREALIZED_DEAL_FIELDS = {
   feePaid: 1,
   reduceFunds: 1,
   tpFilledHistory: 1,
+  tpHistory: 1,
   flags: 1,
   'settings.futures': 1,
   'settings.coinm': 1,

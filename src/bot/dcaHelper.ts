@@ -36133,6 +36133,7 @@ function createDCABotHelper<
             stats: d.deal.stats,
             flags: d.deal.flags,
             tpFilledHistory: d.deal.tpFilledHistory,
+            tpHistory: d.deal.tpHistory,
             reduceFunds: d.deal.reduceFunds,
             botId: this.botId,
           },

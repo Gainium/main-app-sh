@@ -39,6 +39,8 @@ export type UnrealizedDealInput = {
   feePaid?: { base?: number; quote?: number } | null
   reduceFunds?: { qty: number; price: number }[]
   tpFilledHistory?: { qty: number; price: number }[]
+  /** Partial take-profit fills of an open DCA deal (spec 212: not in the balances). */
+  tpHistory?: { qty: number; price: number }[] | null
   flags?: string[]
 }
 
@@ -52,6 +54,31 @@ export type UnrealizedDealResult = {
 const finite = (v: unknown): v is number =>
   typeof v === 'number' && Number.isFinite(v)
 
+/**
+ * Spec 374. An open DCA deal keeps its partial take-profit fills only in
+ * `tpHistory` (spec 212): `currentBalances` still hold the base they sold
+ * until `closeDeal` books them, and `profit` holds none of it. Marking the
+ * balances to market therefore valued the sold coins at today's price, so the
+ * unrealized P&L read as if the whole position were still open. This is the
+ * part to take out, in quote units: the sold base at market, less its cost at
+ * the deal's average price. What it realised shows in `profit` at the close.
+ */
+export const partialTpMarkToMarket = (
+  tpHistory: { qty: number; price?: number }[] | null | undefined,
+  avgPrice: number | undefined,
+  price: number,
+  long: boolean,
+): number => {
+  const avg = Number(avgPrice)
+  if (!(avg > 0) || !(price > 0)) return 0
+  const sold = (tpHistory ?? []).reduce(
+    (acc, h) => (Number(h.qty) > 0 ? acc + Number(h.qty) : acc),
+    0,
+  )
+  const v = sold * (long ? price - avg : avg - price)
+  return Number.isFinite(v) ? v : 0
+}
+
 const present = (v: unknown) =>
   typeof v !== 'undefined' && v !== null && `${v}` !== 'null'
 
@@ -64,9 +91,11 @@ export const computeDcaUnrealized = (
   const long = deal.strategy === StrategyEnum.long
   const cb = deal.currentBalances
   const ib = deal.initialBalances
-  const grossQ = long
-    ? cb.base * price + cb.quote - ib.quote
-    : cb.quote - (ib.base - cb.base) * price
+  const grossQ =
+    (long
+      ? cb.base * price + cb.quote - ib.quote
+      : cb.quote - (ib.base - cb.base) * price) -
+    partialTpMarkToMarket(deal.tpHistory, deal.avgPrice, price, long)
   const rf = deal.reduceFunds ?? []
   const newMultiTp = !!deal.flags?.includes(DCADealFlags.newMultiTp)
   const tp = newMultiTp ? (deal.tpFilledHistory ?? []) : []

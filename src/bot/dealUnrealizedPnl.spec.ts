@@ -10,7 +10,10 @@ process.env.NODE_ENV = 'testing'
 import { describe, it } from 'mocha'
 import { expect } from 'chai'
 import { StrategyEnum } from '../../types'
-import { computeDealUnrealizedNet } from './dealUnrealizedPnl'
+import {
+  computeDealUnrealizedNet,
+  partialTpMarkToMarket,
+} from './dealUnrealizedPnl'
 
 const zero = { base: 0, quote: 0 }
 
@@ -155,5 +158,96 @@ describe('fee-inclusive uPnL, combo leg (spec 019 §5.3)', () => {
     const total = 550 - 500 - (0.01 * 100 + 0.5)
     close(r?.unrealizedUsd, total)
     close(r?.usageUsd, 500)
+  })
+})
+
+describe('a partial take profit is not marked to market (spec 374)', () => {
+  // The SOL-EUR shape: 4459.62 held at avg 56.27, the take profit sold
+  // 1915.78 at 56.84 and kept resting; price is 53.40. `currentBalances`
+  // still hold all of it (spec 212), so only the unsold 2543.84 is open.
+  const held = 4459.62
+  const sold = 1915.78
+  const avg = 56.27
+  const sol = () => ({
+    strategy: StrategyEnum.long,
+    avgPrice: avg,
+    settings: { futures: false, coinm: false, profitCurrency: 'quote' },
+    initialBalances: { base: 0, quote: held * avg },
+    currentBalances: { base: held, quote: 0 },
+    usage: {
+      current: { base: held, quote: held * avg },
+      max: { base: held, quote: held * avg },
+    },
+  })
+
+  it('values only the unsold base: (held - sold) x (price - avg)', () => {
+    const r = computeDealUnrealizedNet(
+      { ...sol(), tpHistory: [{ qty: sold, price: 56.84 }] },
+      53.4,
+      1,
+      0,
+      false,
+    )
+    expect(r?.unrealizedUsd).to.be.closeTo((held - sold) * (53.4 - avg), 1e-6)
+  })
+
+  it('without tpHistory the whole position is marked (unchanged)', () => {
+    const r = computeDealUnrealizedNet(sol(), 53.4, 1, 0, false)
+    expect(r?.unrealizedUsd).to.be.closeTo(held * (53.4 - avg), 1e-6)
+  })
+
+  it('several partial fills of one take profit add up', () => {
+    const r = computeDealUnrealizedNet(
+      {
+        ...sol(),
+        tpHistory: [
+          { qty: 1000, price: 56.84 },
+          { qty: 915.78, price: 56.84 },
+        ],
+      },
+      53.4,
+      1,
+      0,
+      false,
+    )
+    expect(r?.unrealizedUsd).to.be.closeTo((held - sold) * (53.4 - avg), 1e-6)
+  })
+
+  it('SHORT: the bought-back base is taken out too', () => {
+    const r = computeDealUnrealizedNet(
+      { ...shortDca(), tpHistory: [{ qty: 0.4, price: 58000 }] },
+      55000,
+      1,
+      0,
+      false,
+    )
+    // 1 BTC short at 60000, 0.4 bought back: the open 0.6 is up 5000 each.
+    close(r?.unrealizedUsd, 0.6 * 5000)
+  })
+
+  it('a combo deal is untouched (its ledger is its own)', () => {
+    const plain = computeDealUnrealizedNet(sol(), 53.4, 1, 0, true)
+    const withTp = computeDealUnrealizedNet(
+      { ...sol(), tpHistory: [{ qty: sold, price: 56.84 }] },
+      53.4,
+      1,
+      0,
+      true,
+    )
+    expect(withTp?.unrealizedUsd).to.equal(plain?.unrealizedUsd)
+  })
+
+  it('bad rows and an unknown average take nothing out', () => {
+    close(
+      partialTpMarkToMarket(
+        [{ qty: NaN, price: 1 }, { qty: -1, price: 1 }],
+        avg,
+        53.4,
+        true,
+      ),
+      0,
+    )
+    close(partialTpMarkToMarket([{ qty: 1, price: 1 }], 0, 53.4, true), 0)
+    close(partialTpMarkToMarket(null, avg, 53.4, true), 0)
   })
 })

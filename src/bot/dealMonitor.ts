@@ -11,7 +11,10 @@ import {
   /* comboBotDb, */ comboDealsDb,
   /* dcaBotDb,  */ dcaDealsDb,
 } from '../db/dbInit'
-import { computeDealUnrealizedNet } from './dealUnrealizedPnl'
+import {
+  computeDealUnrealizedNet,
+  partialTpMarkToMarket,
+} from './dealUnrealizedPnl'
 
 /**
  * The legacy `stats.unrealizedProfit` is persisted only when a window closes
@@ -164,6 +167,10 @@ export class DealMonitor {
               (deal.initialBalances.base - deal.currentBalances.base) * price) *
           usdRate
         : undefined
+    if (!combo && unrealizedPnL !== undefined && deal.tpHistory?.length) {
+      unrealizedPnL -=
+        partialTpMarkToMarket(deal.tpHistory, avgPrice, price, long) * usdRate
+    }
     let unrealizedProfit = unrealizedPnL
     let usage = price
       ? deal.settings.futures
