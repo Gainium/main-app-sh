@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.139.33] - 2026-12-05
+
+### Fixed
+
+- Futures grid with a raised budget now buys the extra position its larger reduce-only levels need, and a reduce-only grid level refused on a flat position is held as a warning instead of stopping the bot
+
 ## [1.139.32] - 2026-12-05
 
 ### Fixed
