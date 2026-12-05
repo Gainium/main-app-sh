@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.139.31] - 2026-12-05
+
+### Fixed
+
+- Hyperliquid: a stop-loss market close that the exchange accepted but left unfilled is now cancelled after a short wait, and the stop loss fires again, instead of staying off until a restart
+
 ## [1.139.30] - 2026-12-05
 
 ### Fixed
