@@ -42,8 +42,16 @@ type Script = {
 
 const makeBot = (
   scripts: Script[],
-  opts: { waitMs?: number; ownCancel?: boolean } = {},
+  opts: {
+    waitMs?: number
+    ownCancel?: boolean
+    /** Spec `368`: a spot SHORT deal; its sweep BUYs the remainder back. */
+    short?: boolean
+    /** Spec `368` §1.2: the account's free quote; `undefined` = unreadable. */
+    quoteFree?: number
+  } = {},
 ) => {
+  const short = !!opts.short
   const t0 = Date.now()
   const at = () => Date.now() - t0
   const rec = {
@@ -55,19 +63,26 @@ const makeBot = (
     userEvents: [] as any[],
     errors: [] as string[],
     tpPath: [] as string[],
+    sets: [] as any[],
   }
   const deal: any = {
     _id: DEAL_ID,
     botId: BOT_ID,
     status: DCADealStatusEnum.closed,
-    strategy: 'LONG',
+    strategy: short ? 'SHORT' : 'LONG',
     symbol: { symbol: SYMBOL, baseAsset: 'DEXT', quoteAsset: 'USDC' },
     avgPrice: AVG,
     lastPrice: 0.04345,
     closeTime: 1796405493273,
-    initialBalances: { base: 0, quote: 230 },
-    currentBalances: { base: REMAINDER, quote: 208.97 },
-    profit: { total: 1, totalUsd: 1, pureBase: REMAINDER, pureQuote: 1 },
+    initialBalances: short
+      ? { base: REMAINDER, quote: 0 }
+      : { base: 0, quote: 230 },
+    currentBalances: short
+      ? { base: 0, quote: 22.9 }
+      : { base: REMAINDER, quote: 208.97 },
+    profit: short
+      ? { total: 1, totalUsd: 1, pureBase: -REMAINDER, pureQuote: 22.9 }
+      : { total: 1, totalUsd: 1, pureBase: REMAINDER, pureQuote: 1 },
     commission: 0,
     levels: { all: 5, complete: 2 },
     assets: { used: { base: 0, quote: 0 }, required: { base: 0, quote: 0 } },
@@ -80,7 +95,7 @@ const makeBot = (
     botType: 'dca',
     userId: 'u',
     combo: false,
-    isLong: true,
+    isLong: !short,
     futures: false,
     coinm: false,
     hedge: false,
@@ -105,7 +120,7 @@ const makeBot = (
     botId: BOT_ID,
     dealId: DEAL_ID,
     symbol: SYMBOL,
-    side: 'SELL',
+    side: short ? 'BUY' : 'SELL',
     type: 'MARKET',
     typeOrder: 'dealTP',
     status,
@@ -155,6 +170,13 @@ const makeBot = (
     getLatestPrice: async () => PRICE,
     baseAssetPrecision: async () => 1,
     getUsdRate: async () => 1,
+    // Spec `368` §1.2: the venue balance read (`closeSweepBaseBalance`).
+    checkAssets: async () =>
+      opts.quoteFree === undefined
+        ? undefined
+        : new Map([
+            ['USDC', { asset: 'USDC', free: opts.quoteFree, locked: 0 }],
+          ]),
     isOwnCancel: () => !!opts.ownCancel,
     getDeal: (id: string) =>
       id === DEAL_ID ? { deal, initialOrders: [], currentOrders: [] } : undefined,
@@ -174,6 +196,9 @@ const makeBot = (
       updateData: async (_q: any, update: any) => {
         if (update.$inc) {
           rec.incs.push(update.$inc)
+        }
+        if (update.$set) {
+          rec.sets.push(update.$set)
         }
         return { status: StatusEnum.ok, data: null }
       },
@@ -370,5 +395,141 @@ describe('spec 365 — a remainder sweep in flight when the next deal opens', ()
       REMAINDER * PRICE,
       1e-9,
     )
+  })
+})
+
+describe('spec 368 — a spot SHORT deal\'s remainder buy-back', () => {
+  let originalRemoveStats: any
+  before(function () {
+    this.timeout(240000)
+    Helper ??= createRequire(__filename)('./dcaHelper').default(
+      class {
+        math = new MathHelper()
+        constructor(..._a: any[]) {}
+      } as any,
+    )
+    originalRemoveStats = DealStats.getInstance().removeStats
+    ;(DealStats.getInstance() as any).removeStats = async () => undefined
+  })
+  after(() => {
+    ;(DealStats.getInstance() as any).removeStats = originalRemoveStats
+  })
+
+  const stamped = (rec: any) =>
+    rec.sets.filter((s: any) => s.unsoldBase !== undefined)
+
+  it('§1.1 a cancelled SHORT buy-back is tracked and re-sent once, its fill booked as a buy', async () => {
+    const { b, rec, deal } = makeBot([SELF_TRADED, FILLS], {
+      short: true,
+      quoteFree: 1000,
+    })
+    const swept = sweep(b, deal)
+    await wait(30)
+    await openNext(b)
+    await swept
+    await wait(400)
+
+    expect(rec.errors).to.deep.equal([])
+    // Not the open-deal take-profit path ("TP ... CANCELED ... not by the bot").
+    expect(rec.tpPath).to.deep.equal([])
+    expect(rec.sent.map((s) => s.qty)).to.deep.equal([REMAINDER, REMAINDER])
+    expect(idx(rec, 'createDeal')).to.be.greaterThan(idx(rec, 'stream FILLED'))
+    // §1.3: a buy adds base and spends quote.
+    expect(sum(rec.incs, 'currentBalances.base')).to.be.closeTo(REMAINDER, 1e-9)
+    expect(sum(rec.incs, 'currentBalances.quote')).to.be.closeTo(
+      -REMAINDER * PRICE,
+      1e-9,
+    )
+    expect(sum(rec.incs, 'profit.pureBase')).to.be.greaterThan(0)
+    // Bought back below the short's average: a gain, less the taker fee.
+    expect(sum(rec.incs, 'profit.total')).to.be.closeTo(
+      REMAINDER * (AVG - PRICE) - REMAINDER * PRICE * TAKER,
+      1e-9,
+    )
+    expect(rec.userEvents).to.have.length(0)
+    expect(stamped(rec)).to.have.length(0)
+  })
+
+  it('§1.3 a SHORT sweep filled in its answer books a buy-back below the average as a gain', async () => {
+    const filledAtOnce: Script = {
+      answerMs: 0,
+      answerStatus: 'FILLED',
+      answerFilled: REMAINDER,
+      stream: [{ ms: 50, status: 'FILLED', filled: NaN }],
+    }
+    const { b, rec, deal } = makeBot([filledAtOnce], {
+      short: true,
+      quoteFree: 1000,
+    })
+    const before = deal.profit.total
+    await sweep(b, deal)
+    await wait(200)
+    expect(rec.errors).to.deep.equal([])
+    expect(rec.sent).to.have.length(1)
+    // PRICE 0.03958 < AVG 0.04: bought back below the short's average.
+    expect(deal.profit.total - before).to.be.closeTo(
+      REMAINDER * (AVG - PRICE) - REMAINDER * PRICE * TAKER,
+      1e-9,
+    )
+    // The stream's FILLED repeats the answer: nothing booked twice.
+    expect(rec.incs).to.have.length(0)
+  })
+
+  it('§1.2 prod replay: no quote to buy back with — not re-sent, the user is warned with the missing quote, the deal stamped', async () => {
+    const { b, rec, deal } = makeBot([SELF_TRADED], {
+      short: true,
+      quoteFree: 0.5,
+    })
+    const swept = sweep(b, deal)
+    await wait(30)
+    await openNext(b)
+    await swept
+    await wait(400)
+
+    expect(rec.errors).to.deep.equal([])
+    expect(rec.tpPath).to.deep.equal([])
+    expect(rec.sent).to.have.length(1)
+    const warned = rec.userEvents.filter((e: any) => e.type === 'warning')
+    expect(warned).to.have.length(1)
+    const need = +(REMAINDER * PRICE).toPrecision(10)
+    expect(warned[0].description).to.contain(`${REMAINDER} DEXT`)
+    expect(warned[0].description).to.contain('not bought back')
+    expect(warned[0].description).to.contain(`${need} USDC`)
+    expect(warned[0].description).to.contain(
+      `${+(need - 0.5).toPrecision(10)} USDC`,
+    )
+    expect(stamped(rec)).to.deep.equal([{ unsoldBase: REMAINDER }])
+  })
+
+  it('§1.2 a quote balance that cannot be read does not block the re-send', async () => {
+    const { b, rec, deal } = makeBot([SELF_TRADED, FILLS], { short: true })
+    const swept = sweep(b, deal)
+    await wait(30)
+    await openNext(b)
+    await swept
+    await wait(400)
+    expect(rec.errors).to.deep.equal([])
+    expect(rec.sent).to.have.length(2)
+    expect(rec.userEvents).to.have.length(0)
+  })
+
+  it('§1.4 a re-send also cancelled is reported as not bought back and stamped', async () => {
+    const { b, rec, deal } = makeBot([SELF_TRADED, SELF_TRADED], {
+      short: true,
+      quoteFree: 1000,
+    })
+    const swept = sweep(b, deal)
+    await wait(30)
+    await openNext(b)
+    await swept
+    await wait(1200)
+    expect(rec.errors).to.deep.equal([])
+    expect(rec.tpPath).to.deep.equal([])
+    expect(rec.sent).to.have.length(2)
+    const warned = rec.userEvents.filter((e: any) => e.type === 'warning')
+    expect(warned).to.have.length(1)
+    expect(warned[0].description).to.contain(`${REMAINDER} DEXT`)
+    expect(warned[0].description).to.contain('not bought back')
+    expect(stamped(rec)).to.deep.equal([{ unsoldBase: REMAINDER }])
   })
 })

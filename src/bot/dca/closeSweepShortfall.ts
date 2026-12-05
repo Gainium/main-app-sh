@@ -80,6 +80,43 @@ export const canceledRemainderMessage = (p: {
   )} ${p.baseAsset} was cancelled by the exchange twice without filling. Those coins are still in the account, not in this deal's profit, and no bot manages them.`
 
 /**
+ * Spec `368` §1.2. A spot SHORT's remainder buy-back the exchange cancelled,
+ * and the account does not hold the quote to buy it back again.
+ */
+export const unaffordableShortRemainderMessage = (p: {
+  dealId: string
+  symbol: string
+  baseAsset: string
+  quoteAsset: string
+  unbought: number
+  need: number
+  free: number
+}) =>
+  `Deal ${p.dealId} (${p.symbol}) closed with ${fmt(p.unbought)} ${
+    p.baseAsset
+  } not bought back: the exchange cancelled the market buy of the rest of the short. Buying it back needs about ${fmt(
+    p.need,
+  )} ${p.quoteAsset}, the account has ${fmt(Math.max(p.free, 0))} ${
+    p.quoteAsset
+  } free, ${fmt(p.need - Math.max(p.free, 0))} ${
+    p.quoteAsset
+  } short. The short is still open on the account for those coins, not in this deal's profit, and no bot manages it.`
+
+/**
+ * Spec `368` §1.4. A spot SHORT's remainder buy-back the exchange cancelled
+ * twice without filling.
+ */
+export const canceledShortRemainderMessage = (p: {
+  dealId: string
+  symbol: string
+  baseAsset: string
+  unbought: number
+}) =>
+  `Deal ${p.dealId} (${p.symbol}) closed with ${fmt(p.unbought)} ${
+    p.baseAsset
+  } not bought back: the exchange cancelled the market buy of the rest of the short twice without filling. The short is still open on the account for those coins, not in this deal's profit, and no bot manages it.`
+
+/**
  * Spec `293`. A close the venue refused for part of the position can leave a
  * deal open with a FILLED take-profit (spec 157 limit-only, spec 211, spec 267
  * `locked`): that fill is booked as a partial take profit in `tpHistory`, and

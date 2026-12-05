@@ -599,6 +599,8 @@ import {
   lockedRemainderMessage,
   tpHistoryRealized,
   unsoldBaseProfit,
+  canceledShortRemainderMessage,
+  unaffordableShortRemainderMessage,
   unsoldRemainderMessage,
   canceledRemainderMessage,
 } from './dca/closeSweepShortfall'
@@ -12306,9 +12308,9 @@ function createDCABotHelper<
           // Spec `226` §3.2: the sweeps whose later reports are booked onto
           // the closed deal. `comboHelper` handles its own filled and
           // cancelled reports, so a combo sweep's would never reach it.
+          // Spec `368` §1.1: a spot SHORT's sweep (a BUY) too.
           const tracked =
             updateBalances &&
-            long &&
             !this.futures &&
             !this.combo &&
             !(await this.profitBase(dealData))
@@ -12475,11 +12477,15 @@ function createDCABotHelper<
               dealData.currentBalances.quote - ledgerBefore.quote - feeQuote
             const pureBase =
               dealData.currentBalances.base - ledgerBefore.base - feeBase
+            // Spec `368` §1.3: a SHORT's sweep buys back what was sold at
+            // `orderPrice`; it gains what it pays below that, the mirror of a
+            // LONG's sale.
             const total =
               (!(await this.profitBase(findDeal?.deal))
-                ? srQty * srPrice -
-                  qtyWithoutFee * orderPrice +
-                  (qtyWithoutFee - srQty) * orderPrice
+                ? (srQty * srPrice -
+                    qtyWithoutFee * orderPrice +
+                    (qtyWithoutFee - srQty) * orderPrice) *
+                  (long ? 1 : -1)
                 : srQty -
                   qtyWithoutFee +
                   (srQty * srPrice - qtyWithoutFee * orderPrice) / orderPrice) -
@@ -12773,6 +12779,20 @@ function createDCABotHelper<
         `Sell remainder | re-sent ${clientOrderId} of deal ${sweep.dealId} ended ${sweep.status} with ${unsold} unsold, not sent again`,
       )
       const ed = await this.getExchangeInfo(sweep.symbol)
+      if (!this.isLong) {
+        // Spec `368` §1.4.
+        await this.reportUnboughtShortRemainder(
+          sweep,
+          unsold,
+          canceledShortRemainderMessage({
+            dealId: sweep.dealId,
+            symbol: sweep.symbol,
+            baseAsset: ed?.baseAsset?.name ?? '',
+            unbought: unsold,
+          }),
+        )
+        return
+      }
       await this.reportCloseShortfall(
         { _id: sweep.dealId, symbol: { symbol: sweep.symbol } },
         canceledRemainderMessage({
@@ -12781,6 +12801,32 @@ function createDCABotHelper<
           baseAsset: ed?.baseAsset?.name ?? '',
           unsold,
         }),
+      )
+    }
+
+    /**
+     * Spec `368` §1.2 / §1.4. A spot SHORT's remainder the close could not buy
+     * back: stamped on the closed deal and reported to the user.
+     */
+    protected async reportUnboughtShortRemainder(
+      sweep: RemainderSweep,
+      unbought: number,
+      message: string,
+    ) {
+      if (this.shouldProceed()) {
+        const res = await this.dealsDb.updateData(
+          { _id: sweep.dealId } as any,
+          { $set: { unsoldBase: unbought } },
+        )
+        if (res?.status === StatusEnum.notok) {
+          this.handleWarn(
+            `Error saving deal: ${sweep.dealId}. Reason: ${res.reason}`,
+          )
+        }
+      }
+      await this.reportCloseShortfall(
+        { _id: sweep.dealId, symbol: { symbol: sweep.symbol } },
+        message,
       )
     }
 
@@ -12858,21 +12904,30 @@ function createDCABotHelper<
         return true
       }
       const fee = dQuote * ((await this.getUserFee(symbol))?.taker ?? 0)
-      const total = dQuote - dq * (sweep.costPrice ?? avgPrice) - fee
+      const cost = dq * (sweep.costPrice ?? avgPrice)
+      // Spec `368` §1.3: a spot SHORT's sweep BUYs the coins back. It gains
+      // what it bought below the short's average; its fee is booked in base,
+      // as `sellRemainder` books a BUY sweep's.
+      const short = !this.isLong
+      const total = (short ? cost - dQuote : dQuote - cost) - fee
       const sweepRate = await this.getUsdRate(symbol)
       const totalUsd = total * sweepRate
+      const baseMove = short ? dq : -dq
+      const quoteMove = short ? -dQuote : dQuote
+      const pureBase = short ? dq - fee / (dQuote / dq) : -dq
+      const pureQuote = short ? -dQuote : dQuote - fee
       this.handleLog(
-        `Sell remainder | ${order.clientOrderId} ${order.status}: booking ${dq} more sold for ${dQuote} onto closed deal ${dealId} (${qty} of ${sweep.origQty} sold)`,
+        `Sell remainder | ${order.clientOrderId} ${order.status}: booking ${dq} more ${short ? 'bought' : 'sold'} for ${dQuote} onto closed deal ${dealId} (${qty} of ${sweep.origQty} ${short ? 'bought' : 'sold'})`,
       )
       if (this.shouldProceed()) {
         const res = await this.dealsDb.updateData({ _id: dealId } as any, {
           $inc: {
-            'currentBalances.base': -dq,
-            'currentBalances.quote': dQuote,
+            'currentBalances.base': baseMove,
+            'currentBalances.quote': quoteMove,
             'profit.total': total,
             'profit.totalUsd': totalUsd,
-            'profit.pureBase': -dq,
-            'profit.pureQuote': dQuote - fee,
+            'profit.pureBase': pureBase,
+            'profit.pureQuote': pureQuote,
             commission: fee,
           },
           $set: { lastPrice: dQuote / dq, updateTime: order.updateTime },
@@ -12888,8 +12943,8 @@ function createDCABotHelper<
           totalUsd: this.data.profit.totalUsd + totalUsd,
           freeTotal: 0,
           freeTotalUsd: 0,
-          pureBase: (this.data.profit.pureBase ?? 0) - dq,
-          pureQuote: (this.data.profit.pureQuote ?? 0) + dQuote - fee,
+          pureBase: (this.data.profit.pureBase ?? 0) + pureBase,
+          pureQuote: (this.data.profit.pureQuote ?? 0) + pureQuote,
         }
         this.saveProfitToDb(
           totalUsd,
@@ -13040,6 +13095,34 @@ function createDCABotHelper<
           `Sell remainder | ${clientOrderId} of deal ${dealId} ended ${sweep.status} with ${qty} unsold, below the minimums, not sent again`,
         )
         return false
+      }
+      // Spec `368` §1.2: a SHORT's buy-back spends quote. If the account
+      // cannot pay for it the re-send fails the same way; say so now. An
+      // unreadable balance does not block the re-send.
+      if (!this.isLong) {
+        const free = Number(
+          (await this.closeSweepBaseBalance(ed.quoteAsset.name))?.free,
+        )
+        const need = qty * price
+        if (Number.isFinite(free) && free < need) {
+          this.handleLog(
+            `Sell remainder | ${clientOrderId} of deal ${dealId} ended ${sweep.status} with ${qty} not bought back, ${free} ${ed.quoteAsset.name} free of ${need} needed, not sent again`,
+          )
+          await this.reportUnboughtShortRemainder(
+            sweep,
+            qty,
+            unaffordableShortRemainderMessage({
+              dealId,
+              symbol,
+              baseAsset: ed.baseAsset.name,
+              quoteAsset: ed.quoteAsset.name,
+              unbought: qty,
+              need,
+              free,
+            }),
+          )
+          return false
+        }
       }
       this.handleLog(
         `Sell remainder | ${clientOrderId} of deal ${dealId} ended ${sweep.status} with ${qty} unsold, sending it once more`,
