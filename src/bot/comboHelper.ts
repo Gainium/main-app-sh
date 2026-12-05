@@ -31,6 +31,7 @@ import {
 } from './signalDealOverrides'
 import { nextLadderLevel } from './dca/ladderLevels'
 import { executedFillQty } from './dca/executedFill'
+import { partialTpSold } from './dca/rebuildCancel'
 import { shouldDiscardUnbuiltBaseEntry } from './dca/unbuiltBaseEntry'
 import {
   pickRestoreBaseEntry,
@@ -5148,16 +5149,23 @@ function createComboBotHelper<
         // reduce-only grid line could outlive the position): take the book
         // down first. The fill re-places it scaled; a refusal re-places it as
         // it was.
-        await this.cancelAllOrder(price, dealId, true)
+        // Spec `373`: a reduce re-sizes the deal. A partly sold take profit
+        // is kept as a partial take profit, never promoted into a close.
+        await this.cancelAllOrder(price, dealId, true, false, undefined, true)
         const after = this.getDeal(dealId) ?? d
         if (after.deal.status !== DCADealStatusEnum.open) {
           return
         }
-        sentBase = comboPositionBase({
-          isLong: this.isLong,
-          initialBalances: after.deal.initialBalances,
-          currentBalances: after.deal.currentBalances,
-        })
+        // What partial take profits sold is not in the ledger until the deal
+        // closes; the account no longer holds it.
+        sentBase = Math.max(
+          0,
+          comboPositionBase({
+            isLong: this.isLong,
+            initialBalances: after.deal.initialBalances,
+            currentBalances: after.deal.currentBalances,
+          }) - partialTpSold(after.deal.tpHistory),
+        )
         orderQty = Math.min(orderQtyFor(sentBase), sentBase)
       }
       const add = direction === 'add'

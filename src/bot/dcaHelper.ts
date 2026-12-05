@@ -385,6 +385,11 @@ import {
 } from './dca/missedLevels'
 import { isComboFundsOrderRow } from './combo/comboDealFunds'
 import {
+  isDustRemainder,
+  isRebuildCloseOrder,
+  isUnderfilledRebuildTp,
+} from './dca/rebuildCancel'
+import {
   closeQtyNetOfUnsettled,
   unsettledClosingRows,
   unsettledExecutedBase,
@@ -4771,7 +4776,7 @@ function createDCABotHelper<
      * `processedFilled` check answers a stream report of the same fill
      * "already processed". Any other gap is reported and left alone.
      */
-    private async queueUnbookedEntryFills(): Promise<void> {
+    private async queueUnbookedEntryFills(onlyDealId?: string): Promise<void> {
       if (this.combo) {
         return
       }
@@ -4780,6 +4785,10 @@ function createDCABotHelper<
           continue
         }
         const dealId = `${deal._id}`
+        // Spec `373` §4.4: Restart deal checks its own deal only.
+        if (onlyDealId && dealId !== `${onlyDealId}`) {
+          continue
+        }
         const booked = this.dealUpdateOrders.get(dealId)
         const processed = this.processedFilled.get(dealId)
         const found = findUnbookedEntryFills({
@@ -29600,6 +29609,26 @@ function createDCABotHelper<
           (order.clientOrderId.indexOf('D-SR') === -1 ||
             order.clientOrderId.indexOf('DSR') === -1)
         ) {
+          // Spec `373`. A take profit that sold only part of its size while
+          // its deal's orders are being rebuilt was cancelled to be re-sized.
+          // Closing on it would market-sell the rest of the position.
+          const rebuilding = this.getDeal(dealId)
+          if (
+            rebuilding &&
+            this.rebuildingDeals?.has(`${dealId}`) &&
+            isUnderfilledRebuildTp(order) &&
+            isRebuildCloseOrder(order)
+          ) {
+            this.handleLog(
+              `Deal ${dealId}: take profit ${order.clientOrderId} reported FILLED for ${order.executedQty} of ${order.origQty} while the deal's orders are being rebuilt. Kept as a partial take profit, the deal stays open`,
+            )
+            if (this.recordRebuildTpFill(rebuilding, order)) {
+              await this.saveDeal(rebuilding, {
+                tpHistory: rebuilding.deal.tpHistory,
+              })
+            }
+            return
+          }
           if (this.data && order.tpSlTarget) {
             const deal = this.getDeal(dealId)
             const { useMultiSl, useMultiTp, multiSl, multiTp } =
@@ -32975,6 +33004,12 @@ function createDCABotHelper<
       cancelPartiallyFilled = false,
       excludeTP = false,
       side?: OrderSideEnum,
+      /**
+       * Spec `373`: the caller cancels to re-size the deal, never to close it
+       * (`rebuildDealOrders`, the Combo reduce teardown). Each order goes
+       * through `cancelOrderForRebuild`.
+       */
+      resize = false,
     ): Promise<Order[]> {
       const filled: Order[] = []
       if (this.exchange && this.data && this.orders) {
@@ -33008,7 +33043,9 @@ function createDCABotHelper<
         await this.primeCancelBatch(toCancel)
         try {
           for (const order of toCancel) {
-            const result = await this.cancelOrderOnExchange(order)
+            const result = resize
+              ? await this.cancelOrderForRebuild(order)
+              : await this.cancelOrderOnExchange(order)
             if (result?.status === 'FILLED') {
               filled.push(result)
               this.handleUnknownOrder(result)
@@ -38971,6 +39008,144 @@ function createDCABotHelper<
       )
     }
     /**
+     * Spec `373`. Deals whose orders are being rebuilt right now. A take-profit
+     * fill reported FILLED for less than it was placed for while its deal is
+     * here is a re-size cancel, never a close (see `processFilledOrder`).
+     */
+    protected rebuildingDeals?: Set<string>
+    /**
+     * Spec `373`. Cancel one resting order of a deal whose orders are being
+     * rebuilt: Restart deal, a deal settings save, a merge or adoption, a
+     * Combo funds change. Every one of those RE-SIZES the deal; none of them
+     * closes it. Specs `006`/`007`/`037` fixed this one cancel site at a time
+     * and the rebuild kept the default, so Restart deal on a deal whose take
+     * profit had partly sold closed the deal on that fraction and sold the
+     * rest at market.
+     *
+     * - A take profit (single, or one multi take-profit target) is cancelled
+     *   without promoting a partial fill to FILLED. What it sold is a partial
+     *   take profit, written to `tpHistory` from the venue's own answer (the
+     *   stream may never have reported it), so the replacement is sized for
+     *   what is left. A rest below the venue's minimums is booked FILLED
+     *   (§4.2): no order could carry it.
+     * - A take profit the venue filled IN FULL under the cancel (spec `026`)
+     *   comes back FILLED, a real exit; the caller books it.
+     * - Entries (base remainder, safety orders, add funds) and reduce-funds
+     *   orders keep the promotion: what they executed is booked as a fill of
+     *   their own kind, which is never a close.
+     */
+    protected async cancelOrderForRebuild(
+      order: Order,
+    ): Promise<Order | null | undefined> {
+      const closeOrder = isRebuildCloseOrder(order)
+      const result = await this.cancelOrderOnExchange(
+        order,
+        true,
+        true,
+        !closeOrder,
+      )
+      const findDeal = order.dealId ? this.getDeal(`${order.dealId}`) : undefined
+      if (!result || !closeOrder || result.status === 'FILLED' || !findDeal) {
+        return result
+      }
+      if (
+        +result.executedQty > 0 &&
+        (await this.rebuildTpLeftDust(findDeal, result))
+      ) {
+        this.handleLog(
+          `Deal ${findDeal.deal._id}: take profit ${result.clientOrderId} had sold ${result.executedQty} of ${result.origQty} when it was cancelled for a rebuild; the rest is below the exchange minimum, so it is booked as filled`,
+        )
+        result.status = 'FILLED'
+        this.setOrder(result)
+        return result
+      }
+      if (this.recordRebuildTpFill(findDeal, result)) {
+        await this.saveDeal(findDeal, { tpHistory: findDeal.deal.tpHistory })
+      }
+      return result
+    }
+    /**
+     * Spec `373`. Did the cancels of a rebuild find the deal's whole-position
+     * take profit filled? The deal closes on that fill, so the rebuild must
+     * place nothing. A multi take-profit target filled in full is booked as a
+     * target and the rebuild goes on.
+     */
+    protected rebuildFoundTpFilled(dealId: string, filled: Order[] | void) {
+      const closed = (filled ?? []).some(
+        (o) => isRebuildCloseOrder(o) && !o.tpSlTarget,
+      )
+      if (closed) {
+        this.handleLog(
+          `Deal ${dealId}: its take profit filled in full while its orders were being rebuilt. The deal closes on that fill; nothing is placed again`,
+        )
+      }
+      return closed
+    }
+    /**
+     * Spec `373` §4.2. Did a take profit cancelled for a rebuild leave only
+     * what the venue would not take as an order of its own? Unknown minimums
+     * answer no: the deal then stays open on a partial take profit, which a
+     * later take profit or the user can still close.
+     */
+    protected async rebuildTpLeftDust(
+      findDeal: FullDeal<ExcludeDoc<Deal>>,
+      result: Order,
+    ): Promise<boolean> {
+      const ed = await this.getExchangeInfo(findDeal.deal.symbol.symbol)
+      if (!ed) {
+        return false
+      }
+      return isDustRemainder({
+        origQty: +result.origQty,
+        executedQty: +result.executedQty,
+        price: +result.price || findDeal.deal.lastPrice,
+        minBase: ed.baseAsset.minAmount,
+        minQuote: closeOrderQuoteMinimum(
+          this.data?.exchange,
+          this.hedge,
+          ed.quoteAsset.minAmount,
+        ),
+      })
+    }
+    /**
+     * Spec `373`. Book what a take profit cancelled for a rebuild had sold as a
+     * partial take profit. Keyed on the client order id, like
+     * `updatePartiallyFilledTP`, so a stream report of the same fills is not
+     * counted twice. Returns whether `tpHistory` changed.
+     */
+    protected recordRebuildTpFill(
+      findDeal: FullDeal<ExcludeDoc<Deal>>,
+      result: Order,
+    ): boolean {
+      const executed = +result.executedQty
+      const original = +result.origQty
+      if (
+        findDeal.deal.status !== DCADealStatusEnum.open ||
+        !Number.isFinite(executed) ||
+        executed <= 0 ||
+        (Number.isFinite(original) && executed >= original)
+      ) {
+        return false
+      }
+      const known =
+        (findDeal.deal.tpHistory ?? []).find(
+          (h) => h.id === result.clientOrderId,
+        )?.qty ?? 0
+      if (executed <= known) {
+        return false
+      }
+      findDeal.deal.tpHistory = [
+        ...(findDeal.deal.tpHistory ?? []).filter(
+          (h) => h.id !== result.clientOrderId,
+        ),
+        { qty: executed, price: +result.price, id: result.clientOrderId },
+      ]
+      this.handleLog(
+        `Deal ${findDeal.deal._id}: take profit ${result.clientOrderId} had sold ${executed} of ${result.origQty} when it was cancelled for a rebuild. Kept as a partial take profit; the new take profit covers the rest`,
+      )
+      return true
+    }
+    /**
      * Cancel a deal's resting orders, regenerate its ladder and take profit
      * from its current state, and place them again. Shared by a deal settings
      * update and `restartDeal`, and by a Combo add / reduce funds fill
@@ -38985,6 +39160,31 @@ function createDCABotHelper<
         tpOnly?: boolean
         activeOrdersOnly?: boolean
       } = {},
+    ) {
+      // Spec `373`: while this runs, an underfilled take-profit fill of the
+      // deal is a re-size cancel, not a close (`processFilledOrder`). Nested
+      // rebuilds of one deal share the mark; only the outermost clears it.
+      this.rebuildingDeals ??= new Set()
+      const id = `${dealId}`
+      const outer = !this.rebuildingDeals.has(id)
+      this.rebuildingDeals.add(id)
+      try {
+        return await this.rebuildDealOrdersBody(findDeal, dealId, opts)
+      } finally {
+        if (outer) {
+          this.rebuildingDeals.delete(id)
+        }
+      }
+    }
+
+    private async rebuildDealOrdersBody(
+      findDeal: FullDeal<ExcludeDoc<Deal>>,
+      dealId: string,
+      opts: {
+        keepLevels?: boolean
+        tpOnly?: boolean
+        activeOrdersOnly?: boolean
+      },
     ) {
       // A take-profit-only edit replaces the take profit and nothing else
       // (see `isTpOnlyDealEdit`); the ladder stays on the book as it is.
@@ -39015,14 +39215,31 @@ function createDCABotHelper<
           (o) =>
             o.typeOrder === TypeOrderEnum.dealTP && !isComboFundsOrderRow(o),
         )
+        // Spec `373`: a rebuild re-sizes, it never closes. A partly sold take
+        // profit stays CANCELED with its fills in `tpHistory`.
+        const filled: Order[] = []
         for (const o of restingTps) {
-          const result = await this.cancelOrderOnExchange(o)
+          const result = await this.cancelOrderForRebuild(o)
           if (result?.status === 'FILLED') {
+            filled.push(result)
             this.handleUnknownOrder(result)
           }
         }
+        if (this.rebuildFoundTpFilled(dealId, filled)) {
+          return
+        }
       } else if (!activeOrdersOnly) {
-        await this.cancelAllOrder(findDeal.deal.lastPrice, dealId, true)
+        const filled = await this.cancelAllOrder(
+          findDeal.deal.lastPrice,
+          dealId,
+          true,
+          false,
+          undefined,
+          true,
+        )
+        if (this.rebuildFoundTpFilled(dealId, filled)) {
+          return
+        }
       }
       if (findDeal.deal.status !== DCADealStatusEnum.start) {
         findDeal.initialOrders = await this.createInitialDealOrders(
@@ -39210,11 +39427,33 @@ function createDCABotHelper<
           true,
         )
       }
+      // Spec `373` §4.3: a close already under way owns the deal's orders. A
+      // rebuild in the middle of it would cancel the close order and place a
+      // new ladder on a position that is being sold.
+      if (
+        this.pendingClose.has(dealId) ||
+        findDeal.closeByTp ||
+        findDeal.closeBySl ||
+        this.closeExecutionContext?.has(dealId)
+      ) {
+        return this.handleErrors(
+          `This deal is closing. Restart it after the close has finished`,
+          'restartDeal',
+          '',
+          false,
+          true,
+          true,
+          true,
+        )
+      }
       this.handleLog(`Restart deal ${dealId}`)
+      // Spec `373` §4.4: entry fills written FILLED but never booked go into
+      // the ledger first, so the rebuilt take profit covers them.
+      await this.queueUnbookedEntryFills(dealId)
       // A restart is how the user re-sends orders refused for funds, so an
       // earlier not-enough-balance cooldown must not answer it.
       await this.clearNotEnoughBalanceForSymbol(findDeal.deal.symbol.symbol)
-      await this.rebuildDealOrders(findDeal, dealId)
+      await this.rebuildDealOrders(this.getDeal(dealId) ?? findDeal, dealId)
       await this.afterDealUpdate(dealId)
     }
 
