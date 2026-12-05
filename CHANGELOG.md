@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.139.27] - 2026-12-05
+
+### Fixed
+
+- Stop-loss checks poll the exchange price when a symbol's price stream goes quiet, instead of waiting minutes for the fallback timer
+- Closing a deal prices and profit-checks it on a fresh exchange price when the streamed price is stale
+
 ## [1.139.26] - 2026-12-05
 
 ### Fixed
