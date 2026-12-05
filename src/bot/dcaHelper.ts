@@ -676,6 +676,13 @@ export type MergeDealsOptions = {
  * change, a share of the balance) and has no meaning for a merged deal.
  */
 /**
+ * Pending-retry records on a deal: spec 375's `slRefusedAt` and spec 050's
+ * `trailingClose`. `saveDeal` writes a clear of one (`{ key: undefined }`) as
+ * `$unset`, and drops both when the deal closes or cancels.
+ */
+const clearedOnDealEnd = ['slRefusedAt', 'trailingClose'] as const
+
+/**
  * Deal settings that only shape the take profit. A deal edit that changes
  * nothing else replaces the take profit and leaves the safety orders resting.
  */
@@ -3932,17 +3939,20 @@ function createDCABotHelper<
       const dealId = fullDeal.deal._id
       let fullResult: FullDeal<ExcludeDoc<Deal>> = fullDeal
       const get = this.getDeal(dealId)
-      // Spec 375 §1.5: a deal that closes or cancels carries no pending
-      // stop-loss retry. Every close path writes `status` through here.
+      // Spec 375 §1.5 / spec 050: a deal that closes or cancels carries no
+      // pending stop-loss retry and no trailing take-profit retry record.
+      // Every close path writes `status` through here.
       if (
         deal &&
         (deal.status === DCADealStatusEnum.closed ||
-          deal.status === DCADealStatusEnum.canceled) &&
-        (get ?? fullDeal).deal.slRefusedAt &&
-        !('slRefusedAt' in deal)
+          deal.status === DCADealStatusEnum.canceled)
       ) {
-        deal = { ...deal, slRefusedAt: undefined }
-        fullDeal.deal.slRefusedAt = undefined
+        for (const key of clearedOnDealEnd) {
+          if ((get ?? fullDeal).deal[key] && !(key in deal)) {
+            deal = { ...deal, [key]: undefined }
+            fullDeal.deal[key] = undefined
+          }
+        }
       }
       if (get) {
         const result = {
@@ -3957,16 +3967,21 @@ function createDCABotHelper<
       }
 
       if (deal && Object.entries(deal).length && this.shouldProceed()) {
-        // Mongoose drops `undefined` keys from `$set`, so clearing the
-        // spec 375 §1.5 marker needs an explicit `$unset`.
+        // Mongoose drops `undefined` keys from `$set`, so clearing one of
+        // these records needs an explicit `$unset` — otherwise the clear
+        // happens in memory only and the old record reloads on restart.
         const set: Record<string, unknown> = { ...deal }
-        const clearSlRefused =
-          'slRefusedAt' in set && set.slRefusedAt === undefined
-        if (clearSlRefused) delete set.slRefusedAt
+        const unset: Record<string, 1> = {}
+        for (const key of clearedOnDealEnd) {
+          if (key in set && set[key] === undefined) {
+            delete set[key]
+            unset[key] = 1
+          }
+        }
         this.dealsDb
           .updateData({ _id: dealId }, {
             $set: set,
-            ...(clearSlRefused ? { $unset: { slRefusedAt: 1 } } : {}),
+            ...(Object.keys(unset).length ? { $unset: unset } : {}),
           } as any)
           .then((res) => {
             if (res.status === StatusEnum.notok) {
