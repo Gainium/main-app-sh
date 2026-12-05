@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.139.29] - 2026-12-05
+
+### Fixed
+
+- A cleared or re-armed trailing take-profit retry record is now removed from the deal in the database, and dropped when the deal closes or is cancelled, so it no longer reloads after a restart
+
 ## [1.139.28] - 2026-12-05
 
 ### Fixed
