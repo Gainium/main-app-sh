@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.139.24] - 2026-12-05
+
+### Fixed
+
+- Closed-market and insufficient-balance notices are no longer repeated for every pair after a bot worker restarts during the same spell
+
 ## [1.139.23] - 2026-12-05
 
 ### Fixed
