@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.139.25] - 2026-12-05
+
+### Fixed
+
+- A DCA deal's unrealized P&L no longer counts the coins a partly filled take profit already sold: it shows the position still open
+
 ## [1.139.24] - 2026-12-05
 
 ### Fixed
