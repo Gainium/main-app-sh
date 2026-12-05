@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.139.19] - 2026-12-05
+
+### Fixed
+
+- A spot short whose closing market buy-back did not fill and could not be paid for is no longer recorded as bought back: the deal keeps the coins still owed and the user gets a warning.
+
 ## [1.139.18] - 2026-12-05
 
 ### Fixed
