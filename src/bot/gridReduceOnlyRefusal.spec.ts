@@ -136,6 +136,7 @@ const makeBot = (venue: Venue, opts: { futures?: boolean } = {}) => {
   const bot: any = Object.create(MainBot.prototype)
   const venueCalls: any[] = []
   const orderErrors: string[] = []
+  const orderErrorSetError: boolean[] = []
   let answer = venue
   Object.assign(bot, {
     botId: '6aa2c22b0000000000000001',
@@ -148,6 +149,7 @@ const makeBot = (venue: Venue, opts: { futures?: boolean } = {}) => {
     ordersDb: makeOrdersDb(),
     venueCalls,
     orderErrors,
+    orderErrorSetError,
     setVenue: (v: Venue) => {
       answer = v
     },
@@ -188,8 +190,15 @@ const makeBot = (venue: Venue, opts: { futures?: boolean } = {}) => {
     handleWarn: () => undefined,
     handleDebug: () => undefined,
     handleErrors: () => undefined,
-    handleOrderErrors: (reason: string) => {
+    handleOrderErrors: (
+      reason: string,
+      _o: unknown,
+      _m: string,
+      _s: string,
+      setError = true,
+    ) => {
       orderErrors.push(reason)
+      orderErrorSetError.push(setError)
     },
     emit: () => undefined,
     setOrdersToRedis: () => undefined,
@@ -332,6 +341,29 @@ describe('spec 186: a grid level refused as un-reducible is not re-sent per rebu
     await spot.sendOrderToExchange(makeOrder())
     await spot.sendOrderToExchange(makeOrder())
     expect(spot.venueCalls, 'spot').to.have.length(2)
+  })
+
+  it('spec 379 §4.5 a level refused on a flat position is held as a warning, not a bot error', async () => {
+    const bybitFlat = 'current position is zero, cannot fix reduce-only order qty'
+    const bot = makeBot(refuse(bybitFlat))
+    await bot.sendOrderToExchange(makeOrder())
+    expect(bot.orderErrors).to.deep.equal([bybitFlat])
+    expect(bot.orderErrorSetError).to.deep.equal([false])
+    expect(store.size, 'the level is re-probed by the cooldown').to.equal(1)
+
+    store.clear()
+    const other = makeBot(refuse('Order quantity exceeds the maximum'))
+    await other.sendOrderToExchange(makeOrder())
+    expect(other.orderErrorSetError, 'other reasons still error').to.deep.equal([
+      true,
+    ])
+
+    const notReduce = makeBot(refuse(bybitFlat))
+    await notReduce.sendOrderToExchange(makeOrder({ reduceOnly: false }))
+    expect(
+      notReduce.orderErrorSetError,
+      'a non-reduce-only order still errors',
+    ).to.deep.equal([true])
   })
 
   it('§4.6 fails open when Redis is unavailable', async () => {

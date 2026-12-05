@@ -12530,7 +12530,19 @@ class MainBot<T extends IMainBot> {
                 )
               : request.reason
           }
-          const setError = this.needToSendOrder(order)
+          // A reduce-only grid level refused because the position is flat
+          // has nothing to reduce yet: the level is held and re-probed by the
+          // cooldown above, so it is a warning, not a bot error. The opposite
+          // side keeps trading and rebuilds the position.
+          const heldGridLevel =
+            !!gridReduceOnlyLevel &&
+            isPositionAlreadyClosedReason(`${request.reason ?? ''}`)
+          if (heldGridLevel) {
+            this.handleLog(
+              `Reduce-only grid level ${order.side} ${order.price} refused on a flat position, hold the level until the position covers it`,
+            )
+          }
+          const setError = this.needToSendOrder(order) && !heldGridLevel
           // Spec 313: a reduce-only close refused because the position is
           // already flat is the close finishing, not an error.
           const flatCloseShortCircuit = await this.closeRefusedOnFlatPosition(

@@ -753,6 +753,54 @@ function createBotHelper<
       return total
     }
     /**
+     * Opening swap for a directional futures grid (LONG/SHORT strategy).
+     *
+     * An explicit `diff`/`sellDiff` amount is used as given. Otherwise the
+     * swap is the reduce-side ladder minus the position already held, so a
+     * budget increase that re-sized the levels buys the missing position and
+     * a position that already covers the ladder buys nothing. A remainder
+     * below the venue minimum is not topped up to the minimum when a position
+     * is already held.
+     */
+    private async getFuturesTopUp(
+      pair: string,
+      minAmount: number,
+    ): Promise<{ qty: number; explicit: boolean }> {
+      const explicit =
+        [BuyTypeEnum.diff, BuyTypeEnum.sellDiff].includes(this.swapType) &&
+        this.swapOrderQty !== 0
+      const required = await this.getQtyToSwap()
+      if (explicit || !this.data) {
+        return { qty: required, explicit }
+      }
+      const { position } = this.data
+      const held =
+        position.side ===
+        (this.futuresStrategy === FuturesStrategyEnum.short
+          ? PositionSide.SHORT
+          : PositionSide.LONG)
+          ? +position.qty || 0
+          : 0
+      if (held <= 0) {
+        return { qty: required, explicit }
+      }
+      const qty = this.math.round(
+        required - held,
+        await this.baseAssetPrecision(pair),
+      )
+      this.handleLog(
+        `Futures position ${held}, reduce-side levels ${required}, top up ${Math.max(qty, 0)}`,
+      )
+      if (qty <= 0) {
+        return { qty: 0, explicit }
+      }
+      const price = await this.getLatestPrice(pair)
+      if (!price || price * qty < minAmount) {
+        return { qty: 0, explicit }
+      }
+      return { qty, explicit }
+    }
+    /**
      * Process filled swap
      */
     async processFilledSwap(order: Order) {
@@ -811,27 +859,38 @@ function createBotHelper<
       const fee = await this.getUserFee(pair)
       const ed = await this.getExchangeInfo(pair)
       if (this.data && this.exchange && fee && ed) {
+        // A directional futures grid's reduce-side levels are reduce-only, so
+        // they can only fill against the position. Size the opening swap to
+        // the part of those levels the position does not already cover: the
+        // whole ladder on a first start, the shortfall after a budget
+        // increase re-sized the levels, nothing when the position covers it.
+        const futuresTopUp =
+          !this.restart &&
+          this.futures &&
+          this.futuresStrategy !== FuturesStrategyEnum.neutral
+            ? await this.getFuturesTopUp(pair, ed.quoteAsset.minAmount)
+            : null
         if (
           !this.restart &&
-          (this.futures
-            ? this.futuresStrategy !== FuturesStrategyEnum.neutral &&
-              this.data.position.qty === 0
-            : this.swapType !== BuyTypeEnum.proceed &&
-              (!this.futures ||
-                (this.futures &&
-                  this.futuresStrategy !== FuturesStrategyEnum.neutral)))
+          (futuresTopUp
+            ? futuresTopUp.qty > 0
+            : !this.futures && this.swapType !== BuyTypeEnum.proceed)
         ) {
-          const qtyToSwap = await this.getQtyToSwap()
+          const qtyToSwap = futuresTopUp
+            ? futuresTopUp.qty
+            : await this.getQtyToSwap()
           this.handleLog('Get qty to swap')
-          const inOrders = this.getOrdersByStatusAndDealId({
-            defaultStatuses: true,
-          })
-            .filter((o) =>
-              !this.isShort
-                ? o.side === OrderSideEnum.sell
-                : o.side === OrderSideEnum.buy,
-            )
-            .reduce((acc, v) => (acc += parseFloat(v.origQty)), 0)
+          const inOrders = futuresTopUp
+            ? 0
+            : this.getOrdersByStatusAndDealId({
+                defaultStatuses: true,
+              })
+                .filter((o) =>
+                  !this.isShort
+                    ? o.side === OrderSideEnum.sell
+                    : o.side === OrderSideEnum.buy,
+                )
+                .reduce((acc, v) => (acc += parseFloat(v.origQty)), 0)
 
           let exactQtyToSwap = this.math.round(
             this.swapType === BuyTypeEnum.sellDiff
@@ -860,7 +919,8 @@ function createBotHelper<
             }
 
             const swapSide =
-              this.swapType === BuyTypeEnum.sellDiff
+              this.swapType === BuyTypeEnum.sellDiff &&
+              (!futuresTopUp || futuresTopUp.explicit)
                 ? !this.isShort
                   ? OrderSideEnum.sell
                   : OrderSideEnum.buy
