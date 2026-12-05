@@ -266,6 +266,7 @@ import { bookReduceFundsFill } from './dca/reduceFundsFill'
 import { sweepBaseFeesPaid } from './dca/sweepBaseFee'
 import { executedFillQty } from './dca/executedFill'
 import { findUnbookedEntryFills, ledgerFromFills } from './dca/ledgerReplay'
+import { USD_PEGGED } from './feeAssetPrice'
 import {
   isDatedCanceledRegularFill,
   shouldBookCanceledRegularFill,
@@ -4793,7 +4794,14 @@ function createDCABotHelper<
             !!processed?.has(id) ||
             this.ordersInBetweenUpdates.has(id),
           time: (o) => +o.updateTime || 0,
+          stableQuote: USD_PEGGED.has(`${deal.symbol?.quoteAsset ?? ''}`),
         })
+        if (found.kind === 'quoteDrift') {
+          this.handleDebug(
+            `Deal ${dealId} balance ledger differs from its filled orders by quote ${found.gap.quote} only, within price rounding. Left as is`,
+          )
+          continue
+        }
         if (found.kind === 'unexplained') {
           this.handleWarn(
             `Deal ${dealId} balance ledger differs from its filled orders by base ${found.gap.base}, quote ${found.gap.quote}, and no unbooked safety order explains it. Left as is`,

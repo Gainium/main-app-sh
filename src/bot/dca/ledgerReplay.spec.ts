@@ -203,3 +203,63 @@ describe('spec 370: add-funds rows move both sides', () => {
     expect(r.kind).to.equal('agrees')
   })
 })
+
+/**
+ * Spec `372`: base identifies a fill, quote only confirms it. A ledger whose
+ * quote carries price rounding (a fill booked at one reading of its price, the
+ * row holding another) is not a defect, and must not hide a missing safety
+ * order either.
+ */
+describe('spec 372: quote tolerance scaled to the deal', () => {
+  it('§1.1.2 a missing safety order is booked on a deal with a 0.01 quote drift', () => {
+    const ledger = booked(BO, SO_2)
+    ledger.quote += 0.01
+    const r = findUnbookedEntryFills(input(ledger, [BO, SO_1, SO_2]))
+    expect(r.kind).to.equal('unbooked')
+    if (r.kind !== 'unbooked') return
+    expect(r.fills.map((o) => o.clientOrderId)).to.deep.equal(['D-RO-367a'])
+  })
+
+  it('§1.1.1 a quote-only rounding drift is a drift, not a warning', () => {
+    const ledger = booked(BO, SO_1, SO_2)
+    ledger.quote -= 0.01
+    const r = findUnbookedEntryFills(input(ledger, [BO, SO_1, SO_2]))
+    expect(r.kind).to.equal('quoteDrift')
+  })
+
+  it('§4.1 a USD stablecoin quote tolerates up to 1 unit of drift', () => {
+    const ledger = booked(BO, SO_1, SO_2)
+    ledger.quote += 0.5
+    expect(findUnbookedEntryFills(input(ledger, [BO, SO_1, SO_2])).kind).to.equal(
+      'unexplained',
+    )
+    expect(
+      findUnbookedEntryFills({
+        ...input(ledger, [BO, SO_1, SO_2]),
+        stableQuote: true,
+      }).kind,
+    ).to.equal('quoteDrift')
+  })
+
+  it('§1.1.3 a base gap is still unexplained', () => {
+    const ledger = booked(BO, SO_1, SO_2)
+    ledger.base += 0.00001
+    const r = findUnbookedEntryFills(input(ledger, [BO, SO_1, SO_2]))
+    expect(r.kind).to.equal('unexplained')
+  })
+
+  it('§4.3 a subset that matches base but not quote is not booked', () => {
+    const ledger = booked(BO, SO_2)
+    ledger.quote += 0.00028 * 53012.14 * 0.1 // a tenth of the fill's quote off
+    const r = findUnbookedEntryFills(input(ledger, [BO, SO_1, SO_2]))
+    expect(r.kind).to.equal('unexplained')
+  })
+
+  it('§1.1.4 a ledger that agrees exactly still agrees', () => {
+    const r = findUnbookedEntryFills({
+      ...input(booked(BO, SO_1, SO_2), [BO, SO_1, SO_2]),
+      stableQuote: true,
+    })
+    expect(r.kind).to.equal('agrees')
+  })
+})

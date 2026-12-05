@@ -78,6 +78,21 @@ const within = (
   Math.abs(a.base - b.base) <= tol.base &&
   Math.abs(a.quote - b.quote) <= tol.quote
 
+/**
+ * Spec `372`: quote carries price rounding (a fill booked at one reading of
+ * its price, its row holding another), base does not. Base identifies a fill;
+ * quote only confirms it, within this share of the fill's own quote plus the
+ * deal's quote noise floor.
+ */
+export const SUBSET_QUOTE_SHARE = 0.005
+/** Share of a deal's quote turnover treated as rounding noise. */
+export const DEAL_QUOTE_NOISE_SHARE = 0.001
+/** Noise floor of a deal quoted in a USD stablecoin, in quote units. */
+export const STABLE_QUOTE_NOISE_FLOOR = 1
+
+/** Quote slack beyond `tol` that a candidate set may carry. */
+export type QuoteSlack = { share: number; floor: number }
+
 /** Most candidates searched; 2^16 subsets at worst. */
 export const MAX_UNBOOKED_CANDIDATES = 16
 
@@ -85,13 +100,15 @@ export const MAX_UNBOOKED_CANDIDATES = 16
  * The smallest set of `candidates` whose signed fills add up to `gap` on BOTH
  * sides within `tol`. `[]` when the gap is already within `tol`; `null` when
  * no set explains it. A gap on one side only is never explained: every fill
- * moves both. Candidates are tried in the order given, so the caller puts the
+ * moves both. `slack` widens the quote side only, per set (spec `372`).
+ * Candidates are tried in the order given, so the caller puts the
  * likeliest first (newest), and only the first `MAX_UNBOOKED_CANDIDATES` count.
  */
 export const findUnbookedFills = <T extends LedgerRow>(
   gap: LedgerBalances,
   candidates: T[],
   tol: LedgerBalances,
+  slack: QuoteSlack = { share: 0, floor: 0 },
 ): T[] | null => {
   const zero = { base: 0, quote: 0 }
   if (within(gap, zero, tol)) {
@@ -112,7 +129,12 @@ export const findUnbookedFills = <T extends LedgerRow>(
         quote += moves[i].quote
       }
     }
-    if (size < bestSize && within({ base, quote }, gap, tol)) {
+    const quoteTol =
+      tol.quote + slack.share * Math.abs(quote) + slack.floor
+    if (
+      size < bestSize &&
+      within({ base, quote }, gap, { base: tol.base, quote: quoteTol })
+    ) {
       best = mask
       bestSize = size
     }
@@ -135,10 +157,13 @@ export type UnbookedEntryFillsInput<T extends LedgerRow> = {
   handled: (clientOrderId: string) => boolean
   /** Order time of a row, for "newest first". */
   time: (o: T) => number
+  /** The deal is quoted in a USD stablecoin (spec `372` §4.1). */
+  stableQuote?: boolean
 }
 
 export type UnbookedEntryFills<T> =
   | { kind: 'agrees' }
+  | { kind: 'quoteDrift'; gap: LedgerBalances }
   | { kind: 'unexplained'; gap: LedgerBalances }
   | { kind: 'unbooked'; gap: LedgerBalances; fills: T[] }
 
@@ -147,6 +172,9 @@ export type UnbookedEntryFills<T> =
  * own rows and names the FILLED safety-order rows the ledger lacks, if the
  * difference is exactly a set of them on both sides. Add-funds rows,
  * non-entry rows and rows this process already handles are never named.
+ * A base-exact gap within the deal's quote noise floor is a `quoteDrift`
+ * (spec `372` §4.2), and the search confirms quote within that floor plus a
+ * share of the set's own quote (§4.3).
  */
 export const findUnbookedEntryFills = <
   T extends LedgerRow & { status?: string },
@@ -156,15 +184,33 @@ export const findUnbookedEntryFills = <
   rows,
   handled,
   time,
+  stableQuote = false,
 }: UnbookedEntryFillsInput<T>): UnbookedEntryFills<T> => {
   const sides = [initial.base, initial.quote, ledger.base, ledger.quote]
   if (!sides.every(Number.isFinite)) {
     return { kind: 'agrees' }
   }
-  const rebuilt = ledgerFromFills(initial, rows.filter(isLedgerRow))
+  const ledgerRows = rows.filter(isLedgerRow)
+  const rebuilt = ledgerFromFills(initial, ledgerRows)
   const gap = {
     base: rebuilt.base - ledger.base,
     quote: rebuilt.quote - ledger.quote,
+  }
+  const tol = ledgerTolerance(rebuilt)
+  const turnover = ledgerRows.reduce(
+    (acc, o) => acc + Math.abs(signedFill(o).quote),
+    0,
+  )
+  const floor = Math.max(
+    turnover * DEAL_QUOTE_NOISE_SHARE,
+    stableQuote ? STABLE_QUOTE_NOISE_FLOOR : 0,
+  )
+  if (
+    Math.abs(gap.base) <= tol.base &&
+    Math.abs(gap.quote) > tol.quote &&
+    Math.abs(gap.quote) <= floor
+  ) {
+    return { kind: 'quoteDrift', gap }
   }
   const candidates = rows
     .filter(
@@ -176,7 +222,10 @@ export const findUnbookedEntryFills = <
         !handled(o.clientOrderId),
     )
     .sort((a, b) => time(b) - time(a))
-  const fills = findUnbookedFills(gap, candidates, ledgerTolerance(rebuilt))
+  const fills = findUnbookedFills(gap, candidates, tol, {
+    share: SUBSET_QUOTE_SHARE,
+    floor,
+  })
   if (fills === null) {
     return { kind: 'unexplained', gap }
   }
