@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.139.21] - 2026-12-05
+
+### Fixed
+
+- Multi-pair Combo bots finish starting and unlock while their new deals are still being opened, instead of staying locked when the balance cannot cover them
+
 ## [1.139.20] - 2026-12-05
 
 ### Fixed
