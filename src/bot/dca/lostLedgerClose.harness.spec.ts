@@ -318,7 +318,7 @@ describe('closeDeal lost-ledger reconciliation (spec 024, issue #716)', () => {
     expect(nulls.deal.profit.total).to.be.closeTo(-2.263957, 1e-6)
   })
 
-  it('§4.3 an add-funds (ROA) fill only moves the side it credited', async () => {
+  it('spec 370 §1.1.2: an add-funds (ROA) fill moves both sides; its cost is already in initialBalances', async () => {
     // ROA fills move `initialBalances` as well (dcaHelper L7424-7439), so the
     // quote they were paid for must NOT be subtracted again here — doing so
     // understates the ledger by the whole added amount.
@@ -364,10 +364,11 @@ describe('closeDeal lost-ledger reconciliation (spec 024, issue #716)', () => {
       avgPrice: 0.05,
       initialBalances: { base: 0, quote: 125 },
     })
-    // Pre-close ledger {1500, 75}; close adds (-1500, +90) -> {0, 165}.
-    // total = 165 - 125 = 40. Treating the ROA like a normal buy would
-    // subtract its 25 quote twice and book 15.
-    expect(deal.currentBalances.quote).to.be.closeTo(165, 1e-6)
-    expect(deal.profit.total).to.be.closeTo(40, 1e-6)
+    // initialBalances.quote 125 already holds the 25 the addition cost.
+    // Pre-close ledger {1500, 50}; close adds (-1500, +90) -> {0, 140}.
+    // total = 140 - 125 = 15: 1500 bought for 75, sold for 90. Moving only
+    // the ROA's credited side (superseded spec 024 §4.3) booked 40.
+    expect(deal.currentBalances.quote).to.be.closeTo(140, 1e-6)
+    expect(deal.profit.total).to.be.closeTo(15, 1e-6)
   })
 })

@@ -164,13 +164,42 @@ describe('spec 367: ledgerReplay (pure)', () => {
     expect(isLedgerRow({ ...BO, typeOrder: 'br' })).to.equal(false)
     expect(isLedgerRow({ ...BO, executedQty: '0' })).to.equal(false)
   })
+})
 
-  it('ledgerFromFills keeps spec 024: an ROA id moves only the credited side', () => {
-    const roa = row('D-ROA-367', 'dealRegular', 'BUY', '2', '10', 4)
-    const buy = row('D-RO-367e', 'dealRegular', 'BUY', '2', '10', 5)
-    expect(ledgerFromFills({ base: 0, quote: 100 }, [roa, buy])).to.deep.equal({
-      base: 4,
-      quote: 80,
+/**
+ * Spec `370`: `initialBalances` already holds a deal's added funds, so an
+ * add-funds fill moves the ledger on both sides like any other fill, which is
+ * what `updateDealBalances` keeps in `currentBalances`. Spec `024` §4.3's
+ * credited-side-only reading counted the addition twice.
+ */
+describe('spec 370: add-funds rows move both sides', () => {
+  it('§2.3 a short with added coins rebuilds to the ledger the bot keeps', () => {
+    const bo = row('D-BO-370', 'dealStart', 'SELL', '6.49290291', '3.7211', 1)
+    const add = row('D-ROA-370', 'dealRegular', 'SELL', '818.10741703', '3.7164', 2, {
+      addFundsId: 'add-370',
     })
+    const got = ledgerFromFills({ base: 824.60031994, quote: 0 }, [bo, add])
+    expect(got.base).to.be.closeTo(0, 1e-9)
+    expect(got.quote).to.equal(3064.575145668693)
+  })
+
+  it('§1.1.1 a long with an added BUY pays for it in quote', () => {
+    const add = row('D-ROA-370b', 'dealRegular', 'BUY', '2', '10', 4, {
+      addFundsId: 'add-370b',
+    })
+    const buy = row('D-RO-370e', 'dealRegular', 'BUY', '2', '10', 5)
+    // initial quote 100 already includes the 20 the addition cost
+    expect(ledgerFromFills({ base: 0, quote: 100 }, [add, buy])).to.deep.equal({
+      base: 4,
+      quote: 60,
+    })
+  })
+
+  it('§1.1.2 the spec 367 check reads a healthy deal with added funds as agreeing', () => {
+    const add = { ...SO_1, clientOrderId: 'D-ROA-370c', addFundsId: 'add-370c' }
+    const r = findUnbookedEntryFills(
+      input(booked(BO, add, SO_2), [BO, add, SO_2]),
+    )
+    expect(r.kind).to.equal('agrees')
   })
 })

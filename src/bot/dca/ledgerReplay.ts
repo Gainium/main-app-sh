@@ -6,8 +6,9 @@
  *
  *   currentBalances = initialBalances + Σ signed fills of the deal's rows
  *
- * with add-funds rows moving only the side they credited (they move
- * `initialBalances` too) and `br` / `rebalance` / `funding` rows outside it.
+ * with every row moving both sides, add-funds rows included (the addition is
+ * already in `initialBalances`, as `updateDealBalances` keeps it: spec `370`),
+ * and `br` / `rebalance` / `funding` rows outside it.
  * Spec `024` rebuilds a LOST ledger from that identity at close. Spec `367`
  * uses the same arithmetic on load to find safety-order fills that were
  * written FILLED and never booked, because the process stopped in between.
@@ -26,10 +27,6 @@ export type LedgerRow = ExecutableOrderRow & {
   addFundsId?: string | null
 }
 
-/** Spec `024`'s reading of an add-funds row: `ROA` in the client order id. */
-export const isRoaClientOrderId = (o: LedgerRow): boolean =>
-  o.clientOrderId.indexOf('ROA') !== -1
-
 const BUY = 'BUY'
 const OUTSIDE_LEDGER = new Set(['br', 'rebalance', 'funding'])
 
@@ -42,7 +39,7 @@ export const isLedgerRow = (o: LedgerRow): boolean =>
   !OUTSIDE_LEDGER.has(`${o.typeOrder ?? ''}`) &&
   executedFillQty(o) > 0
 
-/** Signed move of one non-add-funds fill on the ledger. */
+/** Signed move of one fill on the ledger. */
 export const signedFill = (o: LedgerRow): LedgerBalances => {
   const q = executedFillQty(o)
   const buy = o.side === BUY
@@ -50,33 +47,19 @@ export const signedFill = (o: LedgerRow): LedgerBalances => {
 }
 
 /**
- * Spec `024`'s rebuild: `initial` plus every row. An add-funds row moves only
- * the side it credited. The arithmetic and its order are kept exactly, so a
- * close that rebuilds books the same figure to the last decimal. `isAddFunds`
- * defaults to spec `024`'s own reading (the id); a caller that can read the
- * row's `addFundsId` instead passes that (spec `033`: the id alone misreads an
- * OKX safety order now and then).
+ * Spec `024`'s rebuild: `initial` plus the signed fill of every row, in order.
+ * Add-funds rows move both sides like any fill: `initial` already holds the
+ * added funds, so moving only the credited side counted them twice (spec
+ * `370`, superseding spec `024` §4.3).
  */
 export const ledgerFromFills = (
   initial: LedgerBalances,
   rows: LedgerRow[],
-  isAddFunds: (o: LedgerRow) => boolean = isRoaClientOrderId,
 ): LedgerBalances =>
   rows.reduce(
     (acc, o) => {
-      const oQty = executedFillQty(o)
-      const oPrice = +o.price
-      const roa = isAddFunds(o)
-      const buy = o.side === BUY
-      return roa
-        ? {
-            base: acc.base + oQty * (buy ? 1 : 0),
-            quote: acc.quote + oQty * oPrice * (buy ? 0 : 1),
-          }
-        : {
-            base: acc.base + oQty * (buy ? 1 : -1),
-            quote: acc.quote + oQty * oPrice * (buy ? -1 : 1),
-          }
+      const m = signedFill(o)
+      return { base: acc.base + m.base, quote: acc.quote + m.quote }
     },
     { base: initial.base, quote: initial.quote },
   )
@@ -178,11 +161,7 @@ export const findUnbookedEntryFills = <
   if (!sides.every(Number.isFinite)) {
     return { kind: 'agrees' }
   }
-  const rebuilt = ledgerFromFills(
-    initial,
-    rows.filter(isLedgerRow),
-    carriesAddFundsId,
-  )
+  const rebuilt = ledgerFromFills(initial, rows.filter(isLedgerRow))
   const gap = {
     base: rebuilt.base - ledger.base,
     quote: rebuilt.quote - ledger.quote,

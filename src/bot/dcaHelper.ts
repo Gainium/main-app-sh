@@ -5222,9 +5222,9 @@ function createDCABotHelper<
               (o) => !closedTp.has(o.clientOrderId) && executedFillQty(o) > 0,
             )
             if (replay.length) {
-              // Add-funds fills move `initialBalances` too — see the `roa`
-              // branch of `processFilledOrder` — so only the side they
-              // credited belongs on the ledger. Shared with spec `367`.
+              // Every fill, add-funds included, moves both sides: the added
+              // funds are already in `initialBalances` (spec `370`). Shared
+              // with spec `367`.
               const rebuilt = ledgerFromFills(
                 findDeal.deal.initialBalances,
                 replay,
