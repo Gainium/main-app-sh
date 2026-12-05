@@ -4,6 +4,7 @@ import {
   closeCancelRefusedMessage,
   exchangeInfoMissingStopMessage,
   startFailedMessage,
+  userFeeMissingStopMessage,
 } from './userNotice'
 import type { StartContext, StartOutcome } from './startHooks'
 import { isKeyPermissionRefusal } from './authGuard'
@@ -3230,11 +3231,31 @@ function createBotHelper<
             }
           }
         }
-        if (this.pairsNotFound.size) {
-          this.handleWarn(`Exchange info not found. Bot will stop`)
+        // Spec 366: once the book is swept the grid is placed again, and that
+        // needs the pair's trading rules and this connection's fee for it.
+        // Without either, `swapAssets` skipped silently and the bot showed as
+        // running with no orders. A service restart keeps its resting grid,
+        // so it is not checked here. A miss is re-read past the cache first.
+        let feeMissing = false
+        if (bookSwept && this.data && !this.pairsNotFound.size) {
+          const { pair } = this.data.settings
+          if (await this.confirmPairMissing(pair)) {
+            this.pairsNotFound.add(pair)
+          } else if (await this.confirmUserFeeMissing(pair)) {
+            feeMissing = true
+          }
+        }
+        if (this.pairsNotFound.size || feeMissing) {
+          this.handleWarn(
+            feeMissing
+              ? `User fee not found. Bot will stop`
+              : `Exchange info not found. Bot will stop`,
+          )
           // The bot stops here — on a service restart too — so say why.
           await this.reportUserRefusal(
-            exchangeInfoMissingStopMessage([...this.pairsNotFound]),
+            this.pairsNotFound.size || !this.data
+              ? exchangeInfoMissingStopMessage([...this.pairsNotFound])
+              : userFeeMissingStopMessage(this.data.settings.pair),
           )
           this.ignoreErrors = true
           this.serviceRestart = false

@@ -96,6 +96,16 @@ class Base {
   async getExchangeInfo() {
     return { maxOrders: 100 }
   }
+  async getUserFee() {
+    return { maker: 0.001, taker: 0.001 }
+  }
+  // Spec 366: start() confirms the pair's rules and fee before the grid.
+  async confirmPairMissing() {
+    return !(await this.getExchangeInfo())
+  }
+  async confirmUserFeeMissing() {
+    return !(await this.getUserFee())
+  }
   async getActiveOrders() {
     return 0
   }

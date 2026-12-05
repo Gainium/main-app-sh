@@ -4493,6 +4493,32 @@ class MainBot<T extends IMainBot> {
     return true
   }
 
+  /**
+   * Authoritative "does this connection have no fee for the pair?" check, the
+   * fee-side twin of {@link MainBot#confirmPairMissing}.
+   *
+   * Fee rows are written per connection from the venue's own fee list, so a
+   * pair the venue does not offer on this account (a regional host) has none.
+   * A single read can also miss transiently (cold cache, a DB read timing out
+   * on a resume herd), so retries bypass the cache and back off before the
+   * miss is believed.
+   */
+  async confirmUserFeeMissing(
+    symbol: string,
+    attempts = 3,
+    delayMs = 500,
+  ): Promise<boolean> {
+    for (let i = 0; i < attempts; i++) {
+      if (await this.getUserFee(symbol, i > 0)) {
+        return false
+      }
+      if (i < attempts - 1) {
+        await utils.sleep(delayMs)
+      }
+    }
+    return true
+  }
+
   public async unsubscribeFromExchangeInfo(symbol: string) {
     return await this.sharedData.unsubscribeFromExchange(
       removePaperFormExchangeName(this.data?.exchange ?? ExchangeEnum.binance),

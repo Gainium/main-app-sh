@@ -125,6 +125,14 @@ const makeBot = (opts: {
     async getUserFee() {
       return { maker: 0.0002, taker: 0.00055 }
     }
+    // Spec 366: start() confirms both before placing the grid; run the real
+    // MainBot retry over the stubs above.
+    confirmPairMissing(s: string) {
+      return (MainBot.prototype as any).confirmPairMissing.call(this, s)
+    }
+    confirmUserFeeMissing(s: string) {
+      return (MainBot.prototype as any).confirmUserFeeMissing.call(this, s)
+    }
     async getLatestPrice() {
       return PRICE
     }

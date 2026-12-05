@@ -52,6 +52,7 @@ import {
   startFailedMessage,
   stopFailedMessage,
   stoppingNoticeMessage,
+  userFeeMissingStopMessage,
 } from './userNotice'
 import {
   reportBotNotLoaded,
@@ -497,6 +498,8 @@ describe('user-initiated actions are answered, not only logged', () => {
       bot.fillExchangeInfo = async () => {
         bot.pairsNotFound = new Set([PAIR])
       }
+      bot.confirmPairMissing = async () => false
+      bot.confirmUserFeeMissing = async () => false
       bot.loadOrders = async () => undefined
       bot.getUserFees = async () => undefined
       bot.generateGrids = async () => undefined
@@ -512,6 +515,126 @@ describe('user-initiated actions are answered, not only logged', () => {
       expect(seen.refusals.map((r) => r.reason)).to.deep.equal([
         exchangeInfoMissingStopMessage([PAIR]),
       ])
+    })
+  })
+
+  // Spec 366: a grid whose pair has trading rules but no fee on the user's
+  // connection used to skip `swapAssets` silently and stay "open" with no
+  // orders. It must stop and say why; a cold-cache miss must not stop it.
+  describe('2b. grid start() with no fee for the pair on the connection', () => {
+    const gridWithFee = (
+      seen: Seen,
+      feeReads: (undefined | { maker: number; taker: number })[],
+    ) => {
+      const Grid = createGrid(makeBase(seen))
+      const bot: any = new Grid()
+      const calls = { stopped: 0, swapped: 0, feeForces: [] as boolean[] }
+      bot.botType = BotType.grid
+      bot.serviceRestart = false
+      bot.startMethod = () => '1'
+      bot.endMethod = () => undefined
+      bot.clearClassProperties = () => undefined
+      bot.handleErrors = (m: string) => seen.errors.push(m)
+      bot.handleLog = () => undefined
+      bot.handleWarn = () => undefined
+      bot.handleDebug = () => undefined
+      bot.loadData = async () => false
+      bot.data = {
+        status: BotStatusEnum.closed,
+        haveStarted: true,
+        settings: { pair: PAIR, levels: 10 },
+        workingShift: [],
+      }
+      bot.startPriceTimer = () => undefined
+      bot.startConsumerHeartbeat = () => undefined
+      bot.checkPriceToStart = async () => true
+      bot.fillExchangeInfo = async () => undefined
+      bot.loadOrders = async () => undefined
+      bot.getUserFees = async () => undefined
+      bot.generateGrids = async () => undefined
+      bot.avgPrice = () => undefined
+      bot.cancelAllOrder = async () => undefined
+      bot.updateData = async () => undefined
+      bot.emit = () => undefined
+      bot.getActiveOrders = async () => 0
+      bot.refuseStartBelowMinimumBudget = async () => false
+      bot.getExchangeInfo = async () => EXCHANGE_INFO
+      // A MainBot class field; the fake base does not carry it.
+      bot.pairsNotFound = new Set()
+      bot.getOrdersByStatusAndDealId = () => []
+      bot.trimWorkingShift = (w: unknown) => w
+      bot.getWorkingTimeNumber = () => 0
+      // The real retry loop runs, over a scripted fee store, without sleeping.
+      bot.getUserFee = async (_s: string, force = false) => {
+        calls.feeForces.push(force)
+        return feeReads.shift()
+      }
+      bot.confirmPairMissing = async () => false
+      bot.confirmUserFeeMissing = async (s: string) => {
+        for (let i = 0; i < 3; i++) {
+          if (await bot.getUserFee(s, i > 0)) {
+            return false
+          }
+        }
+        return true
+      }
+      bot.swapAssets = async () => {
+        calls.swapped++
+      }
+      bot.stop = async () => {
+        calls.stopped++
+      }
+      return { bot, calls }
+    }
+
+    it('§2.1 stops the bot and tells the user the pair is unavailable', async () => {
+      const seen = newSeen()
+      const { bot, calls } = gridWithFee(seen, [])
+      await bot.start()
+      expect(calls.stopped).to.equal(1)
+      expect(calls.swapped).to.equal(0)
+      expect(bot.data.status).to.equal(BotStatusEnum.closed)
+      expect(seen.refusals.map((r) => r.reason)).to.deep.equal([
+        userFeeMissingStopMessage(PAIR),
+      ])
+      // §2.2 the miss is re-read past the cache before it is believed
+      expect(calls.feeForces).to.deep.equal([false, true, true])
+    })
+
+    it('§2.2 a cold-cache miss that a forced read fills does not stop the bot', async () => {
+      const seen = newSeen()
+      const { bot, calls } = gridWithFee(seen, [
+        undefined,
+        { maker: 0.001, taker: 0.001 },
+      ])
+      await bot.start()
+      expect(calls.stopped).to.equal(0)
+      expect(calls.swapped).to.equal(1)
+      expect(bot.data.status).to.equal(BotStatusEnum.open)
+      expect(seen.refusals).to.have.length(0)
+    })
+
+    it('§2.3 pair and fee available: the grid is placed as before', async () => {
+      const seen = newSeen()
+      const { bot, calls } = gridWithFee(seen, [{ maker: 0.001, taker: 0.001 }])
+      await bot.start()
+      expect(calls.stopped).to.equal(0)
+      expect(calls.swapped).to.equal(1)
+      expect(bot.data.status).to.equal(BotStatusEnum.open)
+      expect(seen.refusals).to.have.length(0)
+      expect(calls.feeForces).to.deep.equal([false])
+    })
+
+    it('§2.4 a service restart keeps its resting grid and is not checked', async () => {
+      const seen = newSeen()
+      const { bot, calls } = gridWithFee(seen, [])
+      bot.serviceRestart = true
+      bot.data.lastBalanceChange = 1
+      await bot.start()
+      expect(calls.stopped).to.equal(0)
+      expect(calls.swapped).to.equal(1)
+      expect(calls.feeForces).to.deep.equal([])
+      expect(seen.refusals).to.have.length(0)
     })
   })
 

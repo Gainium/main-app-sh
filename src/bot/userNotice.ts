@@ -79,6 +79,9 @@ export const stopFailedMessage = (err: string) =>
 export const exchangeInfoMissingStopMessage = (pairs: string[]) =>
   `The bot was stopped: the exchange did not return trading rules for ${pairs.join(', ')}, so it cannot trade ${pairs.length > 1 ? 'these pairs' : 'this pair'}. The pair may be delisted or temporarily unavailable - start the bot again later.`
 
+export const userFeeMissingStopMessage = (pair: string) =>
+  `The bot was stopped: ${pair} is not available on your exchange connection (the exchange returned no trading fee for it on this account), so the bot cannot place its orders. Check that the pair can be traded on your exchange account or region, then start the bot again.`
+
 export const exchangeInfoMissingPairRemovedMessage = (pair: string) =>
   `${pair} was removed from the bot's pairs: the exchange did not return trading rules for it. The pair may be delisted or temporarily unavailable.`
 
