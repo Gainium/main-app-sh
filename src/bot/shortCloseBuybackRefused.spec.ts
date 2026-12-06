@@ -403,3 +403,60 @@ describe('profit-in-base spot SHORT closed by a partial buy-back (spec 375)', ()
     expect(warnings).to.deep.equal([])
   })
 })
+
+/**
+ * Spec `382`. A quote-profit spot SHORT whose take profit adaptive close cut
+ * to the free quote (`acBefore` → `acAfter`) and FILLED. What it left owed is
+ * under the venue's order-value minimum, so no remainder sweep is sent and
+ * the spec 369 check above never ran: the deal closed silently with those
+ * coins still short on the account.
+ */
+describe('quote-profit spot SHORT closed by a take profit cut to the free quote (spec 382)', () => {
+  before(loadHelper)
+
+  /** 3930 sold, 2930 bought back: 1000 owed, 1000 × 0.004249 ≈ 4.25 < 5 USDT. */
+  const OWED = 1000
+  const CUT = {
+    ...row('D-TP-close', 'BUY', 'dealTP', 'FILLED', '0.00413', '2930'),
+    acBefore: 3930,
+    acAfter: 2930,
+  }
+
+  it('§4.1 the coins left under the minimum are stamped and reported when the quote cannot pay', async () => {
+    const { bot, deal, sent, sets, saved, warnings } = makeShortBot({
+      answer: 'refused',
+    })
+    await bot.closeDeal(BOT_ID, DEAL_ID, { ...CUT })
+    expect(deal.status).to.equal('closed')
+    // Under the venue minimum: no sweep is sent, as before.
+    expect(sent).to.deep.equal([])
+    expect(stamped(saved, sets)).to.deep.equal([OWED])
+    expect(deal.unsoldBase).to.equal(OWED)
+    expect(warnings).to.have.length(1)
+    expect(warnings[0]).to.contain(`${OWED} ALT not bought back`)
+    expect(warnings[0]).to.contain('USDT free')
+    expect(flagged(sets)).to.equal(false)
+  })
+
+  it('§4.2 a quote balance that covers the rest stamps nothing', async () => {
+    const { bot, deal, sets, saved, warnings } = makeShortBot({
+      answer: 'refused',
+      free: 100,
+    })
+    await bot.closeDeal(BOT_ID, DEAL_ID, { ...CUT })
+    expect(deal.status).to.equal('closed')
+    expect(stamped(saved, sets)).to.deep.equal([])
+    expect(warnings).to.deep.equal([])
+  })
+
+  it('§4.3 the same remainder after a take profit that was not cut stays unreported', async () => {
+    const { bot, deal, sets, saved, warnings } = makeShortBot({
+      answer: 'refused',
+    })
+    const { acBefore: _b, acAfter: _a, ...uncut } = CUT
+    await bot.closeDeal(BOT_ID, DEAL_ID, uncut)
+    expect(deal.status).to.equal('closed')
+    expect(stamped(saved, sets)).to.deep.equal([])
+    expect(warnings).to.deep.equal([])
+  })
+})

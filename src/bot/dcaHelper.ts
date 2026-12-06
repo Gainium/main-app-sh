@@ -5214,15 +5214,18 @@ function createDCABotHelper<
           const sweepEd = await this.getExchangeInfo(
             findDeal.deal.symbol.symbol,
           )
-          if (
+          const remainderOverBaseMin =
             !profitBase &&
             // A lost ledger is rebuilt below before the remainder is measured;
             // leave that case to the path that rebuilds it.
             Number.isFinite(preLedger?.quote) &&
             Number.isFinite(preRemainder) &&
             !(preLedger.base === 0 && preLedger.quote === 0) &&
+            !!sweepEd &&
+            preRemainder > sweepEd.baseAsset.minAmount
+          if (
+            remainderOverBaseMin &&
             sweepEd &&
-            preRemainder > sweepEd.baseAsset.minAmount &&
             // Spec `162`: a reduce-only close, held to the value minimum only
             // where the venue applies it to closes.
             preRemainder * findDeal.deal.avgPrice >
@@ -5382,6 +5385,34 @@ function createDCABotHelper<
                 unsoldBase = unbought
                 unaffordableShort = { need, free }
               }
+            }
+          } else if (
+            // Spec `382`. A quote-profit spot SHORT whose take profit adaptive
+            // close cut to the free quote (`acBefore` → `acAfter`): what it
+            // left owed is under the venue's order-value minimum, so no sweep
+            // is sent above and nothing can buy it back. Those coins stay
+            // short on the account; stamp and report them as spec `369` does
+            // when the account cannot pay for them. A take profit that was
+            // not cut leaves only rounding dust here and is not reported.
+            remainderOverBaseMin &&
+            sweepEd &&
+            !this.isLong &&
+            !this.futures &&
+            !this.combo &&
+            Number(tpOrder.acAfter) < Number(tpOrder.acBefore)
+          ) {
+            const free = Number(
+              (await this.closeSweepBaseBalance(sweepEd.quoteAsset.name))?.free,
+            )
+            const need =
+              preRemainder *
+              (await this.getLatestPrice(findDeal.deal.symbol.symbol))
+            if (Number.isFinite(free) && free < need) {
+              this.handleLog(
+                `Deal ${dealId}: ${preRemainder} ${findDeal.deal.symbol.baseAsset} of the short left under the order minimum after a take profit cut to the free quote, ${free} ${sweepEd.quoteAsset.name} free of ${need} needed`,
+              )
+              unsoldBase = preRemainder
+              unaffordableShort = { need, free }
             }
           }
           // Spec `375` §1.2. A profit-in-base spot SHORT is never swept (its
