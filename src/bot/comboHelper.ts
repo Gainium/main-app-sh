@@ -139,6 +139,7 @@ import {
 } from './combo/gridShortfallHold'
 import { unsettledClosingRows } from './combo/closeSettle'
 import { orderPassedLevels } from './combo/passedLevelOrder'
+import { isMarketBeyondMinigridRange } from './priceBandReprice'
 import { gridFeeNettedIntoProfit } from './combo/gridFeeNetted'
 import type { NettedFeeRow } from './combo/gridFeeNetted'
 import {
@@ -1916,6 +1917,29 @@ function createComboBotHelper<
       const closedId = `${minigrid.schema._id}`
       await this.cancelOrdersOfClosedMinigrid(closedId)
       this.scheduleClosedMinigridSweep(closedId)
+    }
+    /**
+     * Is this grid order an entry of a minigrid the market has left more than
+     * one grid step behind? Such a level is not moved to the market when a
+     * venue price band refuses it (spec 388). An unknown minigrid is not held.
+     */
+    protected override isBeyondGridRange(
+      order: Order,
+      market: number,
+    ): boolean {
+      const settings = this.getMinigrid(order.minigridId)?.schema.settings
+      if (!settings) {
+        return false
+      }
+      return isMarketBeyondMinigridRange({
+        side: order.side === 'BUY' ? 'BUY' : 'SELL',
+        isLong: this.isLong,
+        market,
+        level: Number(order.origPrice) || Number(order.price),
+        lowPrice: +settings.lowPrice,
+        topPrice: +settings.topPrice,
+        levels: +settings.levels,
+      })
     }
     /**
      * A grid order of a closed minigrid whose accepted cancel is still answered

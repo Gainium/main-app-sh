@@ -2917,6 +2917,15 @@ class MainBot<T extends IMainBot> {
     )
   }
 
+  /**
+   * Is `order` an entry of a combo minigrid the market has left more than one
+   * grid step behind? Overridden by the combo engine; the base has no
+   * minigrids, so nothing is outside one.
+   */
+  protected isBeyondGridRange(_order: Order, _market: number): boolean {
+    return false
+  }
+
   /** Should a level held past the ladder still be held at `market`? */
   protected stillHeldPastLadder(
     order: Order,
@@ -12097,7 +12106,20 @@ class MainBot<T extends IMainBot> {
                 await this.holdPastLadder(order, 'beyondLadder', market)
                 heldPastLadderAt = market
               }
-              const target = heldPastLadderAt !== undefined ? null : priceBandRepriceTarget({
+              // A combo grid entry whose whole minigrid the market has left
+              // behind is not moved to the market either: it is a stale
+              // level, not one the price just ran through. The refusal stays
+              // the non-erroring `Order price` and the minigrid waits for the
+              // price to come back to its range. Exits still re-price.
+              const beyondGridRange =
+                order.typeOrder === TypeOrderEnum.dealGrid &&
+                this.isBeyondGridRange(order, market)
+              if (beyondGridRange) {
+                this.handleLog(
+                  `Order ${order.clientOrderId} ${order.side} ${order.price} refused on price band, market ${market} is outside its minigrid ${order.minigridId}'s range. Not moved to the market`,
+                )
+              }
+              const target = heldPastLadderAt !== undefined || beyondGridRange ? null : priceBandRepriceTarget({
                 side: order.side === 'BUY' ? 'BUY' : 'SELL',
                 price: +order.price,
                 market,

@@ -178,3 +178,47 @@ export function isBelowMinNotionalRefusal(reason: unknown): boolean {
   const text = `${reason ?? ''}`.toLowerCase()
   return notionalReasons.some((r) => text.includes(r.toLowerCase()))
 }
+
+/**
+ * Is `side` the side that opens exposure for a combo deal of this direction,
+ * and is the market more than one grid step outside the minigrid's range on
+ * that side (a long's buy below the range, a short's sell above it)?
+ *
+ * A minigrid whose levels all traded and that the market then left far behind
+ * still regenerates its ladder on every load and sends the level nearest the
+ * market. On a venue with a limit-price band that level is refused, and the
+ * band re-price above would move it to today's market: a months-old entry
+ * tens of percent away fills at a price the grid never asked for. Past the
+ * range by more than a step, an entry is not re-priced; the minigrid waits
+ * for the price to come back. An exit (a short's buy-back below the range, a
+ * long's sell above it) closes exposure the deal holds and is still re-priced
+ * (spec 246). Arithmetic step, as the minigrid builds its levels. Unknown or
+ * invalid settings: false (not held, behaviour unchanged).
+ */
+export function isMarketBeyondMinigridRange(input: {
+  side: PriceBandSide
+  isLong: boolean
+  market: number
+  level: number
+  lowPrice: number
+  topPrice: number
+  levels: number
+}): boolean {
+  const { side, isLong, market, level, lowPrice, topPrice, levels } = input
+  if ((side === 'BUY') !== isLong) {
+    return false
+  }
+  if (
+    ![market, lowPrice, topPrice, levels].every(
+      (v) => Number.isFinite(v) && v > 0,
+    ) ||
+    topPrice <= lowPrice
+  ) {
+    return false
+  }
+  const step = (topPrice - lowPrice) / levels
+  const lvl = Number.isFinite(level) && level > 0 ? level : undefined
+  return side === 'BUY'
+    ? market < Math.min(lowPrice, lvl ?? lowPrice) - step
+    : market > Math.max(topPrice, lvl ?? topPrice) + step
+}
