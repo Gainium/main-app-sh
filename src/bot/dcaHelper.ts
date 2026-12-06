@@ -830,6 +830,20 @@ const slCloseBackoff = new RetryBackoff({
 })
 
 /**
+ * Spec 380. A close Hyperliquid refused for being under its $10 minimum is
+ * asked again once a minute, flat: the refusal turns on the price and on the
+ * other deals sharing the position, both of which can change at any time, and
+ * a stop loss must not wait a growing ladder out. The hour of memory is the
+ * run the user is told about once.
+ */
+const minValueCloseBackoff = new RetryBackoff({
+  namespace: 'hmv',
+  minMs: 60 * 1000,
+  maxMs: 60 * 1000,
+  memoryMs: 60 * 60 * 1000,
+})
+
+/**
  * How often a deal that reached its take profit and failed to close may ask the
  * venue whether it still holds the position (spec 005 / issue #630).
  *
@@ -2545,6 +2559,69 @@ function createDCABotHelper<
           }),
         )
       }
+    }
+
+    /**
+     * Spec 380. Is this refusal Hyperliquid's $10 order minimum, on a futures
+     * close? Such a close is refused only while it is under $10 AND part of a
+     * larger venue position (spec 163); a price move or the other deals on the
+     * pair closing changes the answer, so the deal is kept managed and the
+     * close asked again rather than the bot stopped.
+     */
+    protected isMinValueRefusalToRetry(reason: string) {
+      return (
+        !!this.futures &&
+        closesWholePositionOnlyBelowMinimum(this.data?.exchange) &&
+        this.isNotionalReason(reason)
+      )
+    }
+
+    /**
+     * Spec 380. Release a deal whose close Hyperliquid refused under its $10
+     * minimum, so it keeps being managed: record the refusal in
+     * `minValueCloseBackoff`, which `checkDealsStopLoss` asks before it fires
+     * again, and release the in-memory `closeBySl` / `notCheckSl` latch that
+     * otherwise kept the stop loss off until a worker restart. A trailing level
+     * the refusal disarmed is swapped for whatever stop loss the deal still
+     * has, as spec 049's floor does. A take-profit close is released by
+     * `releaseRefusedTpLevelClose`.
+     */
+    protected async releaseMinValueRefusedClose(
+      dealId: string,
+      reason: string,
+      trailingDisarmed: boolean,
+    ) {
+      const live = this.getDeal(dealId)
+      if (!live || live.deal.status !== DCADealStatusEnum.open) {
+        return
+      }
+      const state = await minValueCloseBackoff.record(
+        [this.botId, dealId],
+        reason,
+      )
+      if (trailingDisarmed) {
+        this.dealsForStopLoss.delete(dealId)
+        await this.setDealForStopLoss(live)
+      }
+      if (!live.closeBySl && !live.notCheckSl) {
+        return
+      }
+      live.closeBySl = false
+      live.notCheckSl = false
+      // Spec 375 §1.5's marker: the invariant sentinel tells a stop loss
+      // waiting on its retry from one whose retry never ran.
+      const slRefusedAt = {
+        at: Date.now(),
+        next: state.until,
+        attempt: state.attempt,
+      }
+      live.deal.slRefusedAt = slRefusedAt
+      this.saveDeal(live, { slRefusedAt }, false)
+      this.handleLog(
+        `Deal ${dealId} close refused under Hyperliquid's $10 minimum (${reason}) — released closeBySl; stop loss stays armed, next attempt after ${new Date(
+          state.until,
+        ).toISOString()} (attempt ${state.attempt})`,
+      )
     }
 
     /** The deal's own resting take profit(s), reduce-funds orders excluded. */
@@ -11363,33 +11440,58 @@ function createDCABotHelper<
                           ),
                         )
                       }
-                      this.handleOrderErrors(
-                        heldAgainstMessage ?? sharedRefusal ?? result,
-                        {
-                          symbol: symbol.pair,
-                          orderId: '0',
-                          clientOrderId: tpOrder.newClientOrderId,
-                          transactTime: +new Date(),
-                          updateTime: +new Date(),
-                          price: `${tpOrder.price}`,
-                          origQty: `${tpOrder.qty}`,
-                          executedQty: '0',
-                          cummulativeQuoteQty: '0',
-                          status: 'CANCELED',
-                          type: 'MARKET',
-                          side: tpOrder.side,
-                          quoteAsset: symbol.quoteAsset.name,
-                          baseAsset: symbol.baseAsset.name,
-                          typeOrder: tpOrder.type,
-                          exchange: this.data.exchange,
-                          exchangeUUID: this.data.exchangeUUID,
-                          botId: this.botId,
-                          userId: this.userId,
-                          origPrice: `${tpOrder.price}`,
-                        },
-                        'limitOrders()',
-                        `Send new order request ${tpOrder.newClientOrderId}, qty ${tpOrder.qty}, price ${tpOrder.price}, side ${tpOrder.side}`,
-                      )
+                      // Spec 380: under Hyperliquid's $10 minimum the close
+                      // waits for the price or the shared position to change.
+                      // The deal stays managed (`releaseMinValueRefusedClose`
+                      // below), so the bot is not put in error, and the user
+                      // hears about it once per run, not once a minute.
+                      const minValueRefusal =
+                        !heldAgainstMessage &&
+                        this.isMinValueRefusalToRetry(`${result}`)
+                      // A close the user asked for is always answered.
+                      const minValueReported =
+                        minValueRefusal &&
+                        (closeTrigger === DCACloseTriggerEnum.sl ||
+                          closeTrigger === DCACloseTriggerEnum.trailing ||
+                          closeTrigger === DCACloseTriggerEnum.tp) &&
+                        !!(await minValueCloseBackoff.peek([
+                          this.botId,
+                          `${dealId}`,
+                        ]))
+                      if (minValueReported) {
+                        this.handleLog(
+                          `Deal ${dealId} close still under Hyperliquid's $10 minimum (${result}), already reported`,
+                        )
+                      } else {
+                        this.handleOrderErrors(
+                          heldAgainstMessage ?? sharedRefusal ?? result,
+                          {
+                            symbol: symbol.pair,
+                            orderId: '0',
+                            clientOrderId: tpOrder.newClientOrderId,
+                            transactTime: +new Date(),
+                            updateTime: +new Date(),
+                            price: `${tpOrder.price}`,
+                            origQty: `${tpOrder.qty}`,
+                            executedQty: '0',
+                            cummulativeQuoteQty: '0',
+                            status: 'CANCELED',
+                            type: 'MARKET',
+                            side: tpOrder.side,
+                            quoteAsset: symbol.quoteAsset.name,
+                            baseAsset: symbol.baseAsset.name,
+                            typeOrder: tpOrder.type,
+                            exchange: this.data.exchange,
+                            exchangeUUID: this.data.exchangeUUID,
+                            botId: this.botId,
+                            userId: this.userId,
+                            origPrice: `${tpOrder.price}`,
+                          },
+                          'limitOrders()',
+                          `Send new order request ${tpOrder.newClientOrderId}, qty ${tpOrder.qty}, price ${tpOrder.price}, side ${tpOrder.side}`,
+                          !minValueRefusal,
+                        )
+                      }
                       // Spec 049: the close has terminally failed — the
                       // slippage retry and the position-already-closed branches
                       // both returned before this one. An armed trail left
@@ -11412,7 +11514,9 @@ function createDCABotHelper<
                         `${result}`,
                         closeTrigger,
                       )
-                      if (!retrying && findDeal?.deal.trailingMode) {
+                      const trailingDisarmed =
+                        !retrying && !!findDeal?.deal.trailingMode
+                      if (trailingDisarmed) {
                         await this.disarmTrailing(findDeal)
                       }
                       if (fastClose) {
@@ -11469,6 +11573,13 @@ function createDCABotHelper<
                           `${result}`,
                           closeTrigger,
                         )
+                        if (minValueRefusal) {
+                          await this.releaseMinValueRefusedClose(
+                            dealId,
+                            `${result}`,
+                            trailingDisarmed,
+                          )
+                        }
                       }
                     }
                   } else {
@@ -36284,9 +36395,12 @@ function createDCABotHelper<
         }
         // Spec 375: a stop loss whose buy-back was just refused for balance
         // waits out its retry window instead of firing again every tick.
+        // Spec 380: likewise a close refused under Hyperliquid's minimum.
         if (
           close &&
-          (await slCloseBackoff.check([this.botId, `${dealId}`])).suppressed
+          ((await slCloseBackoff.check([this.botId, `${dealId}`])).suppressed ||
+            (await minValueCloseBackoff.check([this.botId, `${dealId}`]))
+              .suppressed)
         ) {
           continue
         }
