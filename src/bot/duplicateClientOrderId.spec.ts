@@ -36,8 +36,18 @@ const makeOrdersDb = () => {
         if (!(v as Row[]).every((sub) => matches(row, sub))) return false
         continue
       }
-      if (v && typeof v === 'object' && '$ne' in v) {
-        if (row[k] === (v as Row).$ne) return false
+      // `updateOrderOnDb`'s filter for a report carrying a venue id (spec 383).
+      if (k === '$or') {
+        if (!(v as Row[]).some((sub) => matches(row, sub))) return false
+        continue
+      }
+      if (v && typeof v === 'object' && !(v instanceof RegExp)) {
+        const op = v as Row
+        if ('$ne' in op && row[k] === op.$ne) return false
+        if ('$nin' in op && (op.$nin as unknown[]).includes(row[k])) return false
+        if ('$regex' in op && !new RegExp(op.$regex).test(`${row[k] ?? ''}`))
+          return false
+        if ('$lt' in op && !(row[k] < op.$lt)) return false
         continue
       }
       if (row[k] !== v) return false

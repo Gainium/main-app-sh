@@ -175,6 +175,7 @@ import {
   writeOffFillPages,
 } from './venueFillsWriteOff'
 import { isSpentStatus, siblingClientOrderIds } from './clientOrderIdReissue'
+import { orderWriteFilter } from './orderWriteFilter'
 import QtyStepGuard, {
   decimalsToStep,
   deriveAcceptedDecimals,
@@ -1373,6 +1374,15 @@ class MainBot<T extends IMainBot> {
    * id. In memory only, capped by count. Spec `221`.
    */
   protected writtenOffClientOrderIds?: Set<string>
+  /**
+   * Client ids this bot stored CANCELED or EXPIRED with nothing filled. Such
+   * an order leaves {@link MainBot#orders}, but its id is spent: some venues
+   * accept it again as a new order, whose row then stays CANCELED. The
+   * placement loop reads this to give the level a fresh id. Unlike
+   * {@link MainBot#writtenOffClientOrderIds} it does not mean the venue refused
+   * the order. In memory only, capped by count. Spec `383`.
+   */
+  protected spentClientOrderIds?: Set<string>
   /**
    * The coalescer for the burst of placements currently running, or null.
    * Installed by a burst loop around its own orders and removed in that loop's
@@ -3235,6 +3245,28 @@ class MainBot<T extends IMainBot> {
   /** Did this bot write `clientOrderId` off after a venue refusal? Spec 221. */
   isWrittenOffClientOrderId(clientOrderId: string | undefined) {
     return !!clientOrderId && !!this.writtenOffClientOrderIds?.has(clientOrderId)
+  }
+
+  /** Record that `clientOrderId` ended CANCELED or EXPIRED unfilled. Spec 383. */
+  protected noteSpentClientOrderId(clientOrderId: string | undefined) {
+    if (!clientOrderId) {
+      return
+    }
+    // `??=`: a bot built off the prototype has no field initialisers.
+    const ids = (this.spentClientOrderIds ??= new Set())
+    ids.delete(clientOrderId)
+    ids.add(clientOrderId)
+    if (ids.size > writtenOffIdsCap) {
+      const oldest = ids.values().next().value
+      if (oldest !== undefined) {
+        ids.delete(oldest)
+      }
+    }
+  }
+
+  /** Did this bot store `clientOrderId` as CANCELED/EXPIRED unfilled? Spec 383. */
+  isSpentClientOrderId(clientOrderId: string | undefined) {
+    return !!clientOrderId && !!this.spentClientOrderIds?.has(clientOrderId)
   }
 
   /**
@@ -13681,13 +13713,15 @@ class MainBot<T extends IMainBot> {
     delete o._id
     delete o.origQty
     delete o.origPrice
-    const filter: Record<string, unknown> = {
-      clientOrderId: o.clientOrderId,
-      $and: [{ status: { $ne: 'FILLED' } }, { status: { $ne: 'CANCELED' } }],
+    // Spec 383: an order that ended with nothing filled spends its id; and a
+    // row CANCELED unfilled takes a newer venue order reported under that id.
+    if (
+      (o.status === 'CANCELED' || o.status === 'EXPIRED') &&
+      !(+(o.executedQty ?? 0) > 0)
+    ) {
+      this.noteSpentClientOrderId(o.clientOrderId)
     }
-    if (force) {
-      delete filter.$and
-    }
+    const filter = orderWriteFilter(o, force)
     // An order whose in-memory copy has no quarantine must not keep one in the
     // DB. Both paths that clear it — `mergeCommonOrderWithOrder` rebuilding
     // from a successful lookup, and the user-stream converter — produce an

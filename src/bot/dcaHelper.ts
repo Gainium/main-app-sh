@@ -24590,10 +24590,14 @@ function createDCABotHelper<
       }
       const reissued = (this.reissuedClientOrderIds ??= new Map())
       // An id the venue refused is written off and dropped from the map, but
-      // it is as spent as a CANCELED one it still holds. Spec 221.
+      // it is as spent as a CANCELED one it still holds (spec 221); so is one
+      // that ended CANCELED or EXPIRED unfilled and left the map (spec 383).
       const statusOf = (id: string) =>
         this.getOrderFromMap(id)?.status ??
-        (this.isWrittenOffClientOrderId?.(id) ? 'CANCELED' : undefined)
+        (this.isWrittenOffClientOrderId?.(id) ||
+        this.isSpentClientOrderId?.(id)
+          ? 'CANCELED'
+          : undefined)
       const resolution = resolveLevelClientOrderId(
         order.newClientOrderId,
         reissued,
