@@ -25,6 +25,7 @@ import {
   mountTradeSignalParser,
   tradeSignalSummary,
 } from './tradeSignalContract'
+import { mountApiJsonParser } from './apiJsonParser'
 import saveFileHelper, { isInsideUserFiles } from '../utils/files'
 import { checkToken } from '../backtest/utils/token'
 import { ExchangeEnum } from '../../types'
@@ -341,7 +342,7 @@ async function start() {
   // HTML `Bad Request`. Shared with cloud — see the module for why.
   mountTradeSignalParser(app, (message) => logger.warn(message))
 
-  app.use('/', bodyParser.json({ limit: '512kb' }))
+  mountApiJsonParser(app)
 
   // Add health endpoint
   addHealthEndpoint(app)

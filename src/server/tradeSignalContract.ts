@@ -80,7 +80,7 @@ function summaryField(value: unknown, absent: string): string {
 }
 
 /**
- * Mount ahead of the shared `app.use('/', bodyParser.json())` so `/trade_signal`
+ * Mount ahead of the shared `mountApiJsonParser` so `/trade_signal`
  * is parsed here first, with the raw bytes retained. body-parser marks the
  * request as parsed, so the shared mount is then a no-op for these requests
  * rather than a second parse.
