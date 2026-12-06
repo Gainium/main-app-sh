@@ -21,13 +21,18 @@ export const canceledTpRestoreMaxDeferrals = 20
  * Does this cancel report open a restore? Only for a take-profit that went off
  * the book with NOTHING filled (a fill is the partial-take-profit path's) and
  * that this bot did not ask to cancel. Spec 095 §4.1, §4.2.
+ *
+ * A take-profit this bot wrote off after the venue refused it (`refused`) is
+ * not an external cancel either: re-sending it only repeats the refusal.
+ * Spec 381 §1.1.3.
  */
 export const isUnattributedUnfilledTpCancel = (input: {
   executedQty: string | number | null | undefined
   ownCancel: boolean
+  refused?: boolean
   dealId?: string | null
 }) => {
-  if (!input.dealId || input.ownCancel) {
+  if (!input.dealId || input.ownCancel || input.refused) {
     return false
   }
   const executed = Number(input.executedQty)

@@ -344,6 +344,7 @@ import {
   decideCanceledTpRestore,
   isUnattributedUnfilledTpCancel,
 } from './dca/canceledTpRestore'
+import { foldUnderMinimumTpOrders } from './dca/multiTpMinValueFold'
 import {
   dealsClosedByLiquidation,
   liquidationCopyClientOrderId,
@@ -26899,6 +26900,22 @@ function createDCABotHelper<
             )
             return []
           }
+          // Spec `381`: the quantity raise above is spot-only, so on a
+          // futures venue that holds closes to the value minimum a slice under
+          // it would be refused. Fold it into a neighbour instead. Venues with
+          // no close minimum (spec `162`) keep their slices as configured;
+          // on coin-M the field is a contract size, not a value.
+          if (this.futures && !this.coinm) {
+            tpOrders = foldUnderMinimumTpOrders(
+              tpOrders,
+              closeOrderQuoteMinimum(
+                this.data?.exchange,
+                this.hedge,
+                symbol.quoteAsset.minAmount,
+              ),
+              (qty) => this.math.round(qty, precision, true),
+            )
+          }
         }
         if (
           sl &&
@@ -32469,6 +32486,12 @@ function createDCABotHelper<
           isUnattributedUnfilledTpCancel({
             executedQty: order.executedQty,
             ownCancel: this.isOwnCancel(order.clientOrderId),
+            // Spec `381` §1.1.3: our own write-off after a venue refusal.
+            // `refusal` is on the stored row and outlives a restart; the
+            // written-off id set does not.
+            refused:
+              !!order.refusal ||
+              this.isWrittenOffClientOrderId(order.clientOrderId),
             dealId: order.dealId,
           })
         ) {

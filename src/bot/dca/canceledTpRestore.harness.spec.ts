@@ -86,6 +86,7 @@ const bots: any[] = []
 const buildBot = (
   opts: {
     ownCancels?: string[]
+    writtenOff?: string[]
     resting?: any[]
     dealStatus?: DCADealStatusEnum
     currentOrders?: any[]
@@ -118,6 +119,10 @@ const buildBot = (
     own = new Set(opts.ownCancels ?? [])
     isOwnCancel(id: string) {
       return this.own.has(id)
+    }
+    writtenOff = new Set(opts.writtenOff ?? [])
+    isWrittenOffClientOrderId(id: string) {
+      return this.writtenOff.has(id)
     }
     getDeal(id?: string) {
       return id === DEAL_ID ? deal : undefined
@@ -344,6 +349,32 @@ describe('an unfilled take-profit cancelled off the venue is put back (spec 095)
     it('§4.1 a cancel this bot issued schedules nothing', async () => {
       const bot = buildBot({ ownCancels: [TP_ID] })
       await bot.processCanceledOrder(canceledTp(), 1789622847772, false)
+      expect(bot.canceledTpRestoreTimers?.has(DEAL_ID) ?? false).to.equal(false)
+      expect(bot.placed).to.have.length(0)
+    })
+
+    it('spec 381 §1.1.3 a TP this bot wrote off after a venue refusal schedules nothing', async () => {
+      const bot = buildBot({ writtenOff: [TP_ID] })
+      await bot.processCanceledOrder(canceledTp(), 1789622847772, false)
+      expect(bot.canceledTpRestoreTimers?.has(DEAL_ID) ?? false).to.equal(false)
+      expect(bot.placed).to.have.length(0)
+    })
+
+    it('spec 381 §1.1.3 after a restart: a CANCELED TP row carrying its refusal schedules nothing', async () => {
+      // The written-off id set is in memory only; the row's `refusal` is what
+      // survives a worker reload (the production case).
+      const bot = buildBot()
+      await bot.processCanceledOrder(
+        canceledTp({
+          refusal: {
+            reason: 'order 0: order must have minimum value of $10.',
+            subType: 'Uncategorized',
+            at: 1789622847000,
+          },
+        }),
+        1789622847772,
+        false,
+      )
       expect(bot.canceledTpRestoreTimers?.has(DEAL_ID) ?? false).to.equal(false)
       expect(bot.placed).to.have.length(0)
     })

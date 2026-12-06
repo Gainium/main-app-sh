@@ -224,6 +224,10 @@ const buildBot = (deal: any, orders: any[], own: string[] = []) => {
     isOwnCancel(id: string) {
       return own.includes(id)
     }
+    // MainBot's write-off set (spec 221); nothing is written off here.
+    isWrittenOffClientOrderId() {
+      return false
+    }
     async getAggregatedSettings() {
       return settings
     }
