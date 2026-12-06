@@ -265,6 +265,7 @@ import {
 import { bookReduceFundsFill } from './dca/reduceFundsFill'
 import { sweepBaseFeesPaid } from './dca/sweepBaseFee'
 import { executedFillQty } from './dca/executedFill'
+import { overCloseCap, type CapRow } from './dca/overCloseCap'
 import { findUnbookedEntryFills, ledgerFromFills } from './dca/ledgerReplay'
 import { USD_PEGGED } from './feeAssetPrice'
 import {
@@ -14406,6 +14407,9 @@ function createDCABotHelper<
         if (!recheck) {
           this.tpRecheckAttempts?.delete(id)
         }
+        if (this.tpCloseAlreadySettling(id, dealId)) {
+          return
+        }
         // Spec 242 §4.3 — a running limit close. Its timer fires once, so a
         // part-filled order must be acted on here or it is never re-priced nor
         // sent to market.
@@ -14464,6 +14468,11 @@ function createDCABotHelper<
                   // rest keeps following the execution the close was given.
                   await this.cancelOrderOnExchange(find, true, true, false)
                 : await this.cancelOrderOnExchange(find)
+          // The stream can report the order filled while the cancel is in
+          // flight; its remainder sweep then owns the close. Spec `384` §3.2.
+          if (this.tpCloseAlreadySettling(id, dealId)) {
+            return
+          }
           if (
             running &&
             cancelOrder?.status === 'CANCELED' &&
@@ -14518,6 +14527,130 @@ function createDCABotHelper<
             cancelOrder?.sl,
           )
         }
+      }
+    }
+
+    /**
+     * Spec `384` §3.2: whether the take profit `id` is already being settled
+     * by something other than this check, so a replacement must not be
+     * placed. Its remainder sweep is running (the venue reported it filled
+     * with a remainder that is being bought at market right now — the row
+     * still holds the state from before), or its deal is closed. A
+     * replacement then buys the same coins a second time.
+     */
+    protected tpCloseAlreadySettling(id: string, dealId: string): boolean {
+      const sweeping = !!this.remainderSweepsRunning?.has(id)
+      const closed =
+        this.getDeal(dealId)?.deal.status === DCADealStatusEnum.closed
+      if (!sweeping && !closed) {
+        return false
+      }
+      this.tpRecheckAttempts?.delete(id)
+      this.handleLog(
+        sweeping
+          ? `${id} remainder sweep running, no new take profit for deal ${dealId}`
+          : `${id} deal ${dealId} closed, no new take profit`,
+      )
+      return true
+    }
+
+    /**
+     * The last bound on a deal being closed twice: a closing order may move at
+     * most what the deal's entries opened minus what its closing rows already
+     * moved, read from the deal's own order rows (`overCloseCap`). Refuses
+     * when nothing is left and cuts a larger order down to what is.
+     *
+     * Fails open (sends unchanged) wherever the rows are not the whole
+     * ledger or cannot be read: combo, coin-margined, terminal-simple and
+     * child deals, a deal not in memory, a read error, and a deal that has
+     * closed nothing yet (a first close cannot be a second one). An order
+     * within 1% of the position over the bound is sent as is: a sweep's fee
+     * and rounding top-up lands there. Spec `384` §3.3.
+     */
+    protected override async closingOrderOverClose(
+      order: Order,
+    ): Promise<'refuse' | void> {
+      try {
+        const dealId = order.dealId
+        const deal = dealId ? this.getDeal(dealId) : undefined
+        if (!dealId || !deal || this.combo || deal.deal.parent) {
+          return
+        }
+        if (this.futures && this.coinm) {
+          return
+        }
+        const entrySide =
+          deal.deal.strategy === StrategyEnum.long ? 'BUY' : 'SELL'
+        if (order.side === entrySide) {
+          return
+        }
+        const settings = await this.getAggregatedSettings(deal.deal)
+        if (
+          settings.type === DCATypeEnum.terminal &&
+          settings.terminalDealType === TerminalDealTypeEnum.simple
+        ) {
+          return
+        }
+        const unit =
+          !this.futures &&
+          deal.deal.strategy === StrategyEnum.short &&
+          (await this.profitBase(deal.deal))
+            ? 'quote'
+            : 'base'
+        const read = await this.ordersDb.readData(
+          { botId: this.botId, dealId },
+          undefined,
+          {},
+          true,
+        )
+        if (read.status === StatusEnum.notok) {
+          return
+        }
+        const rows = new Map<string, CapRow>()
+        for (const r of read.data.result) {
+          rows.set(r.clientOrderId, r as CapRow)
+        }
+        for (const r of this.getOrdersByStatusAndDealId({ dealId })) {
+          rows.set(r.clientOrderId, r as CapRow)
+        }
+        const { position, closed, cap } = overCloseCap({
+          rows: [...rows.values()],
+          entrySide,
+          unit,
+          sweeping: this.remainderSweepsRunning ?? new Set(),
+          exclude: order.clientOrderId,
+          guardingRemainder: order.typeOrder === TypeOrderEnum.br,
+        })
+        if (position <= 0 || closed <= 0) {
+          return
+        }
+        const qty = +order.origQty
+        const price = +order.price
+        const size = unit === 'base' ? qty : qty * price
+        const tolerance = position * 0.01
+        if (!(size > cap + tolerance)) {
+          return
+        }
+        const msg = `Closing order ${order.clientOrderId} deal ${dealId}: position ${position}, closed ${closed}, left ${cap} ${unit}, order ${size}`
+        if (cap <= tolerance || !(price > 0)) {
+          this.handleWarn(`${msg}, refused`)
+          return 'refuse'
+        }
+        const capQty = this.math.round(
+          unit === 'base' ? cap : cap / price,
+          await this.baseAssetPrecision(order.symbol),
+          true,
+        )
+        if (!(capQty > 0)) {
+          this.handleWarn(`${msg}, refused`)
+          return 'refuse'
+        }
+        this.handleWarn(`${msg}, cut to ${capQty}`)
+        order.origQty = `${capQty}`
+      } catch (e) {
+        this.handleWarn(
+          `Over-close check failed for ${order.clientOrderId}, sending unchanged: ${(e as Error)?.message ?? e}`,
+        )
       }
     }
 

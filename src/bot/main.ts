@@ -1458,6 +1458,13 @@ class MainBot<T extends IMainBot> {
    */
   standingConditionLatch = new ConditionLatch(STANDING_CONDITION_REARM_MS)
   partiallyFilledFilledSet: Set<string> = new Set()
+  /**
+   * Orders whose remainder sweep (`buyRemainder`) is running right now. Until
+   * it returns, the order's row in the map and in Mongo still holds the state
+   * from before the venue reported it, so nothing may read that row as the
+   * order's end state. Spec `384`.
+   */
+  remainderSweepsRunning: Set<string> = new Set()
   allowedMethods: Set<AllowedMethods> = new Set()
   redisDb: RedisWrapper | null = null
   redisSubGlobal: RedisWrapper | null = null
@@ -8235,6 +8242,24 @@ class MainBot<T extends IMainBot> {
           // left at '-1' cannot be looked up or reconciled by id later.
           await this.adoptExchangeOrderId(find, request.data.orderId)
         }
+        if (
+          find &&
+          find.status !== 'FILLED' &&
+          request.data.status !== 'FILLED' &&
+          this.remainderSweepsRunning?.has(origId)
+        ) {
+          // The stream reported this order filled with a remainder, and the
+          // market sweep for that remainder is still running: the row here is
+          // the state from BEFORE that report, and the venue only knows the
+          // book order (KuCoin: CANCELED with the part fill). Writing that
+          // over the row ended the take profit as unfilled while the sweep was
+          // closing it, and a second take profit was placed for the same
+          // coins. The sweep writes the row when it returns. Spec `384` §3.1.
+          this.handleLog(
+            `Order ${origId} venue reports ${request.data.status}, remainder sweep running, keeping ${find.status} ${find.executedQty}`,
+          )
+          return null
+        }
         if (find && this.partiallyFilledFilledSet?.has(origId)) {
           // A part-filled order already topped up at market by `buyRemainder`
           // holds the WHOLE entry: book fill + remainder, status FILLED. The
@@ -9220,7 +9245,13 @@ class MainBot<T extends IMainBot> {
     if (!settledBaseEntry && this.data?.exchange === ExchangeEnum.coinbase) {
       return order
     }
-    order = await this.buyRemainder(order)
+    const sweepId = order.clientOrderId
+    ;(this.remainderSweepsRunning ??= new Set()).add(sweepId)
+    try {
+      order = await this.buyRemainder(order)
+    } finally {
+      this.remainderSweepsRunning?.delete(sweepId)
+    }
     this.orders.set(order.clientOrderId, order)
     return order
   }
@@ -11000,6 +11031,18 @@ class MainBot<T extends IMainBot> {
     }
   }
 
+  /**
+   * Spec `384` §3.3: whether `order` would close more than its deal still
+   * holds. `'refuse'` when nothing is left to close; an order asking for more
+   * than is left is cut down to it in place. No opinion by default — the DCA
+   * engine owns the deal ledger.
+   */
+  protected async closingOrderOverClose(
+    _order: Order,
+  ): Promise<'refuse' | void> {
+    return
+  }
+
   private async _sendOrderToExchange(
     order: Order,
     returnError: boolean,
@@ -11070,6 +11113,23 @@ class MainBot<T extends IMainBot> {
         `Send new order request ${order.clientOrderId}`,
         false,
         false,
+      )
+      this.endMethod(_id)
+      return returnError ? reason : undefined
+    }
+    // Spec `384` §3.3. A closing order may not move more than its deal still
+    // holds. The engines decide when a deal closes; this bounds a producer
+    // that sends a second close for coins the first one already moved.
+    const overClose = await this.closingOrderOverClose(order)
+    if (overClose === 'refuse') {
+      const reason = `Closing order refused: the deal has nothing left to close. Order ${order.clientOrderId} ${order.symbol} qty ${order.origQty}, price ${order.price}, side ${order.side}`
+      await this.handleOrderErrors(
+        reason,
+        order,
+        'sendOrderToExchange()',
+        `Send new order request ${order.clientOrderId}`,
+        false,
+        true,
       )
       this.endMethod(_id)
       return returnError ? reason : undefined
