@@ -279,7 +279,11 @@ const makeBot = () => {
     }
     endMethod() {}
   }
-  return new (TestBot as any)()
+  const bot = new (TestBot as any)()
+  // The engine's `isLong` is an instance field (set from the bot's strategy),
+  // which shadows the getter above: set it as production does.
+  bot.isLong = LONG
+  return bot
 }
 
 /** Resting orders per side, as sorted price lists. */
@@ -616,6 +620,192 @@ describe('combo minigrid counts only levels that were on the book (spec 336)', (
     gated(bot, 50000, () => false)
     const behind = bot.minigrid.currentOrders.filter((g: any) => g.number < 3)
     await bot.placeOrders(BOT_ID, SYMBOL, DEAL_ID, { new: behind, cancel: [] })
+    expect(bot.sent).to.deep.equal([])
+  })
+})
+
+/**
+ * Spec `389`. A minigrid the market has left more than one grid step behind
+ * sends no entries: on a venue that fills a through-the-book limit on arrival
+ * (no price band, so spec 388's refusal path never runs) every passed entry
+ * level traded at the market, tens of percent past the level. The entries
+ * wait for the price to come back within a step; exits are unchanged.
+ */
+describe('combo minigrid far outside its range waits to enter (spec 389)', () => {
+  before(async function () {
+    this.timeout(240000)
+    Combo = createRequire(__filename)('../comboHelper').default()
+    MainBot = createRequire(__filename)('../main').default
+    LEVELS = await makeBot().generateBasicGrids({
+      pair: SYMBOL,
+      topPrice: 61581.6,
+      lowPrice: 58649.145,
+      sellDisplacement: 0.00135,
+      gridType: 'arithmetic',
+      levels: 5,
+    })
+  })
+
+  const LOW = 58649.145
+  const TOP = 61581.6
+  const STEP = (TOP - LOW) / 5
+
+  /** The real gate in front of the stub venue; records every line sent. */
+  const venue = (bot: any, market: () => number) => {
+    bot.getLatestPrice = async () => market()
+    const stub = bot.placeOrders.bind(bot)
+    bot.sent = [] as string[]
+    bot.placeOrders = async (b: string, s: string, d: string, diff: any) => {
+      const out = await bot.orderPassedGridLevels(s, d, diff)
+      for (const g of out.new) {
+        bot.sent.push(`${g.side === OrderSideEnum.buy ? 'BUY' : 'SELL'} ${g.price}`)
+      }
+      return stub(b, s, d, out)
+    }
+  }
+  const sendLadder = (bot: any) => {
+    for (const g of bot.minigrid.currentOrders) {
+      bot.pendingOrdersList.set(
+        MINIGRID_ID,
+        (bot.pendingOrdersList.get(MINIGRID_ID) ?? []).concat(g),
+      )
+    }
+    return bot.placeOrders(BOT_ID, SYMBOL, DEAL_ID, {
+      new: bot.minigrid.currentOrders.slice(),
+      cancel: [],
+    })
+  }
+  const entry = (long: boolean) => (long ? 'BUY' : 'SELL')
+
+  for (const long of [true, false]) {
+    const far = long ? LOW - 3 * STEP : TOP + 3 * STEP
+    const near = long ? LOW - STEP + 1 : TOP + STEP - 1
+
+    it(`§4.1 ${long ? 'long' : 'short'}: entries past the range by more than a step are not sent`, async () => {
+      LONG = long
+      const bot = makeBot()
+      await (long
+        ? settle(bot, OrderSideEnum.sell, sellAt(5), [0, 1, 2, 3, 4, 5])
+        : settle(bot, OrderSideEnum.buy, buyAt(0), [0, 1, 2, 3, 4, 5]))
+      venue(bot, () => far)
+      await sendLadder(bot)
+      expect(bot.sent.filter((s: string) => s.startsWith(entry(long)))).to.deep.equal([])
+      const ladderEntries = bot.minigrid.currentOrders.filter(
+        (g: any) => g.side === (long ? OrderSideEnum.buy : OrderSideEnum.sell),
+      )
+      expect(ladderEntries.length).to.be.greaterThan(0)
+      expect(bot.gridHeldBehind.get(MINIGRID_ID)?.size).to.equal(ladderEntries.length)
+      expect(bot.gridHeldOutOfRange.get(MINIGRID_ID)?.size).to.equal(ladderEntries.length)
+      const pending = (bot.pendingOrdersList.get(MINIGRID_ID) ?? []).filter(
+        (g: any) => g.side === (long ? OrderSideEnum.buy : OrderSideEnum.sell),
+      )
+      expect(pending, 'held entries left the pending list').to.deep.equal([])
+    })
+
+    it(`§4.2 ${long ? 'long' : 'short'}: within one step of the range the nearest entry is sent, as before (spec 336)`, async () => {
+      LONG = long
+      const bot = makeBot()
+      await (long
+        ? settle(bot, OrderSideEnum.sell, sellAt(5), [0, 1, 2, 3, 4, 5])
+        : settle(bot, OrderSideEnum.buy, buyAt(0), [0, 1, 2, 3, 4, 5]))
+      venue(bot, () => near)
+      await sendLadder(bot)
+      const sent = bot.sent.filter((s: string) => s.startsWith(entry(long)))
+      expect(sent).to.deep.equal([long ? `BUY ${buyAt(4)}` : `SELL ${sellAt(1)}`])
+      expect(bot.gridHeldOutOfRange.size).to.equal(0)
+    })
+
+    it(`§4.4 ${long ? 'long' : 'short'}: held entries are sent when the price comes back within a step`, async () => {
+      LONG = long
+      const bot = makeBot()
+      await (long
+        ? settle(bot, OrderSideEnum.sell, sellAt(5), [0, 1, 2, 3, 4, 5])
+        : settle(bot, OrderSideEnum.buy, buyAt(0), [0, 1, 2, 3, 4, 5]))
+      let market = far
+      venue(bot, () => market)
+      await sendLadder(bot)
+      expect(bot.sent).to.deep.equal([])
+      // Still far: nothing.
+      market = far + (long ? STEP / 2 : -STEP / 2)
+      await bot.resumeOutOfRangeEntries(SYMBOL, market)
+      expect(bot.sent).to.deep.equal([])
+      // Back within a step: the nearest entry goes, spec 336 holds the rest.
+      market = near
+      await bot.resumeOutOfRangeEntries(SYMBOL, market)
+      expect(bot.sent).to.deep.equal([long ? `BUY ${buyAt(4)}` : `SELL ${sellAt(1)}`])
+      expect(bot.gridHeldOutOfRange.size).to.equal(0)
+      // A second tick sends nothing twice.
+      await bot.resumeOutOfRangeEntries(SYMBOL, market)
+      expect(bot.sent).to.have.length(1)
+      // The fill of that entry releases the next one, nearest first (spec 336).
+      const first = bot.sent[0].split(' ')
+      const at = T + 5000
+      await bot.process(bot.fill(first[0], +first[1], at), at + 50)
+      expect(
+        book(bot)[long ? 'buys' : 'sells'],
+        'one entry live after the fill',
+      ).to.have.length(1)
+    })
+
+    it(`§4.4 ${long ? 'long' : 'short'}: the price tick drives the resume`, async () => {
+      LONG = long
+      const bot = makeBot()
+      await (long
+        ? settle(bot, OrderSideEnum.sell, sellAt(5), [0, 1, 2, 3, 4, 5])
+        : settle(bot, OrderSideEnum.buy, buyAt(0), [0, 1, 2, 3, 4, 5]))
+      let market = far
+      venue(bot, () => market)
+      await sendLadder(bot)
+      expect(bot.sent, 'nothing sent while far').to.deep.equal([])
+      bot.finishLoad = true
+      bot.data.status = 'open'
+      bot.lastCheckPerSymbol.set(SYMBOL, Date.now())
+      market = near
+      await bot.priceUpdateCallback(BOT_ID, { symbol: SYMBOL, price: near, time: Date.now() })
+      for (let i = 0; i < 20 && !bot.sent.length; i++) {
+        await new Promise((r) => setTimeout(r, 10))
+      }
+      expect(bot.sent).to.deep.equal([long ? `BUY ${buyAt(4)}` : `SELL ${sellAt(1)}`])
+    })
+  }
+
+  it('§4.3 exits past the range are still sent; entries wait', async () => {
+    for (const long of [true, false]) {
+      LONG = long
+      const bot = makeBot()
+      // Half the minigrid traded: entries on one side, exits on the other.
+      await (long
+        ? settle(bot, OrderSideEnum.buy, buyAt(2), [0, 1, 2, 3, 4, 5])
+        : settle(bot, OrderSideEnum.sell, sellAt(3), [0, 1, 2, 3, 4, 5]))
+      // The market ran far past the range on the EXIT side.
+      venue(bot, () => (long ? TOP + 5 * STEP : LOW - 5 * STEP))
+      await sendLadder(bot)
+      const exits = bot.sent.filter((s: string) => !s.startsWith(entry(long)))
+      expect(exits, `${long} exit head sent`).to.have.length(1)
+      expect(bot.gridHeldOutOfRange.size, 'no exit is held out of range').to.equal(0)
+      // And on the ENTRY side: entries wait, exits rest untouched.
+      const bot2 = makeBot()
+      await (long
+        ? settle(bot2, OrderSideEnum.buy, buyAt(2), [0, 1, 2, 3, 4, 5])
+        : settle(bot2, OrderSideEnum.sell, sellAt(3), [0, 1, 2, 3, 4, 5]))
+      venue(bot2, () => (long ? LOW - 5 * STEP : TOP + 5 * STEP))
+      await sendLadder(bot2)
+      const exitLines = bot2.minigrid.currentOrders.filter(
+        (g: any) => g.side !== (long ? OrderSideEnum.buy : OrderSideEnum.sell),
+      )
+      expect(bot2.sent.filter((s: string) => s.startsWith(entry(long))), `${long} entries`).to.deep.equal([])
+      expect(bot2.sent, `${long} exits all rest`).to.have.length(exitLines.length)
+    }
+  })
+
+  it('§4.5 a closed deal or minigrid is not resumed', async () => {
+    LONG = true
+    const bot = makeBot()
+    await settle(bot, OrderSideEnum.sell, sellAt(5), [0, 1, 2, 3, 4, 5])
+    venue(bot, () => LOW - 3 * STEP)
+    await sendLadder(bot)
+    bot.getDeal(DEAL_ID).deal.status = 'closed'
+    await bot.resumeOutOfRangeEntries(SYMBOL, LOW)
     expect(bot.sent).to.deep.equal([])
   })
 })

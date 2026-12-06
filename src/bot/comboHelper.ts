@@ -228,6 +228,12 @@ function createComboBotHelper<
     private comboGridFillsTaken: Map<string, number> = new Map()
     /** Spec 336: passed levels waiting for a nearer one, by minigrid. */
     private gridHeldBehind: Map<string, Set<string>> = new Map()
+    /**
+     * Spec 389: entry levels held because the market is more than one grid
+     * step past their minigrid's range, by minigrid. A price tick back within
+     * the step sends them again ({@link resumeOutOfRangeEntries}).
+     */
+    private gridHeldOutOfRange: Map<string, Set<string>> = new Map()
     private usedOrderId: Map<string, Set<string>> = new Map()
     /** Spec `120`: `closeDealById` calls in progress, per deal. */
     private closesRunning: Map<string, number> = new Map()
@@ -4448,6 +4454,118 @@ function createComboBotHelper<
     }
 
     /**
+     * Spec 389: is this a grid ENTRY (a long's buy, a short's sell) of a
+     * minigrid the market is more than one grid step outside of? Exits and
+     * unknown minigrids: false.
+     */
+    private isEntryOutOfRange(g: Grid, market: number): boolean {
+      if (g.type !== TypeOrderEnum.dealGrid || !g.minigridId) {
+        return false
+      }
+      const settings = this.getMinigrid(`${g.minigridId}`)?.schema.settings
+      if (!settings) {
+        return false
+      }
+      return isMarketBeyondMinigridRange({
+        side: g.side === OrderSideEnum.buy ? 'BUY' : 'SELL',
+        isLong: this.isLong,
+        market,
+        level: +g.price,
+        lowPrice: +settings.lowPrice,
+        topPrice: +settings.topPrice,
+        levels: +settings.levels,
+      })
+    }
+
+    /**
+     * Spec 389: send again the entry levels held out of range once the price
+     * is back within a step of their minigrid. They go through `placeOrders`,
+     * so spec 336 still sends only the nearest passed one.
+     */
+    private async resumeOutOfRangeEntries(symbol: string, price: number) {
+      if (!this.gridHeldOutOfRange.size || !(price > 0)) {
+        return
+      }
+      const byDeal = new Map<string, Grid[]>()
+      for (const [id, keys] of [...this.gridHeldOutOfRange]) {
+        const m = this.getMinigrid(id)
+        if (!m || m.schema.status === ComboMinigridStatusEnum.closed) {
+          this.gridHeldOutOfRange.delete(id)
+          continue
+        }
+        if (m.schema.symbol.symbol !== symbol) {
+          continue
+        }
+        const ladder = new Set(m.currentOrders.map(gridLevelKey))
+        for (const k of [...keys]) {
+          if (!ladder.has(k)) {
+            keys.delete(k)
+          }
+        }
+        const back = m.currentOrders.filter(
+          (g) =>
+            keys.has(gridLevelKey(g)) && !this.isEntryOutOfRange(g, price),
+        )
+        for (const g of back) {
+          keys.delete(gridLevelKey(g))
+        }
+        if (!keys.size) {
+          this.gridHeldOutOfRange.delete(id)
+        }
+        if (back.length) {
+          const dealId = `${m.schema.dealId}`
+          byDeal.set(dealId, [...(byDeal.get(dealId) ?? []), ...back])
+        }
+      }
+      for (const [dealId, back] of byDeal) {
+        const deal = this.getDeal(dealId)
+        if (
+          !deal ||
+          deal.deal.status !== DCADealStatusEnum.open ||
+          deal.closeBySl ||
+          deal.closeByTp ||
+          this.isDealClosing(dealId)
+        ) {
+          continue
+        }
+        const live = this.getOrdersByStatusAndDealId({
+          dealId,
+          status: ['NEW', 'PARTIALLY_FILLED'],
+        })
+        const lines = back
+          .filter(
+            (g) =>
+              !live.some(
+                (o) =>
+                  o.typeOrder === TypeOrderEnum.dealGrid &&
+                  `${o.minigridId}` === `${g.minigridId}` &&
+                  (o.side === 'BUY' ? OrderSideEnum.buy : OrderSideEnum.sell) ===
+                    g.side &&
+                  +o.origPrice === +g.price,
+              ),
+          )
+          .map((g) => ({ ...g, newClientOrderId: this.getOrderId('CMB-GR') }))
+        if (!lines.length) {
+          continue
+        }
+        for (const g of lines) {
+          const id = `${g.minigridId}`
+          this.pendingOrdersList.set(
+            id,
+            (this.pendingOrdersList.get(id) ?? []).concat(g),
+          )
+        }
+        this.handleLog(
+          `Deal ${dealId}: market ${price} is back within a grid step of the minigrid range, sending ${lines.length} held entry level(s)`,
+        )
+        await this.placeOrders(this.botId, symbol, dealId, {
+          new: lines,
+          cancel: [],
+        })
+      }
+    }
+
+    /**
      * Spec 336: of the grid levels the market has passed, send the nearest of
      * each minigrid and side; its fill sends the next.
      */
@@ -4466,12 +4584,21 @@ function createComboBotHelper<
       }
       const pair = this.getDeal(dealId)?.deal.symbol.symbol ?? symbol
       const market = await this.getLatestPrice(pair)
+      // Spec 389: an entry of a minigrid the market has left more than a step
+      // behind would trade at the market, far past its level, on a venue that
+      // fills a through-the-book limit on arrival. It waits for the price.
+      const outOfRange = lines.filter((g) => this.isEntryOutOfRange(g, market))
+      const outIds = new Set(outOfRange.map((g) => g.newClientOrderId))
+      const inRange = lines.filter((g) => !outIds.has(g.newClientOrderId))
       // A resting order this pass replaces is not in the way of its successor.
       const cancelled = new Set(orders.cancel.map((g) => g.newClientOrderId))
-      const { send, held } = orderPassedLevels({
-        lines,
+      const passed = orderPassedLevels({
+        lines: inRange,
         market,
-        ladder: (id) => this.getMinigrid(id)?.currentOrders ?? [],
+        ladder: (id) =>
+          (this.getMinigrid(id)?.currentOrders ?? []).filter(
+            (g) => !this.isEntryOutOfRange(g, market),
+          ),
         onBook: (g) => {
           const m = this.getMinigrid(g.minigridId)
           return (
@@ -4486,8 +4613,40 @@ function createComboBotHelper<
           )
         },
       })
+      const { send } = passed
+      const held = [...passed.held, ...outOfRange]
       for (const id of new Set(lines.map((g) => `${g.minigridId}`))) {
         this.gridHeldBehind.delete(id)
+      }
+      // A level decided here under spec 336 is no longer waiting on range.
+      for (const g of inRange) {
+        this.gridHeldOutOfRange.get(`${g.minigridId}`)?.delete(gridLevelKey(g))
+      }
+      for (const g of outOfRange) {
+        const id = `${g.minigridId}`
+        this.gridHeldOutOfRange.set(
+          id,
+          (this.gridHeldOutOfRange.get(id) ?? new Set()).add(gridLevelKey(g)),
+        )
+      }
+      // Entries still waiting on range stay out of the previous book, so a
+      // rebuild's diff offers them again (and this gate holds them again).
+      for (const id of new Set(lines.map((g) => `${g.minigridId}`))) {
+        const keys = this.gridHeldOutOfRange.get(id)
+        if (!keys?.size) {
+          this.gridHeldOutOfRange.delete(id)
+          continue
+        }
+        const behind = this.gridHeldBehind.get(id) ?? new Set<string>()
+        for (const k of keys) {
+          behind.add(k)
+        }
+        this.gridHeldBehind.set(id, behind)
+      }
+      if (outOfRange.length) {
+        this.handleLog(
+          `Deal ${dealId}: ${outOfRange.length} grid entry level(s) wait, market ${market} is more than a grid step outside the minigrid range`,
+        )
       }
       if (!held.length) {
         return orders
@@ -4506,9 +4665,11 @@ function createComboBotHelper<
           ),
         )
       }
-      this.handleDebug(
-        `Deal ${dealId}: ${held.length} passed grid level(s) wait for a nearer one to fill, market ${market}`,
-      )
+      if (passed.held.length) {
+        this.handleDebug(
+          `Deal ${dealId}: ${passed.held.length} passed grid level(s) wait for a nearer one to fill, market ${market}`,
+        )
+      }
       const known = new Set(lines.map((g) => g.newClientOrderId))
       return {
         ...orders,
@@ -4690,6 +4851,7 @@ function createComboBotHelper<
       this.lastMinigridOrder = new Map()
       this.comboGridFillsTaken = new Map()
       this.gridHeldBehind = new Map()
+      this.gridHeldOutOfRange = new Map()
       this.usedOrderId = new Map()
       this.closesRunning = new Map()
       this.closeRequested = new Set()
@@ -9769,6 +9931,13 @@ function createComboBotHelper<
       this.setLastStreamData(msg.symbol, { price: msg.price, time })
       if (msg.price === lastStreamData?.price) {
         return
+      }
+      if (this.gridHeldOutOfRange.size) {
+        this.resumeOutOfRangeEntries(msg.symbol, +msg.price).catch((e) =>
+          this.handleWarn(
+            `Sending held grid entries failed: ${(e as Error)?.message ?? e}`,
+          ),
+        )
       }
       const settings = await this.getAggregatedSettings()
       if (
