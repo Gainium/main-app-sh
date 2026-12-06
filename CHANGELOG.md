@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.139.42] - 2026-12-06
+
+### Fixed
+
+- The deal's MARKET TP BUY (origQty 29.51) filled only 29.34 (
+
 ## [1.139.41] - 2026-12-06
 
 ### Changed
