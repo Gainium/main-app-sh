@@ -265,6 +265,7 @@ import {
   balanceDb,
   botEventDb,
   reconcileSweepDb,
+  overCloseGuardDb,
   botMessageDb,
   brokerCodesDb,
   comboBotDb,
@@ -1223,6 +1224,8 @@ class MainBot<T extends IMainBot> {
   botEventDb = botEventDb
   /** DB instance recording reconciliation-sweep catches (user-stream health) */
   reconcileSweepDb = reconcileSweepDb
+  /** DB instance recording over-close bound cuts and refusals (spec 384 §6) */
+  overCloseGuardDb = overCloseGuardDb
   /** Exchange instance */
   exchange: Exchange | null
   lastCheckPerSymbol: Map<string, number> = new Map()

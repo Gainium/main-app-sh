@@ -8,6 +8,7 @@ import {
   BotEventSchema,
   ChangeTrailSchema,
   ReconcileSweepSchema,
+  OverCloseGuardSchema,
   FundingLotSchema,
   QuantRulesEventSchema,
   BotMessageSchema,
@@ -64,6 +65,10 @@ const models = {
   reconcileSweep: model<ReconcileSweepSchema>(
     `${collections.reconcileSweep}`,
     schema.reconcileSweep,
+  ),
+  overCloseGuard: model<OverCloseGuardSchema>(
+    `${collections.overCloseGuard}`,
+    schema.overCloseGuard,
   ),
   fundingLot: model<FundingLotSchema>(
     `${collections.fundingLot}`,
@@ -210,6 +215,7 @@ export const syncIndexes = async (user = true) => {
   await models.botEvent.syncIndexes()
   await models.changeTrail.syncIndexes()
   await models.reconcileSweep.syncIndexes()
+  await models.overCloseGuard.syncIndexes()
   await models.fundingLot.syncIndexes()
   await models.quantRulesEvent.syncIndexes()
   // Fails while duplicate balance rows predate the unique identity index

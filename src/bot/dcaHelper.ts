@@ -192,6 +192,7 @@ import {
   DCABotSchema,
   PriceMessage,
   Order,
+  OverCloseGuardSchema,
   CleanDCADealsSchema,
   Grid,
   ExecutionReport,
@@ -14613,7 +14614,7 @@ function createDCABotHelper<
         for (const r of this.getOrdersByStatusAndDealId({ dealId })) {
           rows.set(r.clientOrderId, r as CapRow)
         }
-        const { position, closed, cap } = overCloseCap({
+        const { position, closed, cap, entries, closes } = overCloseCap({
           rows: [...rows.values()],
           entrySide,
           unit,
@@ -14632,8 +14633,23 @@ function createDCABotHelper<
           return
         }
         const msg = `Closing order ${order.clientOrderId} deal ${dealId}: position ${position}, closed ${closed}, left ${cap} ${unit}, order ${size}`
+        const record = (action: 'trim' | 'refuse', allowedQty: number) =>
+          this.recordOverCloseGuard(order, {
+            action,
+            dealId,
+            unit,
+            requestedQty: qty,
+            allowedQty,
+            size,
+            position,
+            closed,
+            cap,
+            entryOrderIds: entries,
+            closeOrderIds: closes,
+          })
         if (cap <= tolerance || !(price > 0)) {
           this.handleWarn(`${msg}, refused`)
+          record('refuse', 0)
           return 'refuse'
         }
         const capQty = this.math.round(
@@ -14643,13 +14659,70 @@ function createDCABotHelper<
         )
         if (!(capQty > 0)) {
           this.handleWarn(`${msg}, refused`)
+          record('refuse', 0)
           return 'refuse'
         }
         this.handleWarn(`${msg}, cut to ${capQty}`)
+        record('trim', capQty)
         order.origQty = `${capQty}`
       } catch (e) {
         this.handleWarn(
           `Over-close check failed for ${order.clientOrderId}, sending unchanged: ${(e as Error)?.message ?? e}`,
+        )
+      }
+    }
+
+    /**
+     * Record one action of the over-close bound (spec `384` §6): one
+     * structured log line and one `overcloseguards` row, which the invariant
+     * sentinel raises as a finding. Fire-and-forget and never throws, so it
+     * cannot change the bound's decision or the quantity sent.
+     */
+    protected recordOverCloseGuard(
+      order: Order,
+      guard: Pick<
+        OverCloseGuardSchema,
+        | 'action'
+        | 'dealId'
+        | 'unit'
+        | 'requestedQty'
+        | 'allowedQty'
+        | 'size'
+        | 'position'
+        | 'closed'
+        | 'cap'
+        | 'entryOrderIds'
+        | 'closeOrderIds'
+      >,
+    ) {
+      try {
+        const row = {
+          ...guard,
+          userId: this.userId,
+          botId: this.botId,
+          botType: this.botType,
+          exchange: `${this.data?.exchange ?? ''}`,
+          exchangeUUID: `${this.data?.exchangeUUID ?? ''}`,
+          paperContext: !!this.data?.paperContext,
+          symbol: order.symbol,
+          clientOrderId: order.clientOrderId,
+          side: order.side,
+          typeOrder: order.typeOrder,
+        }
+        this.handleWarn(`overCloseGuard ${JSON.stringify(row)}`)
+        const failed = (reason: unknown) =>
+          this.handleWarn(
+            `over-close record failed for ${order.clientOrderId}: ${(reason as Error)?.message ?? reason}`,
+          )
+        void this.overCloseGuardDb
+          .createData(row)
+          .then((r) => {
+            if (r.status === StatusEnum.notok) failed(r.reason)
+          })
+          .catch(failed)
+      } catch (e) {
+        this.handleWarn(
+          `over-close record failed for ${order.clientOrderId}: ${(e as Error)?.message ?? e}`,
         )
       }
     }

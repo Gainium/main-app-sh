@@ -3,6 +3,7 @@ export const collections = {
   botEvent: 'botEvent',
   changeTrail: 'changeTrail',
   reconcileSweep: 'reconcilesweepcatches',
+  overCloseGuard: 'overcloseguards',
   fundingLot: 'fundinglots',
   quantRulesEvent: 'quantrulesevents',
   dealStats: 'dealStats',

@@ -2782,6 +2782,41 @@ export interface ReconcileSweepSchema extends SchemaI {
 }
 
 /**
+ * One action of the DCA over-close bound (spec `384` §6): a closing order cut
+ * to what the deal has left (`trim`) or not sent because nothing is left
+ * (`refuse`). Sizes are in `unit`; quantities are in base.
+ */
+export interface OverCloseGuardSchema extends SchemaI {
+  action: 'trim' | 'refuse'
+  userId: string
+  botId: string
+  botType: BotType
+  dealId: string
+  exchange: string
+  exchangeUUID: string
+  paperContext: boolean
+  symbol: string
+  clientOrderId: string
+  side: string
+  typeOrder?: string
+  unit: 'base' | 'quote'
+  /** The order's quantity as asked. */
+  requestedQty: number
+  /** The quantity sent: the cut quantity, or 0 when refused. */
+  allowedQty: number
+  /** The order's size in `unit`. */
+  size: number
+  /** What the entries opened, in `unit`. */
+  position: number
+  /** What closing rows already moved or are committed to move, in `unit`. */
+  closed: number
+  /** `position - closed`, in `unit`. */
+  cap: number
+  entryOrderIds: string[]
+  closeOrderIds: string[]
+}
+
+/**
  * One funding trade the bot placed itself to acquire an asset its orders
  * consume (main-app spec 044 §3.2): the cost basis of base the bot bought, so
  * a deal whose base is all bot-sourced can report an honest account result.

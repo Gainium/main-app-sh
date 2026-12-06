@@ -4,6 +4,7 @@ import type {
   BotEventSchema,
   ChangeTrailSchema,
   ReconcileSweepSchema,
+  OverCloseGuardSchema,
   FundingLotSchema,
   QuantRulesEventSchema,
   BotMessageSchema,
@@ -321,6 +322,36 @@ const reconcileSweepSchema: Schema<ReconcileSweepSchema> = new Schema(
   // name (e.g. `dcaBots` → `dcabots`); the admin-app reader + backfill must
   // match this exact name or they silently read an empty collection.
   { collection: 'reconcilesweepcatches' },
+)
+
+// Append-only record of every closing order the DCA over-close bound cut or
+// refused (spec 384 §6). Read by the invariant sentinel; rows expire via TTL.
+const overCloseGuardSchema: Schema<OverCloseGuardSchema> = new Schema(
+  {
+    action: { ...RequiredString, enum: ['trim', 'refuse'] },
+    userId: RequiredString,
+    botId: RequiredString,
+    botType: { ...RequiredString, enum: BotType },
+    dealId: RequiredString,
+    exchange: RequiredString,
+    exchangeUUID: String,
+    paperContext: Boolean,
+    symbol: RequiredString,
+    clientOrderId: RequiredString,
+    side: RequiredString,
+    typeOrder: String,
+    unit: { ...RequiredString, enum: ['base', 'quote'] },
+    requestedQty: RequiredNumber,
+    allowedQty: RequiredNumber,
+    size: RequiredNumber,
+    position: RequiredNumber,
+    closed: RequiredNumber,
+    cap: RequiredNumber,
+    entryOrderIds: [String],
+    closeOrderIds: [String],
+    ...CreatedUpdated,
+  },
+  { collection: 'overcloseguards' },
 )
 
 // Funding trades the bot placed itself (main-app spec 044 §3.2) — the cost
@@ -3686,6 +3717,10 @@ export const registerIndexes = () => {
   // Retain ~90 days of catches; bounds growth without manual cleanup.
   reconcileSweepSchema.index({ created: 1 }, { expireAfterSeconds: 7776000 })
 
+  overCloseGuardSchema.index({ dealId: 1 })
+  // Retain ~90 days; the sentinel reads the last day by _id.
+  overCloseGuardSchema.index({ created: 1 }, { expireAfterSeconds: 7776000 })
+
   fundingLotSchema.index({ dealId: 1 })
   fundingLotSchema.index({ userId: 1, exchangeUUID: 1, asset: 1, remaining: 1 })
   fundingLotSchema.index({ clientOrderId: 1 }, { unique: true })
@@ -4232,6 +4267,7 @@ const schema = {
   botEvent: botEventSchema,
   changeTrail: changeTrailSchema,
   reconcileSweep: reconcileSweepSchema,
+  overCloseGuard: overCloseGuardSchema,
   fundingLot: fundingLotSchema,
   quantRulesEvent: quantRulesEventSchema,
   favoritePairs: favoritePairsSchema,

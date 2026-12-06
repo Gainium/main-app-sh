@@ -27,6 +27,7 @@ import { createRequire } from 'module'
 
 const DEAL_ID = 'aaaaaaaaaaaaaaaaaaaa0384'
 const BOT_ID = 'bbbbbbbbbbbbbbbbbbbb0384'
+const USER_ID = 'cccccccccccccccccccc0384'
 const TP_ID = 'D-TP-H9BF-0384'
 const POSITION = 161670.5934
 const BOOK_FILL = 72533
@@ -72,6 +73,7 @@ const makeBot = (answers: Answer[], dbRows: any[] = []) => {
   const placed: any[] = []
   const cancels: string[] = []
   const warns: string[] = []
+  const records: any[] = []
   const stored: { row: any } = { row: tpRow() }
   const hooks: { onCancel?: (bot: any) => void } = {}
   class TestBot extends Helper {
@@ -92,6 +94,14 @@ const makeBot = (answers: Answer[], dbRows: any[] = []) => {
     ])
     public dealTimersMap = new Map()
     public botId = BOT_ID
+    public userId = USER_ID
+    public botType = 'dca'
+    public overCloseGuardDb = {
+      createData: async (r: any) => {
+        records.push(r)
+        return { status: StatusEnum.ok, reason: null, data: r }
+      },
+    }
     public hyperliquid = false
     public remainderSweepsRunning = new Set<string>()
     public data: any = { exchange: ExchangeEnum.kucoin, settings: {} }
@@ -146,7 +156,7 @@ const makeBot = (answers: Answer[], dbRows: any[] = []) => {
     }
   }
   const bot = new (TestBot as any)()
-  return { bot, placed, cancels, stored, hooks, warns }
+  return { bot, placed, cancels, stored, hooks, warns, records }
 }
 
 const check = (bot: any) =>
@@ -299,6 +309,152 @@ describe('chasing close: no second take profit during a remainder sweep (spec 38
       expect(await bot.closingOrderOverClose(sell)).to.equal(undefined)
       const other = { ...second(), dealId: 'not-in-memory' }
       expect(await bot.closingOrderOverClose(other)).to.equal(undefined)
+    })
+  })
+
+  describe('§6 every cut or refusal leaves a tracked record', () => {
+    const second = (): any => ({
+      ...tpRow('NEW'),
+      clientOrderId: 'D-TP-lgOL-0384',
+      origQty: '76656.9363',
+      price: '0.2002',
+    })
+    const settle = () => new Promise((r) => setImmediate(r))
+
+    it('§6.1 a refusal writes one refuse record with the full breakdown', async () => {
+      const { bot, records, warns } = makeBot([])
+      bot.remainderSweepsRunning.add(TP_ID)
+      bot.orders.delete(TP_ID)
+      const order = second()
+      expect(await bot.closingOrderOverClose(order)).to.equal('refuse')
+      await settle()
+      expect(records).to.have.length(1)
+      const r = records[0]
+      expect(r).to.include({
+        action: 'refuse',
+        userId: USER_ID,
+        botId: BOT_ID,
+        botType: 'dca',
+        dealId: DEAL_ID,
+        exchange: ExchangeEnum.kucoin,
+        symbol: 'STX-USDT',
+        clientOrderId: 'D-TP-lgOL-0384',
+        side: 'BUY',
+        typeOrder: 'dealTP',
+        unit: 'quote',
+        requestedQty: 76656.9363,
+        allowedQty: 0,
+      })
+      expect(r.position).to.be.closeTo(ENTRY_QUOTE, 1e-6)
+      expect(r.closed).to.be.closeTo(POSITION * PRICE, 1e-6)
+      expect(r.cap).to.be.closeTo(ENTRY_QUOTE - POSITION * PRICE, 1e-6)
+      expect(r.size).to.be.closeTo(76656.9363 * 0.2002, 1e-6)
+      expect(r.entryOrderIds).to.deep.equal(['D-BO-0384'])
+      expect(r.closeOrderIds).to.deep.equal([TP_ID])
+      // §6.2 one structured line in the log as well.
+      const line = warns.filter((w) => w.startsWith('overCloseGuard '))
+      expect(line).to.have.length(1)
+      expect(JSON.parse(line[0].slice('overCloseGuard '.length))).to.include({
+        action: 'refuse',
+        dealId: DEAL_ID,
+      })
+    })
+
+    it('§6.1 a cut writes one trim record carrying the quantity sent', async () => {
+      const { bot, stored, records } = makeBot([])
+      bot.orders.delete(TP_ID)
+      stored.row = {
+        ...tpRow('CANCELED', POSITION * 0.6),
+        cummulativeQuoteQty: `${POSITION * 0.6 * PRICE}`,
+      }
+      const order = { ...second(), origQty: `${POSITION}`, price: `${PRICE}` }
+      expect(await bot.closingOrderOverClose(order)).to.equal(undefined)
+      await settle()
+      expect(records).to.have.length(1)
+      expect(records[0]).to.include({
+        action: 'trim',
+        requestedQty: POSITION,
+        allowedQty: +order.origQty,
+      })
+      expect(records[0].closeOrderIds).to.deep.equal([TP_ID])
+    })
+
+    it('§6.1 a refusal because the cut rounds to nothing is recorded too', async () => {
+      const { bot, stored, records } = makeBot([])
+      bot.orders.delete(TP_ID)
+      stored.row = {
+        ...tpRow('CANCELED', POSITION * 0.6),
+        cummulativeQuoteQty: `${POSITION * 0.6 * PRICE}`,
+      }
+      bot.math = { round: () => 0 }
+      const order = { ...second(), origQty: `${POSITION}`, price: `${PRICE}` }
+      expect(await bot.closingOrderOverClose(order)).to.equal('refuse')
+      await settle()
+      expect(records.map((r) => r.action)).to.deep.equal(['refuse'])
+      expect(records[0].allowedQty).to.equal(0)
+    })
+
+    it('§6.1 an order the bound lets through writes nothing', async () => {
+      const { bot, records, warns } = makeBot([])
+      expect(await bot.closingOrderOverClose(second())).to.equal(undefined)
+      await settle()
+      expect(records).to.have.length(0)
+      expect(warns.filter((w) => w.startsWith('overCloseGuard '))).to.have.length(0)
+    })
+
+    it('§6.3 a failing record write changes neither the decision nor the quantity', async () => {
+      const throwing = makeBot([])
+      throwing.bot.remainderSweepsRunning.add(TP_ID)
+      throwing.bot.orders.delete(TP_ID)
+      throwing.bot.overCloseGuardDb = {
+        createData: () => {
+          throw new Error('db down')
+        },
+      }
+      const a = second()
+      expect(await throwing.bot.closingOrderOverClose(a)).to.equal('refuse')
+      expect(a.origQty).to.equal('76656.9363')
+
+      const rejecting = makeBot([])
+      rejecting.bot.orders.delete(TP_ID)
+      rejecting.stored.row = {
+        ...tpRow('CANCELED', POSITION * 0.6),
+        cummulativeQuoteQty: `${POSITION * 0.6 * PRICE}`,
+      }
+      rejecting.bot.overCloseGuardDb = {
+        createData: async () => {
+          throw new Error('db down')
+        },
+      }
+      const b = { ...second(), origQty: `${POSITION}`, price: `${PRICE}` }
+      expect(await rejecting.bot.closingOrderOverClose(b)).to.equal(undefined)
+      await settle()
+      const left = (ENTRY_QUOTE - POSITION * 0.6 * PRICE) / PRICE
+      expect(+b.origQty).to.be.closeTo(left, 0.001)
+      expect(
+        rejecting.warns.some((w) => w.includes('over-close record failed')),
+      ).to.equal(true)
+
+      // The DB wrapper reports most failures as a resolved notok.
+      const notok = makeBot([])
+      notok.bot.remainderSweepsRunning.add(TP_ID)
+      notok.bot.orders.delete(TP_ID)
+      notok.bot.overCloseGuardDb = {
+        createData: async () => ({
+          status: StatusEnum.notok,
+          reason: 'validation failed',
+          data: null,
+        }),
+      }
+      expect(await notok.bot.closingOrderOverClose(second())).to.equal(
+        'refuse',
+      )
+      await settle()
+      expect(
+        notok.warns.some((w) =>
+          w.includes('over-close record failed for D-TP-lgOL-0384: validation failed'),
+        ),
+      ).to.equal(true)
     })
   })
 

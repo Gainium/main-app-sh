@@ -42,6 +42,10 @@ export type OverCloseCap = {
   closed: number
   /** `position - closed`, in `unit`. */
   cap: number
+  /** Entry rows that added to `position`. */
+  entries: string[]
+  /** Closing rows that added to `closed`. */
+  closes: string[]
 }
 
 const num = (v: unknown) => {
@@ -73,23 +77,28 @@ export const overCloseCap = (input: {
   const { rows, entrySide, unit, sweeping, exclude, guardingRemainder } = input
   let position = 0
   let closed = 0
+  const entries: string[] = []
+  const closes: string[] = []
   for (const o of rows) {
     if (o.clientOrderId === exclude || o.typeOrder === 'br') continue
     const executed = num(o.executedQty)
     if (o.side === entrySide) {
-      position += unit === 'base' ? executed : rowQuote(o, executed)
+      const add = unit === 'base' ? executed : rowQuote(o, executed)
+      position += add
+      if (add > 0) entries.push(o.clientOrderId)
       continue
     }
     const full =
       sweeping.has(o.clientOrderId) && !guardingRemainder
         ? Math.max(executed, num(o.origQty))
         : executed
-    if (unit === 'base') {
-      closed += full
-    } else {
-      // The unfilled part of a sweeping row is priced at the row's own price.
-      closed += rowQuote(o, executed) + (full - executed) * num(o.price)
-    }
+    // The unfilled part of a sweeping row is priced at the row's own price.
+    const add =
+      unit === 'base'
+        ? full
+        : rowQuote(o, executed) + (full - executed) * num(o.price)
+    closed += add
+    if (add > 0) closes.push(o.clientOrderId)
   }
-  return { position, closed, cap: position - closed }
+  return { position, closed, cap: position - closed, entries, closes }
 }
