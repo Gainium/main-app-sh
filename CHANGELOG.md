@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.139.34] - 2026-12-06
+
+### Fixed
+
+- A futures close that Hyperliquid refuses for being under its $10 minimum no longer puts the bot in error: the deal keeps its stop loss, take profit and trailing, the user is told once, and the close is asked again every minute
+
 ## [1.139.33] - 2026-12-05
 
 ### Fixed
