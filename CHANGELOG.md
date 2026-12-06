@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.139.37] - 2026-12-06
+
+### Fixed
+
+- API keys restricted to paper or real trading can read the bot and indicator schemas (/api/v2/discovery/*) whatever trading context the request names; those schemas are the same in both contexts. Every other route still refuses the other context.
+
 ## [1.139.36] - 2026-12-06
 
 ### Fixed
