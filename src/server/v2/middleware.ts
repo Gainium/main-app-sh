@@ -268,7 +268,13 @@ export async function apiKeyRestrictionsMiddleware(
       : {}
   ) as Record<string, unknown>
 
-  if (paperRestricted) {
+  const routePath = typeof req.route?.path === 'string' ? req.route.path : ''
+  // Schema discovery returns static definitions, the same in paper and real
+  // and holding no user data, so a key of either context may read it whatever
+  // `paper-context` it sends.
+  const contextFree = routePath.startsWith('/api/v2/discovery/')
+
+  if (paperRestricted && !contextFree) {
     const requestedPaper = req.get('paper-context') === 'true'
     const declared = [query.paperContext, body.paperContext].filter(
       (v) => v !== undefined && v !== null && v !== '',
@@ -290,7 +296,6 @@ export async function apiKeyRestrictionsMiddleware(
     return
   }
 
-  const routePath = typeof req.route?.path === 'string' ? req.route.path : ''
   // POST /api/v2/deals/:dealType/:dealId/start opens a deal on a bot: its
   // `dealId` segment is a bot id.
   const dealParamIsBot = routePath.endsWith('/:dealId/start')
