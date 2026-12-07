@@ -225,6 +225,7 @@ import { getInPositions } from './handlers/inPositions.handler'
 import { TradingCostsService } from './handlers/tradingCosts.handler'
 import { DEAL_TOTALS_ARGS } from '../bot/dealListFilter'
 import { redactBotListResult } from '../bot/redactBotCredentials'
+import { OrderTimelineService } from '../orderTimeline'
 import {
   botEventAlertsCond,
   botEventDealsCond,
@@ -3767,6 +3768,44 @@ const resolvers = <
         ]
         const res = await userProfitByHourDb.aggregate(agg)
         return res
+      }
+    },
+    getOrderTimeline: async (
+      _parent: any,
+      {
+        input,
+      }: {
+        input?: {
+          limit?: number
+          before?: number
+          seen?: string[]
+          from?: number
+          to?: number
+        }
+      },
+      { token, paperContext }: InputRequest,
+    ) => {
+      const user = await findUser(token)
+      if (user.status === StatusEnum.notok) {
+        return user
+      }
+      if (token === 'demo') {
+        return { status: StatusEnum.ok, reason: null, data: { rows: [], next: null } }
+      }
+      try {
+        const data = await OrderTimelineService.getInstance().page(
+          `${user.data._id}`,
+          !!paperContext,
+          input ?? {},
+        )
+        return { status: StatusEnum.ok, reason: null, data }
+      } catch (e) {
+        logger.error(`getOrderTimeline | user ${user.data._id} | ${e}`)
+        return {
+          status: StatusEnum.notok,
+          reason: 'Could not load the order timeline',
+          data: null,
+        }
       }
     },
     getLatestOrders: async (

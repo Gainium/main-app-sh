@@ -4207,6 +4207,25 @@ export const registerIndexes = () => {
     },
   )
 
+  // Order timeline (main-app spec 391): the sibling of latestOrders_filled for
+  // orders that traded partly and were then cancelled. Without it the timeline
+  // and its export would leave those fills out. The timeline's query is an
+  // $or of the two, so the planner merge-sorts both index scans. Same write
+  // reasoning: membership is decided at the terminal transition (an order is
+  // never updated once CANCELED), so an entry never moves. `executedQty` is a
+  // string; `$gt: '0'` keeps out the "0" every zero-quantity cancel stores,
+  // which is the vast majority of cancels.
+  orderSchema.index(
+    { userId: 1, updateTime: -1 },
+    {
+      name: 'orderTimeline_partialCancel',
+      partialFilterExpression: {
+        status: { $in: ['CANCELED', 'EXPIRED'] },
+        executedQty: { $gt: '0' },
+      },
+    },
+  )
+
   // Fill-failsafe resting-order lookup (src/fillFailsafe/registry.ts getOrdersFromDb).
   // Without this the query COLLSCANs all ~16M orders every FF_ORDERS_REFRESH_MS (30s):
   // measured on prod 2026-07-17 at p50 6.5s, 18.5M docsExamined -> 101 returned, and

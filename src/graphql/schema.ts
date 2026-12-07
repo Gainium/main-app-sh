@@ -982,6 +982,8 @@ export const BotSchema = /* GraphQL */ `
     getProfitByBot(input: getProfitByBot!): getProfitResponse
     getProfitByUser(input: getProfitByUser): getProfitResponse
     getLatestOrders(input: getLatestOrdersInput): getLatestOrdersResponse
+    "Every fill of every bot, newest first, one keyset page at a time (spec 391)."
+    getOrderTimeline(input: getOrderTimelineInput): getOrderTimelineResponse
     getPortfolioByUser(input: getPortfolioByUser): getPortfolioResponse
     getMessageBot(input: getMessageBotInput): botMessageGetResponse
     getQuantRulesStatus: quantRulesStatusResponse
@@ -6883,6 +6885,60 @@ export const BotSchema = /* GraphQL */ `
   }
   input getLatestOrdersInput {
     page: Int
+  }
+  input getOrderTimelineInput {
+    "Rows per page (default 100, at most 500)."
+    limit: Int
+    "Continue after this updateTime (the previous page's next.before)."
+    before: Float
+    "Ids already shown at exactly 'before' (the previous page's next.seen)."
+    seen: [String]
+    "Inclusive range start, ms."
+    from: Float
+    "Inclusive range end, ms."
+    to: Float
+  }
+  type orderTimelineRow {
+    id: String
+    time: Float
+    botId: String
+    botName: String
+    "grid | dca | combo | terminal | hedgeDca | hedgeCombo | signal"
+    botKind: String
+    "LONG / SHORT for a hedge or signal leg."
+    leg: String
+    parentBotId: String
+    dealId: String
+    symbol: String
+    baseAsset: String
+    quoteAsset: String
+    side: String
+    type: String
+    typeOrder: String
+    status: String
+    "Traded partly, then cancelled."
+    partial: Boolean
+    price: Float
+    qty: Float
+    value: Float
+    fee: Float
+    feeAsset: String
+    exchange: String
+    exchangeUUID: String
+  }
+  type orderTimelineCursor {
+    before: Float
+    seen: [String]
+  }
+  type getOrderTimelineData {
+    rows: [orderTimelineRow]
+    "Null when there is nothing older."
+    next: orderTimelineCursor
+  }
+  type getOrderTimelineResponse implements BasicResponse {
+    status: Status
+    reason: String
+    data: getOrderTimelineData
   }
   type getLatestOrdersResponse implements BasicResponse {
     status: Status

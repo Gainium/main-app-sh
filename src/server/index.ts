@@ -34,6 +34,7 @@ import { filesDb, userDb } from '../db/dbInit'
 import { CORS_ORIGIN, GRAPH_QL_PORT, JWT_SECRET, SERVER_HOST } from '../config'
 import { addHealthEndpoint } from '../utils/healthServer'
 import { resolveSessionUser, SessionRejection } from '../utils/sessionUser'
+import { orderTimelineExportHandler } from '../orderTimeline'
 import swaggerDoc from './swagger.json'
 import { startAdminConfigSync } from '../utils/adminConfig'
 import { startEncryptKeyBackfill } from '../utils/encryptKeyBackfill'
@@ -555,6 +556,19 @@ async function start() {
       res.sendStatus(400)
     }
   })
+
+  // Order timeline CSV (spec 391): streamed, capped per user and process.
+  app.get(
+    '/api/orderTimeline/export',
+    orderTimelineExportHandler(async (token) => {
+      const session = await resolveSessionUser(token, userDb, {
+        source: 'orderTimelineExport',
+      })
+      return session.ok
+        ? { ok: true, userId: `${session.user._id}` }
+        : { ok: false, reason: session.reason }
+    }),
+  )
 
   app.get('/api/loadBacktestDetails/:backtestId', async (req, res) => {
     const token = req.headers.token as string
