@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.140.1] - 2026-12-07
+
+### Added
+
+- Fills timeline: fee in quote, market-order slippage and each bot's strategy on every row; JSON export beside CSV
+
 ## [1.140.0] - 2026-12-07
 
 ### Added
