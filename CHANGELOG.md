@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.140.0] - 2026-12-07
+
+### Added
+
+- Order timeline: every fill of every bot (grid, DCA, combo, hedge legs, signal, terminal) as one newest-first list with keyset paging, and a streamed CSV export of a date range
+
 ## [1.139.45] - 2026-12-07
 
 ### Security
