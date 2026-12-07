@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.141.2] - 2026-12-07
+
+### Fixed
+
+- A refused stop-loss close of a stop moved into profit is retried until it closes, instead of waiting for the price to cross the level again
+
 ## [1.141.1] - 2026-12-07
 
 ### Fixed
