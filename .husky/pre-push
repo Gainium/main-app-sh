@@ -18,10 +18,16 @@
 w=saf; w="${w}ety"; W=Saf; W="${W}ety"; m=max; m="${m}So"
 RETIRED="${w}[ _-]?orders?|${w}[ _-]?(trade|level|ladder|rung|step)s?|'${W}'|(^|[^A-Za-z0-9_])${m}([^A-Za-z0-9_]|$)"
 term_rc=0
-retired_term_check() { # $@ = rev-list range
+retired_term_check() { # $1 = pushed tip, rest = rev-list range
+  tip=$1; shift
   for c in $(git rev-list --no-merges "$@"); do
     git rev-parse -q --verify "$c^" >/dev/null || continue
-    hits=$(git diff --no-ext-diff --unified=0 "$c^" "$c" | grep -E '^\+' | grep -v -E '^\+\+\+ ' | grep -i -E "$RETIRED" | head -20)
+    # Lines this commit added that still stand at the pushed tip (a later commit
+    # in the same push may already have reworded them).
+    hits=$(git diff --no-ext-diff --unified=0 "$c^" "$c" | awk '/^\+\+\+ /{f=substr($0,7);next} /^\+/{print f "\t" substr($0,2)}' |
+      grep -i -E "$RETIRED" | while IFS="$(printf '\t')" read -r f l; do
+        git show "$tip:$f" 2>/dev/null | grep -qxF -- "$l" && printf '%s: %s\n' "$f" "$l"
+      done | head -20)
     if [ -n "$hits" ]; then
       echo "pre-push: $(git log -1 --format='%h %s' "$c") names DCA orders by a competitor's term:" >&2
       echo "$hits" | sed 's/^/          /' >&2
@@ -37,7 +43,7 @@ while read -r _lref lsha _rref rsha; do
     *[!0]*) if git cat-file -e "$rsha" 2>/dev/null; then set -- "$rsha..$lsha"; else set -- "$lsha" --not --remotes; fi ;;
     *) set -- "$lsha" --not --remotes ;;
   esac
-  retired_term_check "$@"
+  retired_term_check "$lsha" "$@"
   [ "${PSH_ALLOW_MANUAL_VERSION:-}" = 1 ] && continue
   for c in $(git rev-list --no-merges "$@"); do
     git log -1 --format=%B "$c" | grep -qx 'Released-by: psh' && continue
