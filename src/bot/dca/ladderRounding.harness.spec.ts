@@ -168,7 +168,7 @@ describe('DCA percentage ladder rounding', () => {
       prices.forEach((p, idx) => {
         const want = target(start, 0.01, 1, idx + 1, 1)
         if (Math.abs(p - want) > TICK + 1e-12) {
-          drift.push(`${start} SO${idx + 1}: ${p} vs ${want.toFixed(5)}`)
+          drift.push(`${start} DCA order${idx + 1}: ${p} vs ${want.toFixed(5)}`)
         }
       })
     }
@@ -192,7 +192,7 @@ describe('DCA percentage ladder rounding', () => {
       0.254,
     )
     scaled.forEach((p, idx) =>
-      expect(p, `scaled SO${idx + 1}`).to.be.closeTo(
+      expect(p, `scaled DCA order${idx + 1}`).to.be.closeTo(
         target(0.254, 0.01, 1.05, idx + 1, 1),
         TICK + 1e-12,
       ),
@@ -200,7 +200,7 @@ describe('DCA percentage ladder rounding', () => {
     const short = await buildLadder({ strategy: 'SHORT' }, 0.254)
     expect(short).to.have.length(30)
     short.forEach((p, idx) =>
-      expect(p, `short SO${idx + 1}`).to.be.closeTo(
+      expect(p, `short DCA order${idx + 1}`).to.be.closeTo(
         target(0.254, 0.01, 1, idx + 1, -1),
         TICK + 1e-12,
       ),

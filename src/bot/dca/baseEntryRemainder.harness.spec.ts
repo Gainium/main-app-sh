@@ -926,7 +926,7 @@ describe('a part-filled LIMIT base entry rests its remainder (spec 111)', () => 
         qty: '337.1',
         baseRemainder: true,
       })
-      expect(calls, 'TP/SO placed first').to.deep.equal([
+      expect(calls, 'TP/DCA order placed first').to.deep.equal([
         'placeOrders',
         'addDealFunds',
       ])

@@ -38,7 +38,7 @@ const BOT_ID = '000000000000000000000b47'
 const DEAL_ID = '000000000000000000000d47'
 
 const round4 = (n: number) => Math.round(n * 1e4) / 1e4
-const SO = [
+const DCA_LEVELS = [
   { level: 1, price: 98, qty: round4(100 / 98) },
   { level: 2, price: 96, qty: round4(200 / 96) },
   { level: 3, price: 94, qty: round4(400 / 94) },
@@ -78,7 +78,7 @@ const makeBot = (opts: {
     gridLevel: '4',
     baseGridLevels: '4',
   }
-  const levelsFilled = SO.slice(0, opts.filled)
+  const levelsFilled = DCA_LEVELS.slice(0, opts.filled)
   const positionBase = 1 + levelsFilled.reduce((a, l) => a + l.qty, 0)
   const deal: any = {
     deal: {
@@ -326,7 +326,7 @@ const setup = async (opts: { filled: number; price: number; ed?: Ed }) => {
   bot.orders.set('bo', filledRow('bo', TypeOrderEnum.dealStart, 1, 100, 1))
   const rungs = [
     { id: 'bo', qty: 1, price: 100, budget: 100, level: 1 },
-    ...SO.slice(0, opts.filled).map((l) => ({
+    ...DCA_LEVELS.slice(0, opts.filled).map((l) => ({
       id: `so${l.level}`,
       qty: l.qty,
       price: l.price,
@@ -448,7 +448,7 @@ describe('combo add / reduce funds through the engine (spec 047)', () => {
     expect(after[2][0]).to.be.closeTo(0.7813, 0.0002)
     expect(after[3][0]).to.be.closeTo(1.5957, 0.0002)
     // Invariant: the grids hold the position â€” no orphan base.
-    const position = 1 + SO.reduce((a, l) => a + l.qty, 0) + 4.1795
+    const position = 1 + DCA_LEVELS.reduce((a, l) => a + l.qty, 0) + 4.1795
     expect(sum(after.flat())).to.be.closeTo(position, 0.002)
     const deal = bot.theDeal.deal
     expect(deal.avgPrice).to.be.closeTo(93.8, 0.005)
@@ -469,7 +469,7 @@ describe('combo add / reduce funds through the engine (spec 047)', () => {
     expect(bot.rebuilds[0].opts).to.deep.equal({ keepLevels: true })
   })
 
-  it('partial (BO + SO1 filled) at 97, +50 %: buys 1.0102 now, SO2 2.0833â†’3.1250, SO3 4.2553â†’6.3830, their minigrid budgets Ã—1.5; filled SO1 is re-placed Ã—1.5 too', async () => {
+  it('partial (BO + DCA1 filled) at 97, +50 %: buys 1.0102 now, DCA2 2.0833â†’3.1250, DCA3 4.2553â†’6.3830, their minigrid budgets Ã—1.5; filled DCA1 is re-placed Ã—1.5 too', async () => {
     const bot = await setup({ filled: 1, price: 97 })
     const budgetsBefore = bot.theDeal.initialOrders.map(
       (o: any) => o.minigridBudget,
@@ -491,7 +491,7 @@ describe('combo add / reduce funds through the engine (spec 047)', () => {
       DEAL_ID,
       deal.deal,
     )
-    // SO1 had filled: its share was bought by the funds order and its
+    // DCA1 had filled: its share was bought by the funds order and its
     // minigrid scaled. Should that minigrid close and the level open again,
     // it is re-placed at the scaled size, not the original one.
     expect(ladder.map((o: any) => [o.price, o.qty])).to.deep.equal([
@@ -511,7 +511,7 @@ describe('combo add / reduce funds through the engine (spec 047)', () => {
     expect(bot.fundsHeldOffset(deal).base).to.be.closeTo(0.5102, 1e-9)
     expect(bot.fundsHeldOffset(deal).quote).to.be.closeTo(0.5102 * 98, 1e-9)
     const after = sells(bot)
-    expect(sum(after.flat())).to.be.closeTo(1 + SO[0].qty + 1.0102, 0.002)
+    expect(sum(after.flat())).to.be.closeTo(1 + DCA_LEVELS[0].qty + 1.0102, 0.002)
   })
 
   it('reduce 25 % at 90 sells 2.0898 at market, books it, shrinks every line Ã—0.75 and does not close the deal', async () => {
@@ -885,7 +885,7 @@ describe('combo add / reduce funds through the engine (spec 047)', () => {
       const bot = makeBot({ filled: 3, price: 90, futures: true })
       const rows = [
         filledRow('bo', TypeOrderEnum.dealStart, 1, 100, 1),
-        ...SO.map((l) =>
+        ...DCA_LEVELS.map((l) =>
           filledRow(
             `so${l.level}`,
             TypeOrderEnum.dealRegular,
@@ -1030,7 +1030,7 @@ describe('combo add / reduce funds through the engine (spec 047)', () => {
         bot[m] = async () => undefined
       }
       bot.getLastStreamData = () => undefined
-      // The ladder as placed before the request: SO2 and SO3 rest.
+      // The ladder as placed before the request: DCA2 and DCA3 rest.
       const live0 = bot.getDeal(DEAL_ID)
       live0.currentOrders = await bot.createCurrentDealOrders(
         SYMBOL,
@@ -1117,7 +1117,7 @@ describe('combo funds scale: resting exits never exceed the position (spec 047)'
     const d = bot.theDeal.deal
     return (
       1 +
-      SO.slice(0, 3).reduce((a, l) => a + l.qty, 0) +
+      DCA_LEVELS.slice(0, 3).reduce((a, l) => a + l.qty, 0) +
       (d.funds ?? []).reduce((a: number, f: any) => a + f.qty, 0) -
       (d.reduceFunds ?? []).reduce((a: number, f: any) => a + f.qty, 0)
     )
@@ -1345,7 +1345,7 @@ describe('combo add funds: restart in the middle of the book rebuild (spec 047 Â
       .sort((a: number[], b: number[]) => b[0] - a[0])
 
   /**
-   * BO + SO1 filled (2.0204 BTC), its book resting and snapshotted; +50 % at
+   * BO + DCA1 filled (2.0204 BTC), its book resting and snapshotted; +50 % at
    * 97 buys 1.0102 and the worker stops after the first order of the
    * rebuilt book. Returns the database and the pre-add snapshot.
    */
@@ -1364,7 +1364,7 @@ describe('combo add funds: restart in the middle of the book rebuild (spec 047 Â
     wire(bot, db, kill)
     // The book as it rested before the request.
     await bot.rebuildDealOrders(store, DEAL_ID, { keepLevels: true })
-    const position = 1 + SO[0].qty
+    const position = 1 + DCA_LEVELS[0].qty
     expect(restingSellBase(bot)).to.be.closeTo(position, 0.002)
     expect(restingLevels(bot)).to.deep.equal([
       [96, 2.0833],
@@ -1479,7 +1479,7 @@ describe('combo add funds: restart in the middle of the book rebuild (spec 047 Â
     return { r, rows }
   }
 
-  /** BO + SO1 filled, its book resting and snapshotted. */
+  /** BO + DCA1 filled, its book resting and snapshotted. */
   const restingBook = async () => {
     const bot = await setup({ filled: 1, price: 97 })
     const store = bot.theDeal
@@ -1528,7 +1528,7 @@ describe('combo add funds: restart in the middle of the book rebuild (spec 047 Â
     expect(r.dealBookRebuildInFlight(DEAL_ID)).to.equal(true)
     await r.resumeComboFundsChanges()
     expect(r.orders.get(add.clientOrderId)?.status).to.equal('FILLED')
-    const position = 1 + SO[0].qty + 1.0102
+    const position = 1 + DCA_LEVELS[0].qty + 1.0102
     expect(r.getDeal(DEAL_ID).deal.funds.map((f: any) => f.qty)).to.deep.equal([
       1.0102,
     ])
@@ -1562,7 +1562,7 @@ describe('combo add funds: restart in the middle of the book rebuild (spec 047 Â
     await r.loadOrders()
     rows.length = 0
     await r.resumeComboFundsChanges()
-    const position = 1 + SO[0].qty
+    const position = 1 + DCA_LEVELS[0].qty
     expect(r.sent).to.deep.equal([])
     expect(r.getDeal(DEAL_ID).deal.reduceFunds ?? []).to.deep.equal([])
     expect(restingSellBase(r)).to.be.at.most(position + 1e-9)
@@ -1596,7 +1596,7 @@ describe('combo add funds: restart in the middle of the book rebuild (spec 047 Â
 
   it('Â§2.3.9 a level fill right before a restart: its minigrid is snapshotted at once, loaded from Mongo when the snapshot lacks it, and the fill processed again opens no second one', async () => {
     const { bot, db, snapshot } = await restingBook()
-    // SO2 at 96 fills: the engine opens its minigrid.
+    // DCA2 at 96 fills: the engine opens its minigrid.
     const so2 = filledRow('so2', TypeOrderEnum.dealRegular, 2.0833, 96, 3)
     bot.orders.set('so2', so2)
     await bot.createMinigrid(bot.getDeal(DEAL_ID).deal, so2, false)
@@ -1685,7 +1685,7 @@ describe('combo add funds: restart in the middle of the book rebuild (spec 047 Â
     await r.loadOrders()
     rows.length = 0
     await r.resumeComboFundsChanges()
-    const position = 1 + SO[0].qty - +red.origQty
+    const position = 1 + DCA_LEVELS[0].qty - +red.origQty
     expect(
       r.getDeal(DEAL_ID).deal.reduceFunds.map((f: any) => f.qty),
     ).to.deep.equal([+red.origQty])
@@ -1875,7 +1875,7 @@ describe('combo add funds: restart in the middle of the book rebuild (spec 047 Â
     const add = bot.sent[0]
     expect(db.deal.pendingAddFunds ?? []).to.deep.equal([])
     expect(db.deal.comboFundsRequest.positionBase).to.be.closeTo(
-      1 + SO[0].qty,
+      1 + DCA_LEVELS[0].qty,
       1e-9,
     )
     // Grid fills moved the stored balances meanwhile.

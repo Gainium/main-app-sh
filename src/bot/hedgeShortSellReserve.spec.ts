@@ -65,7 +65,7 @@ function order(over: Record<string, unknown> = {}) {
   return {
     symbol: 'SOXSUSDT',
     orderId: '-1',
-    clientOrderId: 'D-SO-1',
+    clientOrderId: 'D-DCA-1',
     price: '50',
     origPrice: '50',
     origQty: '1',
@@ -325,7 +325,7 @@ describe('spot hedge short leg keeps the long leg coins (core spec 261)', () => 
       expect(rec.orderErrors).to.have.length(1)
       expect(matchesNotEnoughBalance(rec.orderErrors[0])).to.equal(true)
       expect(rec.deletedRows, 'write-ahead row taken back').to.deep.equal([
-        'D-SO-1',
+        'D-DCA-1',
       ])
       expect(rec.cancelledRows, 'no venue write-off').to.deep.equal([])
     })
@@ -342,14 +342,14 @@ describe('spot hedge short leg keeps the long leg coins (core spec 261)', () => 
     it('a sell that fits in the rest is sent', async () => {
       const { bot, rec } = shortLeg()
       await bot.sendOrderToExchange(order({ origQty: '0.9' }))
-      expect(rec.open).to.deep.equal(['D-SO-1'])
+      expect(rec.open).to.deep.equal(['D-DCA-1'])
     })
 
     it('an unreadable long-leg read sends the order, as before', async () => {
       db.fail.add('deals')
       const { bot, rec } = shortLeg()
       await bot.sendOrderToExchange(order())
-      expect(rec.open).to.deep.equal(['D-SO-1'])
+      expect(rec.open).to.deep.equal(['D-DCA-1'])
     })
 
     it('the not-enough-balance report reads the base net of the long leg coins', async () => {
@@ -418,7 +418,7 @@ describe('spot hedge short leg keeps the long leg coins (core spec 261)', () => 
         origQty: '37.2',
       }),
       ...[34.9, 35.1, 35.3, 35.5, 35.7].map((q, i) =>
-        order({ clientOrderId: `D-SO-${i + 1}`, origQty: `${q}` }),
+        order({ clientOrderId: `D-DCA-${i + 1}`, origQty: `${q}` }),
       ),
     ]
     /** A venue whose live balance drops by each sell it accepts; the stored row stays stale. */
@@ -555,14 +555,14 @@ describe('spot hedge short leg keeps the long leg coins (core spec 261)', () => 
     const burst = () => [
       order({ typeOrder: 'dealStart', clientOrderId: 'BO', origQty: '0.52' }),
       ...['0.51', '0.50', '0.49', '0.48'].map((q, i) =>
-        order({ clientOrderId: `SO-${i + 1}`, origQty: q }),
+        order({ clientOrderId: `DCA-${i + 1}`, origQty: q }),
       ),
     ]
 
     it('one after another, a burst never spends more than the spare even if the limiter would serve a stored answer', async () => {
       const { bot, rec, venue, callers } = venueLeg()
       for (const o of burst()) await bot.sendOrderToExchange(o)
-      expect(rec.open).to.deep.equal(['BO', 'SO-1', 'SO-2'])
+      expect(rec.open).to.deep.equal(['BO', 'DCA-1', 'DCA-2'])
       expect(cut(START - venue.free)).to.be.at.most(START - HELD)
       expect(callers.length).to.be.greaterThan(0)
       for (const c of callers) expect(isEnforcedCaller(c)).to.equal(false)

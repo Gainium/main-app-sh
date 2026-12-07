@@ -158,7 +158,7 @@ describe('combo DCA-order ladder rounding', () => {
       prices.forEach((p, idx) => {
         const want = target(start, 0.01, 1, idx + 1, 1)
         if (Math.abs(p - want) > TICK + 1e-12) {
-          drift.push(`${start} SO${idx + 1}: ${p} vs ${want.toFixed(5)}`)
+          drift.push(`${start} DCA order${idx + 1}: ${p} vs ${want.toFixed(5)}`)
         }
       })
     }
@@ -168,7 +168,7 @@ describe('combo DCA-order ladder rounding', () => {
   it('keeps a scaled and a short ladder within one tick', async () => {
     const scaled = await build({ ordersCount: 20, stepScale: '1.05' }, 0.254)
     scaled.prices.forEach((p, idx) =>
-      expect(p, `scaled SO${idx + 1}`).to.be.closeTo(
+      expect(p, `scaled DCA order${idx + 1}`).to.be.closeTo(
         target(0.254, 0.01, 1.05, idx + 1, 1),
         TICK + 1e-12,
       ),
@@ -176,7 +176,7 @@ describe('combo DCA-order ladder rounding', () => {
     const short = await build({ strategy: 'SHORT' }, 0.254)
     expect(short.prices).to.have.length(30)
     short.prices.forEach((p, idx) =>
-      expect(p, `short SO${idx + 1}`).to.be.closeTo(
+      expect(p, `short DCA order${idx + 1}`).to.be.closeTo(
         target(0.254, 0.01, 1, idx + 1, -1),
         TICK + 1e-12,
       ),
@@ -213,11 +213,11 @@ describe('combo DCA-order ladder rounding', () => {
         const [low, top] = strategy === 'LONG' ? [p, p + width] : [p - width, p]
         expect(
           minigrids[idx].low,
-          `${strategy} SO${idx + 1} low`,
+          `${strategy} DCA order${idx + 1} low`,
         ).to.be.closeTo(low, 1e-12)
         expect(
           minigrids[idx].top,
-          `${strategy} SO${idx + 1} top`,
+          `${strategy} DCA order${idx + 1} top`,
         ).to.be.closeTo(top, 1e-12)
       })
     }

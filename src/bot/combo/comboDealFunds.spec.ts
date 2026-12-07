@@ -31,10 +31,10 @@ import {
 const round4 = (n: number) => Math.round(n * 1e4) / 1e4
 
 const BO = { qty: 1, price: 100 }
-const SO1 = { qty: round4(100 / 98), price: 98 }
-const SO2 = { qty: round4(200 / 96), price: 96 }
-const SO3 = { qty: round4(400 / 94), price: 94 }
-const ALL_FILLED = BO.qty + SO1.qty + SO2.qty + SO3.qty
+const DCA1 = { qty: round4(100 / 98), price: 98 }
+const DCA2 = { qty: round4(200 / 96), price: 96 }
+const DCA3 = { qty: round4(400 / 94), price: 94 }
+const ALL_FILLED = BO.qty + DCA1.qty + DCA2.qty + DCA3.qty
 
 describe('combo add / reduce funds: arithmetic', () => {
   it('position base: what a long holds, what a short has sold', () => {
@@ -70,16 +70,16 @@ describe('combo add / reduce funds: arithmetic', () => {
     expect(buy).to.equal(4.1795)
     expect(buy * 90).to.be.closeTo(376.16, 0.01)
     // Average over the deal's buys: 95.70 → 93.80.
-    const quote = 100 + SO1.qty * 98 + SO2.qty * 96 + SO3.qty * 94
+    const quote = 100 + DCA1.qty * 98 + DCA2.qty * 96 + DCA3.qty * 94
     expect(+(quote / ALL_FILLED).toFixed(2)).to.equal(95.7)
     expect(+((quote + buy * 90) / (ALL_FILLED + buy)).toFixed(2)).to.equal(93.8)
   })
 
   it('a fixed quote amount is the TOTAL commitment across position and unfilled levels', () => {
-    // BO + SO1 filled at 97: position 2.0204 base; SO2 + SO3 unfilled.
-    const position = BO.qty + SO1.qty
-    const unfilled = [SO2, SO3]
-    const total = position * 97 + SO2.qty * 96 + SO3.qty * 94
+    // BO + DCA1 filled at 97: position 2.0204 base; DCA2 + DCA3 unfilled.
+    const position = BO.qty + DCA1.qty
+    const unfilled = [DCA2, DCA3]
+    const total = position * 97 + DCA2.qty * 96 + DCA3.qty * 94
     const scale = comboFundsScale({
       direction: 'add',
       asset: OrderSizeTypeEnum.quote,
@@ -209,18 +209,18 @@ describe('combo add / reduce funds: arithmetic', () => {
   })
 
   it('unfilled levels: the offset grows by (k − 1) × the level qty', () => {
-    // Partial case: SO2 and SO3 unfilled, +50 %.
+    // Partial case: DCA2 and DCA3 unfilled, +50 %.
     const out = scaledDcaOffsets(
       undefined,
       [
-        { number: 2, qty: SO2.qty },
-        { number: 3, qty: SO3.qty },
+        { number: 2, qty: DCA2.qty },
+        { number: 3, qty: DCA3.qty },
       ],
       1.5,
     )
     expect(out[0]).to.equal(0)
-    expect(round4(SO2.qty + out[1])).to.equal(3.125)
-    expect(round4(SO3.qty + out[2])).to.equal(6.383)
+    expect(round4(DCA2.qty + out[1])).to.equal(3.125)
+    expect(round4(DCA3.qty + out[2])).to.equal(6.383)
     // Existing offsets are kept and added to.
     expect(scaledDcaOffsets([0.5], [{ number: 1, qty: 1 }], 0.5)).to.deep.equal(
       [0],
@@ -228,19 +228,19 @@ describe('combo add / reduce funds: arithmetic', () => {
   })
 
   it('filled levels get a held offset, unfilled ones a counted one', () => {
-    // BO + SO1 filled, +50 %.
+    // BO + DCA1 filled, +50 %.
     const out = splitScaledOffsets(
       {},
       [
-        { number: 1, qty: SO1.qty, filled: true },
-        { number: 2, qty: SO2.qty, filled: false },
-        { number: 3, qty: SO3.qty, filled: false },
+        { number: 1, qty: DCA1.qty, filled: true },
+        { number: 2, qty: DCA2.qty, filled: false },
+        { number: 3, qty: DCA3.qty, filled: false },
       ],
       1.5,
     )
-    expect(out.fundsDcaHeld[0]).to.be.closeTo(SO1.qty / 2, 1e-12)
+    expect(out.fundsDcaHeld[0]).to.be.closeTo(DCA1.qty / 2, 1e-12)
     expect(out.fundsDca[0]).to.equal(0)
-    expect(out.fundsDca[1]).to.be.closeTo(SO2.qty / 2, 1e-12)
+    expect(out.fundsDca[1]).to.be.closeTo(DCA2.qty / 2, 1e-12)
     // Only the held part is left out of the commitment.
     const held = heldOffsetTotals(
       [
@@ -249,8 +249,8 @@ describe('combo add / reduce funds: arithmetic', () => {
       ],
       out.fundsDcaHeld,
     )
-    expect(held.base).to.be.closeTo(SO1.qty / 2, 1e-12)
-    expect(held.quote).to.be.closeTo((SO1.qty / 2) * 98, 1e-9)
+    expect(held.base).to.be.closeTo(DCA1.qty / 2, 1e-12)
+    expect(held.quote).to.be.closeTo((DCA1.qty / 2) * 98, 1e-9)
     expect(
       heldOffsetTotals([{ number: 1, price: 98 }], undefined),
     ).to.deep.equal({ base: 0, quote: 0 })

@@ -184,7 +184,7 @@ const buildBot = (
   return { bot, reported, reportedSymbols, reportedSubTypes }
 }
 
-describe('exchange minimum — refuse instead of inflating BO/SO', () => {
+describe('exchange minimum — refuse instead of inflating BO/DCA order', () => {
   before(function () {
     this.timeout(180000)
     Helper = loadModule('../dcaHelper').default(FakeBase as any)

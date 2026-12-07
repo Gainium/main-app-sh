@@ -408,7 +408,7 @@ describe('a take-profit the venue never received is placed again (spec 177 §1.2
 
   it('§1.2.4 a -1 DCA order the venue denies is retired and sent again', async () => {
     const so = phantomTp({
-      clientOrderId: 'x-SO-000000000077',
+      clientOrderId: 'x-DCA-000000000077',
       typeOrder: TypeOrderEnum.dealRegular,
       side: 'BUY',
       price: '0.0065',
@@ -416,7 +416,7 @@ describe('a take-profit the venue never received is placed again (spec 177 §1.2
     })
     const bot = buildBot({ tp: so, venue: NOT_FOUND, dcaByMarket: false })
     await bot.checkOrders(BOT_ID)
-    expect(bot.orders.has('x-SO-000000000077'), 'retired').to.equal(false)
+    expect(bot.orders.has('x-DCA-000000000077'), 'retired').to.equal(false)
     // (The fixture deal also rests no take-profit, so that is placed too.)
     expect(
       bot.placed

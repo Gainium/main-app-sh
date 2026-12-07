@@ -289,7 +289,7 @@ const dRow = (
   updateTime: 1,
 })
 const D_BO = dRow('D-BO-JswpoU09', '260.3', '0.65075', 'dealStart')
-const D_SO = [
+const D_DCA = [
   dRow('D-ROA-aN2D8OfI', '270.1', '0.67525'),
   dRow('D-ROA-ZcC3yvrz', '282.2', '0.7055'),
   dRow('D-ROA-fXj5oYYj', '295.1', '0.73775'),
@@ -454,7 +454,7 @@ describe('close sweep sells the base a partly reduced deal holds (spec 263)', ()
 
     it('takes a base fee the venue reported, to the unit', () => {
       expect(
-        sweepBaseFeesPaid([D_BO, ...D_SO], { maker: 0.001, taker: 0.001 }, 'DOGE', 'USDC', true),
+        sweepBaseFeesPaid([D_BO, ...D_DCA], { maker: 0.001, taker: 0.001 }, 'DOGE', 'USDC', true),
       ).to.be.closeTo(5.4415, 1e-9)
     })
 
@@ -489,7 +489,7 @@ describe('close sweep sells the base a partly reduced deal holds (spec 263)', ()
 
   describe('§3.3 getTPOrder on a spot long with executed reduce-funds', () => {
     it('with every row in the map, closes what the venue holds', async () => {
-      const qty = await dogeTpQty([D_BO, ...D_SO], makeDogeDeal())
+      const qty = await dogeTpQty([D_BO, ...D_DCA], makeDogeDeal())
       expect(qty).to.be.closeTo(D_HELD_ON_VENUE, 0.1)
     })
 
@@ -497,12 +497,12 @@ describe('close sweep sells the base a partly reduced deal holds (spec 263)', ()
       // Before: the base order was re-derived from `size + reduceFunds` =
       // 2005.69, contributing 89.39 instead of 260.3, and the close left
       // ~171 DOGE behind.
-      const qty = await dogeTpQty([...D_SO], makeDogeDeal())
+      const qty = await dogeTpQty([...D_DCA], makeDogeDeal())
       expect(qty).to.be.closeTo(D_HELD_ON_VENUE, 1)
     })
 
     it('§4 without reduce-funds, the base-order-absent close is sized as before', async () => {
-      const qty = await dogeTpQty([...D_SO], makeDogeDeal(false))
+      const qty = await dogeTpQty([...D_DCA], makeDogeDeal(false))
       // size 2176.6 is the entry; less the reported base fees.
       expect(qty).to.be.closeTo(2176.6 - 5.4415, 1)
     })
