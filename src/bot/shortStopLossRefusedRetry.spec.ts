@@ -90,6 +90,8 @@ const buildBot = (
     futures?: boolean
     free?: number
     multiSl?: boolean
+    /** A stop loss moveSL has already moved into profit (slPerc = moveSLValue > 0). */
+    movedSl?: boolean
   } = {},
 ) => {
   const deal: any = {
@@ -102,6 +104,7 @@ const buildBot = (
     // The short sold 2 AAA; at 101 buying them back needs 202 USDT.
     initialBalances: { base: 10, quote: 0 },
     currentBalances: { base: 8, quote: 190 },
+    ...(opts.movedSl ? { moveSlActivated: true, moveSlArmed: false } : {}),
   }
   const full: any = {
     deal,
@@ -158,6 +161,7 @@ const buildBot = (
             ]
           : [],
         useMultiTp: false,
+        ...(opts.movedSl ? { moveSL: true, slPerc: '1', moveSLValue: '1' } : {}),
       }
     }
     async stopLossCloseType() {
@@ -422,6 +426,101 @@ describe('a refused spot SHORT stop-loss buy-back is retried without a restart (
     expect([...store.keys()].filter((k) => k.startsWith('slc:'))).to.deep.equal(
       [],
     )
+  })
+})
+
+describe('a refused stop loss that moveSL moved into profit keeps being retried', () => {
+  let clock: sinon.SinonFakeTimers
+
+  before(function () {
+    this.timeout(240000)
+    Dca = Dca ?? createRequire(__filename)('./dcaHelper').default(FakeBase)
+  })
+  beforeEach(() => {
+    useStore()
+    clock = sinon.useFakeTimers({
+      now: Date.UTC(2026, 11, 5, 12, 8, 0),
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'Date'],
+    })
+  })
+  afterEach(() => {
+    clock.restore()
+    ;(RedisClient as any).getInstance = previousGetInstance
+  })
+
+  const tick = async (bot: any) => {
+    await bot.checkDealsStopLoss(BOT_ID, PAIR)
+    for (let i = 0; i < 50; i++) {
+      await clock.tickAsync(10)
+    }
+  }
+  /** Safe side of the level, then a real crossing that the venue refuses. */
+  const crossAndRefuse = async () => {
+    const built = buildBot({ movedSl: true })
+    built.bot.price = SL_LEVEL - 1
+    await tick(built.bot)
+    expect(built.full.deal.moveSlArmed).to.equal(true)
+    built.bot.price = PRICE
+    await tick(built.bot)
+    expect(built.bot.sent).to.have.length(1)
+    expect(built.full.deal.slRefusedAt.attempt).to.equal(1)
+    return built
+  }
+
+  it('crossing → refusal → price stays past the level → the next window fires the close again', async () => {
+    const { bot, full } = await crossAndRefuse()
+    // Inside the window: nothing.
+    await tick(bot)
+    expect(bot.sent).to.have.length(1)
+    await clock.tickAsync(MIN)
+    await tick(bot)
+    expect(bot.sent).to.have.length(2)
+    expect(full.deal.slRefusedAt.attempt).to.equal(2)
+    // And again after the next (longer) window.
+    await clock.tickAsync(2 * MIN)
+    bot.answer = 'accept'
+    await tick(bot)
+    expect(bot.sent).to.have.length(3)
+    expect(full.closeBySl).to.equal(true)
+  })
+
+  it('a deal already stuck that way (marker set, disarmed, price past) fires when the window opens', async () => {
+    const { bot, full } = buildBot({ movedSl: true })
+    // As the worker reloads it: refused long ago, moveSlArmed false, past.
+    full.deal.slRefusedAt = { at: 1, next: 2, attempt: 3 }
+    await tick(bot)
+    expect(bot.sent).to.have.length(1)
+    expect(full.deal.slRefusedAt.attempt).to.equal(1)
+  })
+
+  it('#450 kept: a moved stop never seen on its safe side does not fire with the price already past it', async () => {
+    const { bot, full } = buildBot({ movedSl: true })
+    for (let i = 0; i < 5; i++) {
+      await tick(bot)
+      await clock.tickAsync(5 * MIN)
+    }
+    expect(bot.sent).to.deep.equal([])
+    expect(full.deal.moveSlArmed).to.equal(false)
+  })
+
+  it('#450 kept: once the level moves after a refusal, the new level needs its own crossing', async () => {
+    const { bot, full } = await crossAndRefuse()
+    // The real level move: it drops the arming and the refusal of the old level.
+    bot.setDealForStopLoss = async () => {}
+    bot.checkDealsPriceExtremum = () => {}
+    await bot.triggerMoveSl(DEAL_ID, 0, PRICE)
+    expect(full.deal.moveSlArmed).to.equal(false)
+    expect(full.deal.slRefusedAt).to.equal(undefined)
+    const moveSave = bot.saves[bot.saves.length - 1]
+    expect(moveSave).to.have.property('slRefusedAt', undefined)
+    await clock.tickAsync(MIN)
+    await tick(bot)
+    expect(bot.sent).to.have.length(1)
+    bot.price = SL_LEVEL - 1
+    await tick(bot)
+    bot.price = PRICE
+    await tick(bot)
+    expect(bot.sent).to.have.length(2)
   })
 })
 

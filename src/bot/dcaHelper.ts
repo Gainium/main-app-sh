@@ -34057,10 +34057,14 @@ function createDCABotHelper<
       // The stop level is only being set now, so no tick has been observed
       // against it yet — `checkDealsStopLoss` re-arms from the live price.
       d.deal.moveSlArmed = false
+      // A refusal of the old level is not a crossing of the new one.
+      const dropRefusal = d.deal.slRefusedAt ? { slRefusedAt: undefined } : {}
+      Object.assign(d.deal, dropRefusal)
       this.saveDeal(d, {
         'settings.slPerc': d.deal.settings.slPerc,
         moveSlActivated: d.deal.moveSlActivated,
         moveSlArmed: d.deal.moveSlArmed,
+        ...dropRefusal,
       })
       await this.setDealForStopLoss(d)
       this.checkDealsPriceExtremum()
@@ -36650,10 +36654,19 @@ function createDCABotHelper<
         const levelHit =
           (this.isLong && last <= priceToClose) ||
           (!this.isLong && last >= priceToClose)
+        // A pending refusal (`slRefusedAt`, spec 375) was written by a close
+        // this level really fired, so it counts as armed: the retry fires when
+        // its window opens even though the price never came back, and a tick
+        // past the level does not disarm it. A move of the level drops the
+        // marker with the arming (`triggerMoveSl`, the deal settings edit).
         const close = slMovedIntoProfit
-          ? levelHit && !!d.deal.moveSlArmed
+          ? levelHit && (!!d.deal.moveSlArmed || !!d.deal.slRefusedAt)
           : levelHit
-        if (slMovedIntoProfit && !!d.deal.moveSlArmed === levelHit) {
+        if (
+          slMovedIntoProfit &&
+          !!d.deal.moveSlArmed === levelHit &&
+          !(levelHit && d.deal.slRefusedAt)
+        ) {
           d.deal.moveSlArmed = !levelHit
           await this.saveDeal(d, { moveSlArmed: d.deal.moveSlArmed }, false)
         }
@@ -39851,6 +39864,7 @@ function createDCABotHelper<
             findDeal.deal.status === DCADealStatusEnum.error)
         ) {
           const currentSlPerc = findDeal.deal.settings.slPerc
+          const moveSlWasActivated = !!findDeal.deal.moveSlActivated
           const changeTrailingTp =
             (settings.trailingTpPerc &&
               `${settings.trailingTpPerc}` !==
@@ -39899,6 +39913,17 @@ function createDCABotHelper<
           // These settings can move the stop level, so the crossing state that
           // was earned against the old one no longer means anything.
           findDeal.deal.moveSlArmed = false
+          // Nor does a refusal of the old level (it arms a moved stop in
+          // `checkDealsStopLoss`); kept when the level did not move, so an
+          // unrelated edit does not stop a stop loss that is owed a retry.
+          if (
+            findDeal.deal.slRefusedAt &&
+            (`${currentSlPerc}` !== `${findDeal.deal.settings.slPerc}` ||
+              moveSlWasActivated !== !!findDeal.deal.moveSlActivated)
+          ) {
+            findDeal.deal.slRefusedAt = undefined
+            this.saveDeal(findDeal, { slRefusedAt: undefined }, false)
+          }
           findDeal.deal.settings = {
             ...findDeal.deal.settings,
             ...settings,
