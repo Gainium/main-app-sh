@@ -6,7 +6,7 @@
  * it became. Reading `qty` as an amount is wrong for a percentage request: a
  * 40 % reduce of 0.006 BTC is an order of 0.002 BTC, but `40 / price` counted
  * 0.0005, so a take profit regenerated next to the resting reduce (a deal
- * edit, a safety order fill) came back at nearly the full position and the
+ * edit, a DCA order fill) came back at nearly the full position and the
  * two together sold more than the deal held.
  *
  * The resting order IS the withdrawal: when an order carrying the entry's id

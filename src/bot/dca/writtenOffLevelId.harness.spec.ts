@@ -1,13 +1,13 @@
 process.env.NODE_ENV = 'testing'
 
 /**
- * A safety order the venue refused is written off as CANCELED and dropped
+ * A DCA order the venue refused is written off as CANCELED and dropped
  * from the bot's map. When its level is placed again it must go out under a
  * fresh client order id: re-sent under the written-off id, the venue (which
  * never accepted it) takes it, but its row stays CANCELED, so the order is
  * lost on the next reload and its level is placed a second time.
  *
- * Production shape (Coinbase spot long DCA): three safety orders refused for
+ * Production shape (Coinbase spot long DCA): three DCA orders refused for
  * balance and written off; a deal restart re-sent all three under the same
  * ids; they rested on the venue while their rows read CANCELED.
  *
@@ -349,7 +349,7 @@ const buildDcaBot = (writtenOff: string[]) => {
 
 const originalGetInstance = RedisClient.getInstance
 
-describe('a safety order refused by the venue is re-sent under a fresh id (spec 221)', () => {
+describe('a DCA order refused by the venue is re-sent under a fresh id (spec 221)', () => {
   before(function () {
     this.timeout(180000)
     ;(RedisClient as any).getInstance = async () => fakeRedis

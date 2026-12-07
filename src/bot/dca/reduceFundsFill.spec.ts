@@ -11,7 +11,7 @@ import { expect } from 'chai'
 import { bookReduceFundsFill, grossEntryOf } from './reduceFundsFill'
 import { grossEntryVolume, resolveBaseOrderQty } from './baseOrderQty'
 
-/** The live case: entered 60.3 short, withdrew 25.63, no safety fills. */
+/** The live case: entered 60.3 short, withdrew 25.63, no DCA fills. */
 const ENTERED = 60.3
 const WITHDRAWN = 25.63
 
@@ -64,7 +64,7 @@ describe('spec 079 — booking a reduce-funds fill', () => {
       const reduceFundsBase = deal.reduceFunds.reduce((a, v) => a + v.qty, 0)
       return resolveBaseOrderQty({
         boFromOrder: ENTERED, // the base order row, still on record
-        filledQty: 0, // no safety order ever filled
+        filledQty: 0, // no DCA order ever filled
         dealSize,
         grossEntry: grossEntryVolume(dealSize, reduceFundsBase),
       })

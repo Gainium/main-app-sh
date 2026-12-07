@@ -12,7 +12,7 @@
  * The rule it encodes: never buy an asset only to sell it straight back. A
  * deal's base order on a funded leg is a virtual entry (recorded filled at the
  * current price, no trade), so only the orders that rest and fill later — the
- * safety orders and minigrid levels — need real funds, acquired upfront.
+ * DCA orders and minigrid levels — need real funds, acquired upfront.
  *
  * Pure, so `baseFunding.spec.ts` can pin it.
  */
@@ -190,7 +190,7 @@ export const HEDGE_FUNDING_ACTIONS: ActionsEnum[] = [
 export type HedgeLegFundingInput = {
   isLong: boolean
   action: ActionsEnum
-  /** The deal's initial orders; only the safety orders (`dealRegular`) count. */
+  /** The deal's initial orders; only the DCA orders (`dealRegular`) count. */
   orders: Pick<Grid, 'qty' | 'price' | 'type'>[]
   price: number
   freeBase: number
@@ -212,9 +212,9 @@ const unreserved = (free: number | undefined, reserved: number | undefined) =>
 /**
  * The funding order for one hedge leg at deal open (main-app spec 044 §6.5).
  *
- * The leg's base order is filled virtually, so the requirement is its safety
+ * The leg's base order is filled virtually, so the requirement is its DCA
  * orders only — the TP row is sized like the base order and needs nothing. A
- * short leg's safety orders sell base: need Σ qty in base against free base,
+ * short leg's DCA orders sell base: need Σ qty in base against free base,
  * bought with quote. A long leg's spend quote: need Σ qty × price against free
  * quote, obtained by selling base. `*Diff` buys only the shortfall, `*ForAll`
  * the whole need.
@@ -227,12 +227,12 @@ export function planHedgeLegFunding(
   if (!HEDGE_FUNDING_ACTIONS.includes(input.action)) {
     return null
   }
-  const safety = input.orders.filter(
+  const dcaOrders = input.orders.filter(
     (o) => o.type === TypeOrderEnum.dealRegular,
   )
   const required = input.isLong
-    ? safety.reduce((acc, o) => acc + o.qty * o.price, 0)
-    : safety.reduce((acc, o) => acc + o.qty, 0)
+    ? dcaOrders.reduce((acc, o) => acc + o.qty * o.price, 0)
+    : dcaOrders.reduce((acc, o) => acc + o.qty, 0)
   const plan = planFunding({
     needAsset: input.isLong ? 'quote' : 'base',
     required,
@@ -258,8 +258,8 @@ export type ShortSpotFundingInput = {
   mode: BaseFundingEnum
   /** The deal's base order, in base. */
   baseOrderQty: number
-  /** Every safety order (and minigrid sell level) the deal commits to, in base. */
-  safetyQty: number
+  /** Every DCA order (and minigrid sell level) the deal commits to, in base. */
+  dcaQty: number
   price: number
   freeBase: number
   freeQuote: number
@@ -286,9 +286,9 @@ export type ShortSpotFundingDecision =
       virtualEntryQty: number
       /** Quote the virtual entry holds until the deal closes. */
       quoteReserved: number
-      /** The upfront buy for the safety orders; null when held base covers them. */
+      /** The upfront buy for the DCA orders; null when held base covers them. */
       trade: FundingTrade | null
-      /** Free base counted toward the safety orders. */
+      /** Free base counted toward the DCA orders. */
       heldUsed: number
       /** Quote the deal needs free: the reserve plus the buy. */
       quoteNeeded: number
@@ -301,7 +301,7 @@ export type ShortSpotFundingDecision =
 /**
  * Main-app spec 044 §2.1 — how a short spot deal opens when the free base does
  * not cover it. Never buys base only to sell it straight back: the base order
- * becomes a virtual entry backed by reserved quote, and only the safety orders
+ * becomes a virtual entry backed by reserved quote, and only the DCA orders
  * — which rest and sell later — are funded, upfront, with real base. `auto`
  * counts the free base toward them; `botOnly` never touches it.
  */
@@ -319,20 +319,20 @@ export function planShortSpotDealFunding(
     return { kind: 'held' }
   }
   const baseOrderQty = finiteOrZero(input.baseOrderQty)
-  const safetyQty = finiteOrZero(input.safetyQty)
+  const dcaQty = finiteOrZero(input.dcaQty)
   const freeBase = unreserved(input.freeBase, input.reservedBase)
   const availableQuote = unreserved(input.freeQuote, input.reservedQuote)
   if (
     input.mode === BaseFundingEnum.auto &&
-    freeBase >= baseOrderQty + safetyQty
+    freeBase >= baseOrderQty + dcaQty
   ) {
     return { kind: 'held' }
   }
   const heldUsed =
-    input.mode === BaseFundingEnum.auto ? Math.min(freeBase, safetyQty) : 0
+    input.mode === BaseFundingEnum.auto ? Math.min(freeBase, dcaQty) : 0
   const plan = planFunding({
     needAsset: 'base',
-    required: safetyQty,
+    required: dcaQty,
     held: heldUsed,
     price,
     feeRate: input.feeRate,
@@ -380,12 +380,12 @@ export type HedgeLegDealFundingInput = {
   /** The leg's base order, in base — recorded filled with no trade. */
   baseOrderQty: number
   /**
-   * Short leg: Σ base its safety orders sell — with combo's per-level padding
+   * Short leg: Σ base its DCA orders sell — with combo's per-level padding
    * and anything else the deal sells upfront (a combo fee order).
    */
-  safetyQty: number
-  /** Long leg: Σ quote its safety orders (and a combo fee order) spend. */
-  safetyQuote: number
+  dcaQty: number
+  /** Long leg: Σ quote its DCA orders (and a combo fee order) spend. */
+  dcaQuote: number
   price: number
   freeBase: number
   freeQuote: number
@@ -426,11 +426,11 @@ export type HedgeLegFundingDecision =
       mode: BaseFundingEnum
       /** `base` for a short leg, `quote` for a long one. */
       needAsset: 'base' | 'quote'
-      /** What the safety orders consume, in `needAsset`. */
+      /** What the DCA orders consume, in `needAsset`. */
       required: number
       /** Free `needAsset` after other deals' reservations. */
       held: number
-      /** Of `held`, what this leg counts toward its safety orders. */
+      /** Of `held`, what this leg counts toward its DCA orders. */
       heldUsed: number
       /** The base order, recorded filled at `price` with no trade. */
       virtualEntryQty: number
@@ -438,7 +438,7 @@ export type HedgeLegFundingDecision =
       quoteReserved: number
       /** Long: held base the virtual entry holds until the deal closes. */
       baseReserved: number
-      /** The upfront trade for the safety orders; null when held covers them. */
+      /** The upfront trade for the DCA orders; null when held covers them. */
       trade: FundingTrade | null
       /** What the leg takes from the account: quote (short) or base (long). */
       spendNeeded: number
@@ -462,12 +462,12 @@ export type HedgeLegFundingDecision =
  *
  * Funding actions with DCA (`buyDiff` / `buyForAll` short, `sellDiff` /
  * `sellForAll` long): the base order is a virtual entry. Short: the quote it
- * "produced" is reserved for the take profit, and the safety orders' base is
+ * "produced" is reserved for the take profit, and the DCA orders' base is
  * bought upfront (`*Diff` counts the free base first, `*ForAll` buys it all).
  * Long, the mirror: the entry is backed by base the account holds, reserved
- * for the take profit, and the safety orders' quote is raised by selling base
+ * for the take profit, and the DCA orders' quote is raised by selling base
  * upfront. A `*Diff` leg whose own free funds already cover the base order
- * plus the safety orders trades nothing and runs on them with a real base
+ * plus the DCA orders trades nothing and runs on them with a real base
  * order (`held`), as phase 2 `auto` does; `*ForAll` always funds.
  *
  * `useBalance` and a funding action without DCA run on the account's own
@@ -483,7 +483,7 @@ export function planHedgeLegDealFunding(
   if (
     !price ||
     input.action === ActionsEnum.noAction ||
-    // Virtual base order AND virtual safety levels (the engine suppresses
+    // Virtual base order AND virtual DCA levels (the engine suppresses
     // its `dealRegular` orders and fills levels by price): it spends nothing
     // of the account's at start.
     input.action === ActionsEnum.useOppositeBalance
@@ -491,16 +491,16 @@ export function planHedgeLegDealFunding(
     return { kind: 'none' }
   }
   const baseOrderQty = finiteOrZero(input.baseOrderQty)
-  const safetyQty = useDca ? finiteOrZero(input.safetyQty) : 0
-  const safetyQuote = useDca ? finiteOrZero(input.safetyQuote) : 0
+  const dcaQty = useDca ? finiteOrZero(input.dcaQty) : 0
+  const dcaQuote = useDca ? finiteOrZero(input.dcaQuote) : 0
   const availableBase = unreserved(input.freeBase, input.reservedBase)
   const availableQuote = unreserved(input.freeQuote, input.reservedQuote)
   const needAsset: 'base' | 'quote' = input.isLong ? 'quote' : 'base'
   const available = input.isLong ? availableQuote : availableBase
   /** The leg's own orders on its own funds, real base order included. */
   const ownNeed = input.isLong
-    ? baseOrderQty * price + safetyQuote
-    : baseOrderQty + safetyQty
+    ? baseOrderQty * price + dcaQuote
+    : baseOrderQty + dcaQty
   const held = (required: number): HedgeLegFundingDecision =>
     required > available
       ? {
@@ -528,7 +528,7 @@ export function planHedgeLegDealFunding(
     basePrecision: input.basePrecision,
   }
   if (!input.isLong) {
-    const required = safetyQty
+    const required = dcaQty
     const heldUsed =
       mode === BaseFundingEnum.auto ? Math.min(availableBase, required) : 0
     const trade = planFunding({
@@ -564,7 +564,7 @@ export function planHedgeLegDealFunding(
       sourcedByBot: heldUsed === 0,
     }
   }
-  const required = safetyQuote
+  const required = dcaQuote
   const heldUsed =
     mode === BaseFundingEnum.auto ? Math.min(availableQuote, required) : 0
   const baseReserved = baseOrderQty
@@ -676,7 +676,7 @@ export type HedgeLegPlan = {
  * seeing what the ones before it took — what the engine does when the legs
  * take the account's funding lock in that order. A funded leg spends its
  * trade's input asset, receives the trade's output (net of the fee), commits
- * the held and bought funds to its safety orders, and reserves its entry; a
+ * the held and bought funds to its DCA orders, and reserves its entry; a
  * `held` leg commits what its own orders consume.
  */
 export function planHedgeFundingInOrder(

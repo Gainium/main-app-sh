@@ -5,7 +5,7 @@ process.env.NODE_ENV = 'testing'
  * hedge combo on spot fund themselves.
  *
  * Drives the REAL `placeBaseOrder` hedge branch, `fundHedgeLegEntry`,
- * `startFundedDeal`, `fundAddedSafetyOrders` and `processFilledOrder` of BOTH
+ * `startFundedDeal`, `fundAddedDcaOrders` and `processFilledOrder` of BOTH
  * the DCA helper and the combo helper (stacked on it, as in production), over
  * the REAL ladder, the REAL planner, the REAL `FundingReservation` and the
  * REAL `FundingLock`. No stack, DB, Redis or exchange: one shared fake account
@@ -32,7 +32,7 @@ import {
 const SYMBOL = 'SOLUSDT'
 const PRICE = 100
 
-/** 1 SOL base order, two 1 SOL safety orders 1% apart. */
+/** 1 SOL base order, two 1 SOL DCA orders 1% apart. */
 const LEG: any = {
   startOrderType: 'MARKET',
   orderSizeType: 'base',
@@ -320,7 +320,7 @@ const buildBot = (o: Setup) => {
       return dealId
     }
     async startDeal(order: any) {
-      // Still holding what the safety orders need while they are placed.
+      // Still holding what the DCA orders need while they are placed.
       this.started.push({
         order: { ...order },
         hold: findDeal.deal.fundingHold && { ...findDeal.deal.fundingHold },
@@ -508,7 +508,7 @@ describe('Spec 044 phase 3 — adversarial review pass 2', () => {
       (s: any) => s.typeOrder === TypeOrderEnum.dealStart,
     )
     // 1.5 SOL cannot cover 1 + 2: the leg must be funded (or refused), not
-    // sell 1 of the 1.5 SOL its safety orders need.
+    // sell 1 of the 1.5 SOL its DCA orders need.
     expect(realBase).to.have.length(0)
   })
 
@@ -554,7 +554,7 @@ describe('Spec 044 phase 3 — adversarial review pass 2', () => {
     expect(findDeal.deal.botFunding.lotIds).to.include(existingId)
   })
 
-  it('fundingHold: a safety order partly filled then cancelled and re-placed for the rest stays held forever', async () => {
+  it('fundingHold: a DCA order partly filled then cancelled and re-placed for the rest stays held forever', async () => {
     const account = newAccount(0, 1000)
     const sell = (status: string, orig: number, exec: number, i: number) => ({
       clientOrderId: `D-RO-${i}`,
@@ -581,7 +581,7 @@ describe('Spec 044 phase 3 — adversarial review pass 2', () => {
     expect(await bot.fundingHoldRemaining(dealId, 'base', 2)).to.equal(0)
   })
 
-  it("E3: resting buys funded by a safety sale's proceeds (combo level minigrid) zero the entry reserve", async () => {
+  it("E3: resting buys funded by a DCA sale's proceeds (combo level minigrid) zero the entry reserve", async () => {
     const account = newAccount(0, 0)
     // Short leg: entry 1 @ 100 reserves 100 USDT. Level 1 sold 1 @ 101 (101
     // USDT of proceeds); its minigrid rests a buy of 1 @ 100.5 out of them.

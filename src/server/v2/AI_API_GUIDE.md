@@ -220,7 +220,7 @@ response = requests.put(
 )
 ```
 
-Several conditions on one DCA level: give the level's indicators the same `dcaLevel` and put them in `startDca` groups carrying that `dcaLevel` (groups combine with `join`, as for deal start). Level 1 below places its safety order on `RSI < 30 OR (MFI < 20 AND CCI < -100)`; the size and distance sit on the indicator whose `uuid` equals `dcaLevel`:
+Several conditions on one DCA level: give the level's indicators the same `dcaLevel` and put them in `startDca` groups carrying that `dcaLevel` (groups combine with `join`, as for deal start). Level 1 below places its DCA order on `RSI < 30 OR (MFI < 20 AND CCI < -100)`; the size and distance sit on the indicator whose `uuid` equals `dcaLevel`:
 ```python
 "indicators": [
     {"type": "RSI", "uuid": "lvl1", "dcaLevel": "lvl1", "groupId": "lvl1-a",

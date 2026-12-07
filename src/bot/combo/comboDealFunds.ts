@@ -193,8 +193,8 @@ export const comboFundsMinimumRefusalMessage = (
   maxReducePerc > 0
     ? `Reduce funds refused: after a ${+requestedPerc.toFixed(
         2,
-      )}% reduction a grid line or safety order of this deal would be below the exchange minimum order size. The largest reduction possible now is ${maxReducePerc}%`
-    : `Reduce funds refused: every grid line or safety order of this deal is already at the exchange minimum order size, so it cannot be reduced without closing it`
+      )}% reduction a grid line or DCA order of this deal would be below the exchange minimum order size. The largest reduction possible now is ${maxReducePerc}%`
+    : `Reduce funds refused: every grid line or DCA order of this deal is already at the exchange minimum order size, so it cannot be reduced without closing it`
 
 /**
  * The deal's per-level size offsets after scaling its unfilled levels by `k`.

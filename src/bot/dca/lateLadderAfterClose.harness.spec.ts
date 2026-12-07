@@ -4,7 +4,7 @@ process.env.NODE_ENV = 'testing'
  * A ladder rebuilt while the deal was closing must not reach the venue.
  *
  * Production shape (a webhook-closed spot short): the close cancels the deal's
- * orders, and one safety order comes back CANCELED carrying a part-fill.
+ * orders, and one DCA order comes back CANCELED carrying a part-fill.
  * `updateDeal` books that fill under its OWN lock, rebuilds the ladder — a new
  * full-size take-profit included — and queues `placeOrders` behind the close.
  * By the time it gets the deal lock the closing market order has filled, but
@@ -50,7 +50,7 @@ const filledClose = (over: Record<string, unknown> = {}) =>
     ...over,
   }) as any
 
-/** A safety order still resting further up the ladder. */
+/** A DCA order still resting further up the ladder. */
 const restingSo = () =>
   ({
     symbol: SYMBOL,

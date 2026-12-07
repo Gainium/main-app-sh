@@ -1,11 +1,11 @@
 process.env.NODE_ENV = 'testing'
 
 /**
- * Spec 294: a DCA safety order the market is far past is not moved to the
+ * Spec 294: a DCA order the market is far past is not moved to the
  * market and re-sent every cycle.
  *
  * Fixture: a long spot DCA deal on a Binance pair, start 1890.92, remaining
- * safety levels 531.36 / 357.58 / 166.43 (qty 0.01 / 0.02 / 0.04), market
+ * DCA levels 531.36 / 357.58 / 166.43 (qty 0.01 / 0.02 / 0.04), market
  * 74.57. Binance refuses a limit buy far above the market with
  * `Filter failure: PERCENT_PRICE_BY_SIDE`; moved to the market, the 531.36
  * level is worth 0.75 USDT and is refused with `Filter failure: NOTIONAL`.
@@ -56,7 +56,7 @@ const fakeRedis = {
 
 type Row = Record<string, any>
 let seq = 0
-const safety = (price: number, qty: number, over: Row = {}): any => ({
+const dcaOrder = (price: number, qty: number, over: Row = {}): any => ({
   clientOrderId: `D-RO-test${seq++}`,
   symbol: 'XYZUSDT',
   dealId: DEAL,
@@ -244,7 +244,7 @@ const notices = (bot: any) =>
 const botErrors = (bot: any) =>
   bot.processErrors.filter((a: any[]) => a[3] === true)
 
-describe('spec 294: DCA safety orders past the deal ladder', () => {
+describe('spec 294: DCA orders past the deal ladder', () => {
   // `RedisClient.getInstance` is one static shared by every spec file in
   // this mocha process: borrow it for this file's cases and hand it back, or
   // the stub leaks into whichever file mocha runs next.
@@ -290,7 +290,7 @@ describe('spec 294: DCA safety orders past the deal ladder', () => {
   it('§1.1 a level the market is far past is not re-sent at the market, and the user is told once', async () => {
     const market = { price: 74.57 }
     const bot = build(DCA, market)
-    const res = await bot.sendOrderToExchange(safety(531.36, 0.01), false)
+    const res = await bot.sendOrderToExchange(dcaOrder(531.36, 0.01), false)
     expect(
       bot.venueCalls.map((r: any) => +r.price),
       'only the level itself reached the venue',
@@ -307,9 +307,9 @@ describe('spec 294: DCA safety orders past the deal ladder', () => {
   it('§1.2 later cycles are held without asking the venue or telling the user again', async () => {
     const market = { price: 74.57 }
     const bot = build(DCA, market)
-    await bot.sendOrderToExchange(safety(531.36, 0.01), false)
+    await bot.sendOrderToExchange(dcaOrder(531.36, 0.01), false)
     for (let i = 0; i < 3; i++) {
-      const res = await bot.sendOrderToExchange(safety(531.36, 0.01), true)
+      const res = await bot.sendOrderToExchange(dcaOrder(531.36, 0.01), true)
       expect(isHeldOutOfBandReason(res), `cycle ${i}`).to.equal(true)
     }
     expect(bot.venueCalls).to.have.length(1)
@@ -321,9 +321,9 @@ describe('spec 294: DCA safety orders past the deal ladder', () => {
   it('§1.2 the level is sent again once the market is back inside the ladder', async () => {
     const market = { price: 74.57 }
     const bot = build(DCA, market)
-    await bot.sendOrderToExchange(safety(531.36, 0.01), false)
+    await bot.sendOrderToExchange(dcaOrder(531.36, 0.01), false)
     market.price = 540
-    const res = await bot.sendOrderToExchange(safety(531.36, 0.01), false)
+    const res = await bot.sendOrderToExchange(dcaOrder(531.36, 0.01), false)
     expect(bot.venueCalls.map((r: any) => +r.price)).to.deep.equal([
       531.36, 531.36,
     ])
@@ -333,7 +333,7 @@ describe('spec 294: DCA safety orders past the deal ladder', () => {
   it('not changing (spec 248): a level 1% past, inside the ladder, is still re-sent at the market', async () => {
     const market = { price: 354 }
     const bot = build(DCA, market, 0.005)
-    const res = await bot.sendOrderToExchange(safety(357.58, 0.02), false)
+    const res = await bot.sendOrderToExchange(dcaOrder(357.58, 0.02), false)
     expect(bot.venueCalls.map((r: any) => +r.price)).to.deep.equal([
       357.58, 354,
     ])
@@ -346,7 +346,7 @@ describe('spec 294: DCA safety orders past the deal ladder', () => {
     // 0.031 level is worth 4.96 USDT, under the 5 USDT minimum (5.16 at 166.43).
     const market = { price: 160 }
     const bot = build(DCA, market, 0.005)
-    await bot.sendOrderToExchange(safety(166.43, 0.031), false)
+    await bot.sendOrderToExchange(dcaOrder(166.43, 0.031), false)
     expect(bot.venueCalls.map((r: any) => +r.price)).to.deep.equal([
       166.43, 160,
     ])
@@ -355,14 +355,14 @@ describe('spec 294: DCA safety orders past the deal ladder', () => {
     expect(botErrors(bot)).to.deep.equal([])
     expect(bot.orderErrors).to.deep.equal([])
     for (let i = 0; i < 3; i++) {
-      await bot.sendOrderToExchange(safety(166.43, 0.031), false)
+      await bot.sendOrderToExchange(dcaOrder(166.43, 0.031), false)
     }
     expect(bot.venueCalls, 'later cycles are held').to.have.length(2)
     expect(notices(bot)).to.have.length(1)
     expect(bot.orderErrors).to.deep.equal([])
     // Back at the level: it rests at its own price.
     market.price = 166.5
-    const res = await bot.sendOrderToExchange(safety(166.43, 0.031), false)
+    const res = await bot.sendOrderToExchange(dcaOrder(166.43, 0.031), false)
     expect(bot.venueCalls.map((r: any) => +r.price).slice(2)).to.deep.equal([
       166.43,
     ])

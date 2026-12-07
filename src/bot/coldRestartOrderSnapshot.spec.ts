@@ -250,7 +250,7 @@ describe('cold restart order snapshot (spec 108)', () => {
         dealId: DEAL_ID,
       }) as any
 
-    /** The deal's rebuilt orders: two safety levels and the take-profit. */
+    /** The deal's rebuilt orders: two DCA levels and the take-profit. */
     const LADDER = [
       grid(SO_NEW, TypeOrderEnum.dealRegular, OrderSideEnum.buy, 0),
       grid(SO_OLD, TypeOrderEnum.dealRegular, OrderSideEnum.buy, 1),
@@ -331,7 +331,7 @@ describe('cold restart order snapshot (spec 108)', () => {
       return bot
     }
 
-    it('§1.1.2 places neither the safety order nor the take-profit Mongo already holds', async () => {
+    it('§1.1.2 places neither the DCA order nor the take-profit Mongo already holds', async () => {
       const bot = buildBot()
       const loaded = await bot._loadOrders(undefined, false, [DEAL_ID])
       for (const o of loaded) bot.orders.set(o.clientOrderId, o)
@@ -344,7 +344,7 @@ describe('cold restart order snapshot (spec 108)', () => {
 
     it('§1.1.7 a level with no order anywhere is still placed', async () => {
       const bot = buildBot()
-      // The safety order at 0.323 never reached Mongo either: it is missing.
+      // The DCA order at 0.323 never reached Mongo either: it is missing.
       bot.ordersDb = {
         readData: async (q: any) => {
           const result = [SO_OLD, TP_NEW].filter((r) => matches(r, q))

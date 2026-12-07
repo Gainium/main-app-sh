@@ -2,7 +2,7 @@ process.env.NODE_ENV = 'testing'
 
 /**
  * End-to-end check for spec `031` — adding funds to a DCA deal must not
- * consume one of the bot's configured safety orders.
+ * consume one of the bot's configured DCA orders.
  *
  * Drives the REAL `dcaHelper.createCurrentDealOrders` and the REAL
  * `dcaHelper.executeNextDcaLevel` over the reproduction's own state, captured
@@ -122,7 +122,7 @@ const ADD_FUNDS_ORDER: any = {
 }
 
 /** Level 1, had it filled on its own instead of being swept. */
-const FILLED_SAFETY_ORDER: any = {
+const FILLED_DCA_ORDER: any = {
   clientOrderId: 'D-RO-level1',
   dealId: DEAL_ID,
   typeOrder: TypeOrderEnum.dealRegular,
@@ -253,7 +253,7 @@ const buildBot = ({ orders, dealDoc }: BuildOpts) => {
       return 1
     }
     /**
-     * Out of scope here: this suite is about which SAFETY orders survive, and
+     * Out of scope here: this suite is about which DCA orders survive, and
      * the take profit is appended after that selection is made.
      */
     async getTPOrder() {
@@ -300,7 +300,7 @@ const buildBot = ({ orders, dealDoc }: BuildOpts) => {
   return new TestBot()
 }
 
-/** The safety-order prices `createCurrentDealOrders` keeps, nearest first. */
+/** The DCA-order prices `createCurrentDealOrders` keeps, nearest first. */
 const ladderPrices = async (orders: any[], dealDoc?: any) => {
   const bot: any = buildBot({ orders, dealDoc })
   const current = await bot.createCurrentDealOrders(
@@ -394,19 +394,19 @@ describe('add funds and the configured DCA ladder (spec 031)', () => {
       expect(prices).to.deep.equal([2430.42, 2405.62, 2380.82])
     })
 
-    it('§4.3 a filled SAFETY order still retires its level, nearest first', async () => {
+    it('§4.3 a filled DCA order still retires its level, nearest first', async () => {
       const prices = await ladderPrices(
-        [BASE_ORDER, FILLED_SAFETY_ORDER, ...restingRows([2, 3, 4])],
+        [BASE_ORDER, FILLED_DCA_ORDER, ...restingRows([2, 3, 4])],
         deal({ levels: { all: 5, complete: 2 } }),
       )
       expect(prices).to.deep.equal([2430.42, 2405.62, 2380.82])
     })
 
-    it('§4.3 a safety fill and an addition retire exactly one level', async () => {
+    it('§4.3 a DCA fill and an addition retire exactly one level', async () => {
       const prices = await ladderPrices(
         [
           BASE_ORDER,
-          FILLED_SAFETY_ORDER,
+          FILLED_DCA_ORDER,
           ADD_FUNDS_ORDER,
           ...restingRows([2, 3, 4]),
         ],
@@ -458,9 +458,9 @@ describe('add funds and the configured DCA ladder (spec 031)', () => {
       expect(bot.sentGrids.map((g: any) => g.levelNumber)).to.deep.equal([2])
     })
 
-    it('§4.3/§5.1 a real safety fill still advances it to level 2', async () => {
+    it('§4.3/§5.1 a real DCA fill still advances it to level 2', async () => {
       const bot: any = buildBot({
-        orders: [BASE_ORDER, FILLED_SAFETY_ORDER, ...restingRows([2, 3, 4])],
+        orders: [BASE_ORDER, FILLED_DCA_ORDER, ...restingRows([2, 3, 4])],
         dealDoc: deal({ levels: { all: 5, complete: 2 } }),
       })
       await bot.executeNextDcaLevel('bot', DEAL_ID)

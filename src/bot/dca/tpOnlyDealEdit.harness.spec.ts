@@ -2,7 +2,7 @@ process.env.NODE_ENV = 'testing'
 
 /**
  * A deal edit that changes only the take profit replaces the take profit and
- * leaves the safety orders resting.
+ * leaves the DCA orders resting.
  *
  * Every deal settings save used to run the full `rebuildDealOrders`: cancel
  * every order of the deal, rebuild the ladder at today's price and place it
@@ -135,7 +135,7 @@ const buildBot = (botType: BotType = BotType.dca, extra: any[] = []) => {
       return Promise.resolve()
     }
     async placeBaseOrder() {}
-    async fundAddedSafetyOrders() {
+    async fundAddedDcaOrders() {
       return true
     }
     async afterDealUpdate() {}
@@ -147,7 +147,7 @@ const buildBot = (botType: BotType = BotType.dca, extra: any[] = []) => {
   return { bot, deal, raised }
 }
 
-describe('a take-profit-only deal edit leaves the safety orders resting', () => {
+describe('a take-profit-only deal edit leaves the DCA orders resting', () => {
   before(function () {
     this.timeout(240000)
     Helper = createRequire(__filename)('../dcaHelper').default()
@@ -183,7 +183,7 @@ describe('a take-profit-only deal edit leaves the safety orders resting', () => 
     })
 
     // Spec 194 §1.1.1. A save that changes nothing has no ladder input to
-    // apply either, so it must not re-place the safety orders.
+    // apply either, so it must not re-place the DCA orders.
     it('a patch that changes nothing is take-profit only', () => {
       const { bot, deal } = buildBot()
       expect(bot.isTpOnlyDealEdit(deal, { ...BOT_SETTINGS })).to.equal(true)

@@ -1,7 +1,7 @@
 process.env.NODE_ENV = 'testing'
 
 /**
- * Spec 331: a DCA-by-market safety order is sent once, and the unknown-order
+ * Spec 331: a DCA-by-market DCA order is sent once, and the unknown-order
  * ladder records the venue order id it is handed.
  *
  * Run: `npm test` (mocha) from core/. No network or DB: the real
@@ -33,7 +33,7 @@ describe('spec 331 — DCA-by-market level resent before its fill is booked', ()
   })
 
   /**
-   * A SHORT bybitLinear deal at its first safety level. `sendOrderToExchange`
+   * A SHORT bybitLinear deal at its first DCA level. `sendOrderToExchange`
    * behaves as the real one does on a market fill: the row is held in the
    * order map as FILLED and returned. `processFilledOrder` records only: the
    * deal update it would start runs in the background in production and has
@@ -84,7 +84,7 @@ describe('spec 331 — DCA-by-market level resent before its fill is booked', ()
     b.handleWarn = () => undefined
     b.handleOrderErrors = () => undefined
     b.needToSendOrder = () => false
-    b.holdSafetyOrderAgainstOpposingPosition = async () => false
+    b.holdDcaOrderAgainstOpposingPosition = async () => false
     b.holdForTokenRatioChange = async () => false
     b.holdForSpotShortfall = async () => false
     b.getExchangeInfo = async () => ({

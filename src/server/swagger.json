@@ -394,7 +394,7 @@
           },
           "indicators": {
             "type": "array",
-            "description": "Technical indicators, including safety-order indicators (indicatorAction startDca, section dca) and their minPercFromLast. Replaces the bot's whole indicator list - send an indicator back with its uuid to keep it, [] removes all, omit to leave unchanged. Items use the same fields and rules as on bot creation; the result is validated against the bot's other settings. Field reference: SettingsIndicators in the v2 API docs.",
+            "description": "Technical indicators, including DCA-order indicators (indicatorAction startDca, section dca) and their minPercFromLast. Replaces the bot's whole indicator list - send an indicator back with its uuid to keep it, [] removes all, omit to leave unchanged. Items use the same fields and rules as on bot creation; the result is validated against the bot's other settings. Field reference: SettingsIndicators in the v2 API docs.",
             "items": {
               "type": "object"
             }
@@ -650,7 +650,7 @@
           },
           "indicators": {
             "type": "array",
-            "description": "Technical indicators, including safety-order indicators (indicatorAction startDca, section dca) and their minPercFromLast. Replaces the bot's whole indicator list - send an indicator back with its uuid to keep it, [] removes all, omit to leave unchanged. Items use the same fields and rules as on bot creation; the result is validated against the bot's other settings. Field reference: SettingsIndicators in the v2 API docs.",
+            "description": "Technical indicators, including DCA-order indicators (indicatorAction startDca, section dca) and their minPercFromLast. Replaces the bot's whole indicator list - send an indicator back with its uuid to keep it, [] removes all, omit to leave unchanged. Items use the same fields and rules as on bot creation; the result is validated against the bot's other settings. Field reference: SettingsIndicators in the v2 API docs.",
             "items": {
               "type": "object"
             }

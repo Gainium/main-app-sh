@@ -6,7 +6,7 @@ import {
 } from './marketClosedRetry'
 
 /**
- * A safety order refused for insufficient balance is retried on a back-off and
+ * A DCA order refused for insufficient balance is retried on a back-off and
  * given up after 24 h (spec 271). The count of refusals and the time of the
  * first are kept per level, and a bot's memory does not outlive its worker: a
  * restart or reload would start the spell over at the shortest back-off with a

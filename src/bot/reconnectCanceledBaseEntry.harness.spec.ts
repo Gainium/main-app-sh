@@ -219,7 +219,7 @@ for (const [name, get] of [
       }
     })
 
-    it('§4.4 a cancelled take-profit or safety order arms nothing', async () => {
+    it('§4.4 a cancelled take-profit or DCA order arms nothing', async () => {
       for (const typeOrder of [TypeOrderEnum.dealTP, TypeOrderEnum.dealRegular]) {
         const bot = buildBot(get(), {
           held: restingEntry({ typeOrder, clientOrderId: `X-${typeOrder}` }),

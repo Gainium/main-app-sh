@@ -104,7 +104,7 @@ describe('orderSlippage', () => {
       expect(s?.refPrice).to.equal(100)
       expect(s?.source).to.equal('recorded')
     })
-    it('origPrice is the (reconstructed) reference for TP, safety and fee orders', () => {
+    it('origPrice is the (reconstructed) reference for TP, DCA and fee orders', () => {
       for (const typeOrder of ['dealTP', 'dealRegular', 'fee']) {
         const s = orderSlippage(
           market({

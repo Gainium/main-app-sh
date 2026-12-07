@@ -342,7 +342,7 @@ export const KIND_LABEL: Record<TimelineBotKind, string> = {
 
 export const ROLE_LABEL: Record<string, string> = {
   dealStart: 'Base',
-  dealRegular: 'Safety',
+  dealRegular: 'DCA',
   dealTP: 'Take profit',
   stop: 'Stop loss',
   dealGrid: 'Grid',

@@ -529,11 +529,11 @@ describe('a Binance reduce-only refusal under the production error rules (spec 2
  * Spec `360` — the production shape of deal …e1c0fb on Bitget USD-M (XRPUSDT
  * LONG, synthetic ids): the venue accepts the reduce-only take-profit and
  * cancels it with nothing filled, refuses the re-placed one "no position to
- * close" while reporting no position, and a later safety fill gets its
+ * close" while reporting no position, and a later DCA fill gets its
  * take-profit accepted again. Spec `277` §1.3 promises the deal is closed
  * once the venue has said "no position" for an hour; before this spec the
  * accepted take-profit restarted that hour, and nothing re-read the position
- * between sends, so the deal stayed open with its safety BUYs resting.
+ * between sends, so the deal stayed open with its DCA BUYs resting.
  *
  * Real `setTimeout`/`Date` are replaced by sinon's clock, so the timed re-read
  * and the reconciler's own second reading run exactly as they would in a
@@ -611,7 +611,7 @@ describe('a futures deal the venue keeps saying has no position is closed within
     await xrpPass(bot)
     expect(bot.events, bot.logs.join('\n')).to.have.length(1)
     expect(bot.closed).to.deep.equal([])
-    // 20:52 a safety order fills and its take-profit is accepted again.
+    // 20:52 a DCA order fills and its take-profit is accepted again.
     await clock.tickAsync(17 * MIN)
     answer = () => ({ clientOrderId: TP_ID, status: 'NEW' })
     await xrpPass(bot)

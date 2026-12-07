@@ -141,7 +141,7 @@ const DEALS = {
   },
   /**
    * RUNE-USDC — spec `014` §2.1 (issue #700), read from production on
-   * 2026-09-07. One base order, no safety fills, one `NEW` take-profit of
+   * 2026-09-07. One base order, no DCA fills, one `NEW` take-profit of
    * `1151.1818 × 0.999` — exactly what `getTPOrder` arms for a spot long. It
    * is healthy, and was reported `under` on every pass for over a day.
    */
@@ -166,7 +166,7 @@ const DEALS = {
   },
   /**
    * AIXBTUSDT — spec `017` §2.1 (issue #702), read from production on
-   * 2026-09-08. Base order 250, one safety fill 260, `size: 510`, and ONE
+   * 2026-09-08. Base order 250, one DCA fill 260, `size: 510`, and ONE
    * `NEW` take-profit of 250: the first take-profit was 510 and EXPIRED, the
    * replacement was sized at the base order alone. No partial fill anywhere,
    * so `staleTps` is empty and `live.length` is 1 — the shape the correction
@@ -570,7 +570,7 @@ describe('checkTpCoverage (spec 013, issue #696)', () => {
 
     // Spec 325 §4.1 replaces what this block used to assert here ("stays out
     // of it when the correction is not armed"): one undersized NEW take
-    // profit is the upward re-size every safety-order fill already makes, so
+    // profit is the upward re-size every DCA-order fill already makes, so
     // it no longer waits for BOT_TP_COVERAGE_REPAIR.
     it('spec 325 §4.1 re-arms it with the correction NOT armed', async () => {
       const bot = buildBot(false, [deal])

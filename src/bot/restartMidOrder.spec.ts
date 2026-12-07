@@ -406,7 +406,7 @@ describe('a take-profit the venue never received is placed again (spec 177 §1.2
     ])
   })
 
-  it('§1.2.4 a -1 safety order the venue denies is retired and sent again', async () => {
+  it('§1.2.4 a -1 DCA order the venue denies is retired and sent again', async () => {
     const so = phantomTp({
       clientOrderId: 'x-SO-000000000077',
       typeOrder: TypeOrderEnum.dealRegular,

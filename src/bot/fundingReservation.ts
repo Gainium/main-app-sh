@@ -19,7 +19,7 @@
  * the venue, so they come off that deal's entry reserve (floor 0) — counting
  * both refused deals the account could fund. Only those: the take profit and
  * the base level's minigrid orders (short: buys, spending the entry's quote;
- * long: sells, of the entry's base). A safety level's minigrid trades out of
+ * long: sells, of the entry's base). A DCA level's minigrid trades out of
  * that level's own proceeds and does not touch the entry's reserve.
  *
  * Read from the deals collections, across bots and processes; cached briefly

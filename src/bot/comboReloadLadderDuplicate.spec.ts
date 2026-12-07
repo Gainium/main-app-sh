@@ -2,14 +2,14 @@ process.env.NODE_ENV = 'testing'
 
 /**
  * Regression tests for spec
- * `105.a-combo-reload-duplicates-a-safety-order-whose-ladder-price-moved`.
+ * `105.a-combo-reload-duplicates-a-dca-order-whose-ladder-price-moved`.
  *
  * Drives the REAL restart branch of `checkOrders` (dcaHelper), and through it
  * the REAL Combo `getDiffForCheckOrders` → `findDiffCombo` → `findDiff`. The
  * exchange lookups, `placeOrders` and the cancel are recorded, not run.
  *
  * The prices are the production ones: a deal whose base filled at 102.35 and
- * whose safety orders rest at 98.26 / 94.17 / 90.08 / 85.99 under the old
+ * whose DCA orders rest at 98.26 / 94.17 / 90.08 / 85.99 under the old
  * per-level rounding. After a reload, the same deal's rebuilt ladder is
  * 98.26 / 94.16 / 90.07 / 85.97.
  *
@@ -166,7 +166,7 @@ const buildBot = (opts: { resting: any[]; ladder: any[] }) => {
   return new (TestBot as any)()
 }
 
-/** Resting safety orders per level once the check has run. */
+/** Resting DCA orders per level once the check has run. */
 const restingPerLevel = (bot: any) => {
   const perLevel = new Map<number, number>()
   const add = (level: number) =>
@@ -192,7 +192,7 @@ describe('a Combo reload whose rebuilt ladder moved by a tick (spec 105)', () =>
     Helper = createRequire(__filename)('./comboHelper').default()
   })
 
-  it('§1.1.1 leaves exactly one resting safety order per level', async () => {
+  it('§1.1.1 leaves exactly one resting DCA order per level', async () => {
     const bot = buildBot({
       resting: RESTING.map(restingOrder),
       ladder: REBUILT.map(ladderGrid),

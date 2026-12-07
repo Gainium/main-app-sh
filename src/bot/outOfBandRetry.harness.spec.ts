@@ -191,12 +191,12 @@ describe('orders held out of the price band (spec 250)', () => {
 /**
  * Spec 283: Binance refuses an order outside its PERCENT_PRICE_BY_SIDE band
  * with `Filter failure: PERCENT_PRICE_BY_SIDE`, which names no limit and
- * classifies as `Order params`. Such a safety order or take profit was written
+ * classifies as `Order params`. Such a DCA order or take profit was written
  * off silently and re-sent on every reload (and five more times per reload for
  * a take profit), never when the price came near.
  *
  * Fixtures (synthetic ids) from two Binance spot deals:
- * (a) a LONG BEBUSDT deal's safety order BUY 108.53 with the price near 151;
+ * (a) a LONG BEBUSDT deal's DCA order BUY 108.53 with the price near 151;
  * (b) the same deal's take profit SELL 232.93 (Binance's BEBUSDT filter:
  *     askMultiplierUp 1.2, bidMultiplierDown 0.8);
  * (c) a SHORT METUSDT deal's take profit BUY 0.0858 with the price near 0.227
@@ -459,7 +459,7 @@ describe('Binance percent-price refusals are held and placed in range (spec 283)
     ).to.equal(null)
   })
 
-  describe('(a) a safety order', () => {
+  describe('(a) a DCA order', () => {
     const build = (market: { price: number }, venue: { fn: Venue }) => {
       const bot: any = wire(Object.create(MainBot.prototype), market, venue)
       bot.replacesVenueCancel = (o: any) =>

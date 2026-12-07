@@ -273,7 +273,7 @@ import {
   isDatedCanceledRegularFill,
   shouldBookCanceledRegularFill,
 } from './dca/canceledRegularFill'
-import { venueCanceledSafetyLevel } from './venueCancelReplace'
+import { venueCanceledDcaLevel } from './venueCancelReplace'
 import { balanceRefusalGaveUpNotice } from './marketClosedRetry'
 import { closeOrderQuoteMinimum } from './closeOrderMinValue'
 import {
@@ -499,7 +499,7 @@ import {
   opposingNewDealRefusal,
   opposingNewDealReason,
   opposingUnreadableRefusal,
-  safetyOrderHeldMessage,
+  dcaOrderHeldMessage,
   type NetSide,
 } from './dca/opposingNetPosition'
 import {
@@ -580,7 +580,7 @@ import {
   orderBelowExchangeMin,
   newDealAgainstOpposingPosition,
   newDealSharesOneWayPosition,
-  safetyOrderAgainstOpposingPosition,
+  dcaOrderAgainstOpposingPosition,
   tokenRatioChangeHold,
   newDealNearDelivery,
   refusedBaseEntry,
@@ -688,7 +688,7 @@ const clearedOnDealEnd = ['slRefusedAt', 'trailingClose'] as const
 
 /**
  * Deal settings that only shape the take profit. A deal edit that changes
- * nothing else replaces the take profit and leaves the safety orders resting.
+ * nothing else replaces the take profit and leaves the DCA orders resting.
  */
 const tpOnlyDealKeys = new Set([
   'tpPerc',
@@ -767,7 +767,7 @@ const mutexPriceConcurrently = new IdMutex(30)
 const mutexOpenDealBySignal = new IdMutex(15)
 
 /**
- * Deal settings that resize or add to a deal's safety-order ladder — the edits
+ * Deal settings that resize or add to a deal's DCA-order ladder — the edits
  * a bot-funded short has to fund before applying (main-app spec 044).
  */
 const LADDER_SETTINGS = new Set<string>([
@@ -1665,10 +1665,10 @@ function createDCABotHelper<
       new Map()
     /** Spec 298: dealId → the shortfall check in flight (single-flight). */
     spotShortfallInFlight: Map<string, Promise<string>> = new Map()
-    /** Spec 285 §4.1.1: symbol → until when a safety-order hold stands. */
-    opposingSafetyHoldUntil: Map<string, number> = new Map()
-    /** Spec 285 §4.2: dealId → the held safety levels and their retry timer. */
-    opposingSafetyHeld: Map<
+    /** Spec 285 §4.1.1: symbol → until when a DCA-order hold stands. */
+    opposingDcaHoldUntil: Map<string, number> = new Map()
+    /** Spec 285 §4.2: dealId → the held DCA levels and their retry timer. */
+    opposingDcaHeld: Map<
       string,
       { levels: Grid[]; timer: ReturnType<typeof setTimeout> }
     > = new Map()
@@ -2017,7 +2017,7 @@ function createDCABotHelper<
       },
     ): Promise<void> {
       const dealId = order.dealId
-      // Only the OPENING order can leave a deal unstarted. A refused safety
+      // Only the OPENING order can leave a deal unstarted. A refused DCA
       // order or take-profit is a different situation with a different remedy,
       // and the deal it belongs to is already open and visibly working.
       if (!dealId || order.typeOrder !== TypeOrderEnum.dealStart) {
@@ -2813,8 +2813,8 @@ function createDCABotHelper<
     }
 
     /**
-     * The deal's start and its deepest safety level on the order's side, for
-     * the spec 294 hold of a safety order the market is far past.
+     * The deal's start and its deepest DCA level on the order's side, for
+     * the spec 294 hold of a DCA order the market is far past.
      */
     protected override dealLadder(
       order: Order,
@@ -2844,7 +2844,7 @@ function createDCABotHelper<
 
     /**
      * A deal's take profit the venue refused for its distance from the price
-     * is held and placed once the price is near, like a safety order. Spec 283.
+     * is held and placed once the price is near, like a DCA order. Spec 283.
      */
     protected override holdsTakeProfitOutOfBand(order: Order): boolean {
       return (
@@ -3159,7 +3159,7 @@ function createDCABotHelper<
         ...botSettings,
         ...(deal?.settings ?? {}),
         // Spec 139 §2.3.1: a single-position bot sizes and funds a new
-        // position without safety orders. A deal carries its own `useDca`
+        // position without DCA orders. A deal carries its own `useDca`
         // (written false when it became a position), so only the bot-level
         // view is overridden here; the bot's DCA settings are kept.
         ...(!deal && this.singlePositionActive ? { useDca: false } : {}),
@@ -3231,7 +3231,7 @@ function createDCABotHelper<
           BotType.dca,
           this.data.settings,
         )
-        // Spec 139 §2.3.1: a new position is created without safety orders.
+        // Spec 139 §2.3.1: a new position is created without DCA orders.
         return this.singlePositionActive
           ? { ...settings, useDca: false }
           : settings
@@ -3962,7 +3962,7 @@ function createDCABotHelper<
       if (!repaired.length) {
         return initialOrders
       }
-      const message = `Deal ${d.deal._id}: ${repaired.length} safety order(s) restored after a restart had an invalid size (${repaired
+      const message = `Deal ${d.deal._id}: ${repaired.length} DCA order(s) restored after a restart had an invalid size (${repaired
         .map((g) => `${g.qty} @ ${g.price}`)
         .join(
           ', ',
@@ -4964,7 +4964,7 @@ function createDCABotHelper<
      * too. Add-funds fills move `initialBalances` as well and are left to
      * `updateDeal`; a combo books from its own rebuilt ledger.
      *
-     * Spec `311`. So does the part fill of a safety order this bot cancelled
+     * Spec `311`. So does the part fill of a DCA order this bot cancelled
      * that no `updateDeal` booked: the take-profit counts it, and spec 216
      * §1.3.3 leaves own cancels to the cancel path.
      *
@@ -5004,11 +5004,11 @@ function createDCABotHelper<
     /**
      * Spec `367`. The reconnect sweep writes a row FILLED as soon as the venue
      * answers and books the fill only once its whole paced loop ends; a
-     * process stopped in between leaves a FILLED safety order the ledger
+     * process stopped in between leaves a FILLED DCA order the ledger
      * never counted, and nothing after a restart books it. Called at the end
      * of `loadOrders`: for each open deal, a gap between the ledger and the
      * rebuild from its rows (spec `024`) that is exactly a set of FILLED
-     * safety orders is handed to `processFilledOrder`, which queues it for
+     * DCA orders is handed to `processFilledOrder`, which queues it for
      * `runAfterLoading`, before `restoreWork` sizes or closes anything. Its
      * `processedFilled` check answers a stream report of the same fill
      * "already processed". Any other gap is reported and left alone.
@@ -5050,7 +5050,7 @@ function createDCABotHelper<
         }
         if (found.kind === 'unexplained') {
           this.handleWarn(
-            `Deal ${dealId} balance ledger differs from its filled orders by base ${found.gap.base}, quote ${found.gap.quote}, and no unbooked safety order explains it. Left as is`,
+            `Deal ${dealId} balance ledger differs from its filled orders by base ${found.gap.base}, quote ${found.gap.quote}, and no unbooked DCA order explains it. Left as is`,
           )
           continue
         }
@@ -5058,7 +5058,7 @@ function createDCABotHelper<
           continue
         }
         this.handleLog(
-          `Deal ${dealId}: ${found.fills.length} safety order fill(s) FILLED but never booked (${found.fills
+          `Deal ${dealId}: ${found.fills.length} DCA order fill(s) FILLED but never booked (${found.fills
             .map((o) => o.clientOrderId)
             .join(', ')}), booking them now`,
         )
@@ -9599,7 +9599,7 @@ function createDCABotHelper<
     /**
      * Spec `298` §3.4. True while a long spot deal is held because the account
      * holds less of its base than it still has to sell. Gates new orders for
-     * the deal (placement, the missing-TP re-send, a market safety order); not
+     * the deal (placement, the missing-TP re-send, a market DCA order); not
      * closes. Any failure answers "not held", i.e. today's behaviour.
      */
     async holdForSpotShortfall(dealId: string): Promise<boolean> {
@@ -9831,18 +9831,18 @@ function createDCABotHelper<
     }
 
     /**
-     * Spec 285 §4.1. Hold a safety order that would add to this deal's side
+     * Spec 285 §4.1. Hold a DCA order that would add to this deal's side
      * on a one-way futures account when the account holds — or, unreadable,
      * may hold — the other direction on `symbol`. DCA and combo only.
      *
      * A bot with neither an open opposite deal nor an opposite-direction bot
      * on the symbol is answered at once, with no venue read: it places
-     * safety orders exactly as before. A hold is cached per symbol for the
+     * DCA orders exactly as before. A hold is cached per symbol for the
      * retry window and reported once per re-arm window.
      *
-     * @returns {boolean} true when the safety order must not be sent now
+     * @returns {boolean} true when the DCA order must not be sent now
      */
-    async holdSafetyOrderAgainstOpposingPosition(
+    async holdDcaOrderAgainstOpposingPosition(
       symbol: string,
     ): Promise<boolean> {
       if (
@@ -9853,11 +9853,11 @@ function createDCABotHelper<
         return false
       }
       const now = +new Date()
-      if ((this.opposingSafetyHoldUntil.get(symbol) ?? 0) > now) {
+      if ((this.opposingDcaHoldUntil.get(symbol) ?? 0) > now) {
         return true
       }
       const key = standingConditionKey(
-        safetyOrderAgainstOpposingPosition,
+        dcaOrderAgainstOpposingPosition,
         symbol,
       )
       const side: NetSide = this.isLong ? 'LONG' : 'SHORT'
@@ -9869,7 +9869,7 @@ function createDCABotHelper<
         ? true
         : await this.hasOpposingBotOnSymbol(symbol)
       if (!holder && !oppositeBot) {
-        this.opposingSafetyHoldUntil.delete(symbol)
+        this.opposingDcaHoldUntil.delete(symbol)
         this.standingConditionLatch.clear(key)
         return false
       }
@@ -9881,12 +9881,12 @@ function createDCABotHelper<
         probe: holder ? null : await this.readVenuePositionProbe(symbol),
       })
       if (!verdict.hold) {
-        this.opposingSafetyHoldUntil.delete(symbol)
+        this.opposingDcaHoldUntil.delete(symbol)
         this.standingConditionLatch.clear(key)
         return false
       }
-      this.opposingSafetyHoldUntil.set(symbol, now + OPPOSING_POSITION_RETRY_MS)
-      const message = safetyOrderHeldMessage({
+      this.opposingDcaHoldUntil.set(symbol, now + OPPOSING_POSITION_RETRY_MS)
+      const message = dcaOrderHeldMessage({
         symbol,
         side,
         hold: verdict,
@@ -9909,14 +9909,14 @@ function createDCABotHelper<
     }
 
     /**
-     * Spec 285 §4.2. Place the safety levels held for `dealId` again, once
+     * Spec 285 §4.2. Place the DCA levels held for `dealId` again, once
      * the retry window has passed: only those the deal's ladder still wants
      * and that are not resting (spec 247's check). `placeOrders` asks
-     * {@link holdSafetyOrderAgainstOpposingPosition} again, so a hold that
+     * {@link holdDcaOrderAgainstOpposingPosition} again, so a hold that
      * still stands holds them again and re-arms this.
      */
-    protected armOpposingSafetyRetry(dealId: string, levels: Grid[]) {
-      const prev = this.opposingSafetyHeld.get(dealId)
+    protected armOpposingDcaRetry(dealId: string, levels: Grid[]) {
+      const prev = this.opposingDcaHeld.get(dealId)
       if (prev) {
         clearTimeout(prev.timer)
       }
@@ -9925,15 +9925,15 @@ function createDCABotHelper<
         byId.set(`${g.side}@${g.price}@${g.dcaLevel ?? ''}`, g)
       }
       const timer = setTimeout(() => {
-        void this.retryOpposingSafetyLevels(dealId)
+        void this.retryOpposingDcaLevels(dealId)
       }, OPPOSING_POSITION_RETRY_MS)
       ;(timer as { unref?: () => void }).unref?.()
-      this.opposingSafetyHeld.set(dealId, { levels: [...byId.values()], timer })
+      this.opposingDcaHeld.set(dealId, { levels: [...byId.values()], timer })
     }
 
-    protected async retryOpposingSafetyLevels(dealId: string) {
-      const held = this.opposingSafetyHeld.get(dealId)
-      this.opposingSafetyHeld.delete(dealId)
+    protected async retryOpposingDcaLevels(dealId: string) {
+      const held = this.opposingDcaHeld.get(dealId)
+      this.opposingDcaHeld.delete(dealId)
       const findDeal = this.getDeal(dealId)
       if (
         !held ||
@@ -9949,7 +9949,7 @@ function createDCABotHelper<
       })
       const wanted: Grid[] = []
       for (const g of held.levels) {
-        const level = venueCanceledSafetyLevel({
+        const level = venueCanceledDcaLevel({
           order: { side: g.side, price: g.price, dcaLevel: g.dcaLevel },
           currentOrders: findDeal.currentOrders,
           resting,
@@ -9966,13 +9966,13 @@ function createDCABotHelper<
         return
       }
       this.handleLog(
-        `Deal ${dealId}: trying ${wanted.length} held safety order(s) again`,
+        `Deal ${dealId}: trying ${wanted.length} held DCA order(s) again`,
       )
       await this.placeOrders(this.botId, findDeal.deal.symbol.symbol, dealId, {
         new: wanted,
         cancel: [],
       }).catch((e: unknown) =>
-        this.handleWarn(`Cannot place held safety orders of ${dealId}: ${e}`),
+        this.handleWarn(`Cannot place held DCA orders of ${dealId}: ${e}`),
       )
     }
 
@@ -12109,11 +12109,11 @@ function createDCABotHelper<
     }
 
     /**
-     * Fired when a safety order (a DCA ladder level, not the base order) fills.
-     * `level` is the 1-based safety-order number as the user counts them, i.e.
+     * Fired when a DCA order (a DCA ladder level, not the base order) fills.
+     * `level` is the 1-based DCA-order number as the user counts them, i.e.
      * `levels.complete` minus the base order.
      */
-    async sendSafetyOrderFilledAlert(
+    async sendDcaOrderFilledAlert(
       _deal: ExcludeDoc<Deal>,
       _order: Order,
       _level: number,
@@ -13648,7 +13648,7 @@ function createDCABotHelper<
       // spent by this average to get `deal.size`. Left out here, the size
       // over-states the position and the take profit asks for coins the deal
       // does not hold. Spec 128 §4.2.
-      // A safety or add-funds order the venue cancelled part filled is booked
+      // A DCA or add-funds order the venue cancelled part filled is booked
       // by `bookCanceledRegularFill`, so its fill is an entry too. Spec 216
       // §1.2.
       const entryRows = this.getOrdersByStatusAndDealId({
@@ -13793,7 +13793,7 @@ function createDCABotHelper<
         findDeal.deal.status === DCADealStatusEnum.open
       ) {
         // Spec `033`: keyed on `addFundsId`, never on the client order id.
-        // OKX strips every dash out of the id, which makes a safety order whose
+        // OKX strips every dash out of the id, which makes a DCA order whose
         // random tail begins with `A` byte-identical to an addition — 1 in 60.8
         // of them, booking a level the user never added.
         const roa = isAddFundsOrder(order)
@@ -13812,7 +13812,7 @@ function createDCABotHelper<
         }
         findDeal.deal.updateTime = order.updateTime
         // Spec 022: common to the roa/dealTP/regular branches below — an
-        // independent save so every fill this method handles (a safety
+        // independent save so every fill this method handles (a DCA
         // order, an add-funds fill, a plain or reduce-funds TP) updates the
         // deal's observed-fee ledger, not only the final closing TP.
         const fillLedger = await this.computeObservedFeeLedger(findDeal.deal)
@@ -13911,7 +13911,7 @@ function createDCABotHelper<
           const positionEntry = !!order.positionEntry
           if (positionEntry) {
             findDeal.deal.positionEntries = positionEntriesOf(findDeal.deal) + 1
-            // §3.4.3: the target moved — the trail re-bases, as on a safety
+            // §3.4.3: the target moved — the trail re-bases, as on a DCA
             // order fill.
             findDeal.deal.bestPrice = 0
             this.positionEntriesSent?.get(dealId)?.delete(clientOrderId)
@@ -14264,12 +14264,12 @@ function createDCABotHelper<
             this.updateUsage(dealId)
             this.updateDealLastPrices(this.botId)
             this.updateAssets(dealId)
-            // The user-facing safety-order number. `nextLadderLevel` is
+            // The user-facing DCA-order number. `nextLadderLevel` is
             // `levels.complete` minus the add-funds fills that also incremented
             // it (spec `031`), so this does not drift by one per addition the
             // way a raw `levels.complete - 1` does; minus one more because that
             // counter starts at the base order.
-            this.sendSafetyOrderFilledAlert(
+            this.sendDcaOrderFilledAlert(
               findDeal.deal,
               order,
               nextLadderLevel(findDeal.deal) - 1,
@@ -15463,9 +15463,9 @@ function createDCABotHelper<
      * opens on the base order size its owner configured.
      *
      * Settling on its own only answers half the question. `startDeal` sizes the
-     * deal — take profit, safety-order ladder, usage — from `executedQty`, so a
+     * deal — take profit, DCA-order ladder, usage — from `executedQty`, so a
      * settle alone opens a deal a fraction of the requested size and averages
-     * into it with safety orders many times its base. Production settles a
+     * into it with DCA orders many times its base. Production settles a
      * median 39.6 % of what was asked for.
      *
      * Nothing new is placed, priced or merged here: `fillPartiallyFilledOrder`
@@ -15604,7 +15604,7 @@ function createDCABotHelper<
      *
      * The deal has just opened on what filled, so its take profit and stop
      * loss cover that part. Without this the rest of the base order the user
-     * configured is dropped, and the safety orders, sized for the full base,
+     * configured is dropped, and the DCA orders, sized for the full base,
      * average into a fraction of it. Called from `startDeal`, so every path
      * that opens such a deal short gets it: the reposition-tick and restore
      * settles, a row the venue ended, a cancel that raced a partial fill.
@@ -16414,7 +16414,7 @@ function createDCABotHelper<
         // A SPOT LONG entry is grossed up by one taker fee so the deal ends up
         // able to close the size the user configured. A SHORT entry SELLS base
         // — the fee never comes out of the base sent — so grossing up there just
-        // sells MORE base than the user asked for (and more than the safety
+        // sells MORE base than the user asked for (and more than the DCA
         // orders, which never gross up). Bug #396.
         //
         // ⚠️ The reason this gross-up is correct is VENUE-SPECIFIC, and the
@@ -16592,7 +16592,7 @@ function createDCABotHelper<
           // `minAmount` — more base than the wallet was credited on any venue
           // that charges the buy fee in base — and the venue refuses it for
           // funds on every attempt, leaving the deal open with no close on the
-          // book until a safety order fills. `2 - feeFactor` is 1 wherever
+          // book until a DCA order fills. `2 - feeFactor` is 1 wherever
           // `feeFactor` is (futures, short, terminal-simple, third-asset-fee
           // deals), so every path already exempt from the gross-up is untouched.
           if (tpQty * tpPrice < ed.quoteAsset.minAmount) {
@@ -17830,7 +17830,7 @@ function createDCABotHelper<
         // Spec `034`: "the ladder is spent" asked of the ladder, not of the
         // two level counters. `levels.complete` counts add-funds fills and, on
         // an indicator ladder, `levels.all` does not — so the two met after
-        // enough additions alone and a deal that had fired no safety order
+        // enough additions alone and a deal that had fired no DCA order
         // reported it would never spend again.
         const usageSettings = await this.getAggregatedSettings(findDeal.deal)
         // `dcaLadderSize` reports `ordersCount` whether or not DCA is on; a
@@ -18526,7 +18526,7 @@ function createDCABotHelper<
           list.push(o)
           venueConfirmed.set(dealId, list)
         }
-        // Safety orders that never reached the venue, retired below and
+        // DCA orders that never reached the venue, retired below and
         // placed again after the pass. Spec 306.
         const retiredNeverPlaced: Order[] = []
         const toCheck = this.getOrdersByStatusAndDealId({
@@ -18539,7 +18539,7 @@ function createDCABotHelper<
             onAttempts: (n) => (attemptsForOrder = n),
             pace: true,
           })
-          // A `-1` safety order the venue says it does not have was never on
+          // A `-1` DCA order the venue says it does not have was never on
           // the book: an answer, not an unread order. Before this it was only
           // reported unresolved, pass after pass, and the deal kept counting
           // it as resting. A take-profit is left to the restart check, which
@@ -18656,7 +18656,7 @@ function createDCABotHelper<
           this.recordReconcileSweepCatch(filledOrders.length)
         }
         this.processOrdersAfterCheck(filledOrders, partiallyFilledOrders)
-        // Place the retired safety orders again, as the restart check does
+        // Place the retired DCA orders again, as the restart check does
         // with the ones it retires (spec 177 §1.2.4). An order outside the
         // venue's price band is held by `placeOrders` (spec 283). Spec 306.
         for (const o of retiredNeverPlaced) {
@@ -18708,7 +18708,7 @@ function createDCABotHelper<
      * already drifted, because coverage is only ever re-established as a side
      * effect of `placeOrders` and `placeOrders` runs on a fill. So a deal whose
      * take-profit stopped covering its position while that path was broken
-     * stays that way until its next safety order happens to fill — a market
+     * stays that way until its next DCA order happens to fill — a market
      * event that may never arrive. Three production deals were sitting like
      * that across three users on 2026-09-06, one of them with 110,493 B3
      * carrying no take-profit at all.
@@ -18925,7 +18925,7 @@ function createDCABotHelper<
           continue
         }
         // The drift is standing: it does not change between passes, and only
-        // this check or a safety-order fill will move it. Reporting per pass
+        // this check or a DCA-order fill will move it. Reporting per pass
         // would be one warning per drifted deal per pass across the fleet
         // (spec 008). The correction rides the same latch so an armed engine
         // that cannot fix a deal retries it on that cadence rather than
@@ -18954,7 +18954,7 @@ function createDCABotHelper<
         }
         // Spec 325. ONE healthy `NEW` take profit, nothing filled on it, too
         // small for the position: the re-arm below is the upward re-size
-        // `placeOrders` already makes on every safety-order fill (it cancels
+        // `placeOrders` already makes on every DCA-order fill (it cancels
         // that one order with `promotePartialToFilled: false`, then sends the
         // bigger one), so it does not wait for BOT_TP_COVERAGE_REPAIR either.
         // The flag still holds back what it was written for: cancelling a
@@ -19082,7 +19082,7 @@ function createDCABotHelper<
       const paired = covered.size
         ? diff.new.filter((g) => !covered.has(g))
         : diff.new
-      // Whatever the pairing decided, never rest more safety orders than the
+      // Whatever the pairing decided, never rest more DCA orders than the
       // ladder holds. Spec 107.
       const { place, dropped } = capLadderPlacements(
         deal.currentOrders,
@@ -19091,7 +19091,7 @@ function createDCABotHelper<
       )
       if (dropped.length) {
         this.handleWarn(
-          `Deal ${deal.deal._id} reload: refused ${dropped.length} safety order(s) at ${dropped
+          `Deal ${deal.deal._id} reload: refused ${dropped.length} DCA order(s) at ${dropped
             .map((g) => g.price)
             .join(', ')}: they would rest more orders than the ladder holds`,
         )
@@ -19367,7 +19367,7 @@ function createDCABotHelper<
                 if (this.isOrderQuarantined(o)) continue
                 if (this.restartProbeExhausted()) continue
                 // Same bounded retry as the TP/SL loop above, and for the
-                // same reason: this is where three filled safety orders were
+                // same reason: this is where three filled DCA orders were
                 // skipped on a restart because one transient miss each was
                 // read as the venue's answer.
                 const exchangeData = await this.getOrderForReconcile(o, {
@@ -19865,9 +19865,9 @@ function createDCABotHelper<
      * ended CANCELED with a fill. Spec 129.
      *
      * `getAvgPrice` counts such a row since spec 128 §4.2, but it only runs on
-     * a fill. A deal averaged before that keeps the safety-only average in
+     * a fill. A deal averaged before that keeps the DCA-only average in
      * the DB, so its take profit is priced too low and `deal.size` is
-     * overstated until its next safety fill, which may never come. This writes
+     * overstated until its next DCA fill, which may never come. This writes
      * the deal and rebuilds `currentOrders`. It sends and cancels nothing, so
      * a resting take profit keeps its price until something re-places it
      * (§4.4).
@@ -20492,7 +20492,7 @@ function createDCABotHelper<
               dealId: `${d.deal._id}`,
             }).find((o) => o.typeOrder === TypeOrderEnum.dealTP)
             // On a keep-orders reload — a settings save, or a deal restore —
-            // the deal's safety orders are still resting on the venue, because
+            // the deal's DCA orders are still resting on the venue, because
             // this path deliberately skips both teardowns. But `currentOrders`
             // was rebuilt from the deal's CURRENT price, so its levels sit at
             // different prices and sizes than the orders already out there:
@@ -21921,7 +21921,7 @@ function createDCABotHelper<
       const requiredAmount =
         baseAmount * m + gridAmount * (sizeScope === 'base' ? 1 : m)
       // Main-app spec 044: a short spot deal the bot may fund itself. The
-      // requirement is every configured safety order, not only the ones rested
+      // requirement is every configured DCA order, not only the ones rested
       // in advance — they are funded once, upfront.
       // Before the deal exists: the beta gate, asked live — and only when a
       // funding mode would otherwise apply.
@@ -21931,14 +21931,14 @@ function createDCABotHelper<
           ? this.shortSpotFundingMode(settings, true)
           : null
       if (fundingMode) {
-        const safetyQty =
-          (await this.fundedSafetyQty(initialGrids, symbol)) *
+        const dcaQty =
+          (await this.fundedDcaQty(initialGrids, symbol)) *
           (sizeScope === 'base' ? 1 : m)
         const decision = await this.planShortSpotFunding(
           symbol,
           fundingMode,
           baseAmount * m,
-          safetyQty,
+          dcaQty,
           latestPrice,
           balance,
         )
@@ -22063,7 +22063,7 @@ function createDCABotHelper<
         }
       }
       if (claims) {
-        // What this gate just required: the base order and the safety orders
+        // What this gate just required: the base order and the DCA orders
         // that rest with it, the same figure the next deal is compared on.
         return {
           ...result,
@@ -22638,7 +22638,7 @@ function createDCABotHelper<
       }
     }
     /**
-     * Per-deal {@link Sizes} that scale the base order and every safety order
+     * Per-deal {@link Sizes} that scale the base order and every DCA order
      * of a new deal by `ratio`, on top of any compound/risk-reduction `sizes`.
      * `Sizes` are base-quantity deltas stored on the deal, so the reduction
      * holds for the deal's whole life (restarts, ladder rebuilds) exactly as the
@@ -22704,7 +22704,7 @@ function createDCABotHelper<
       }
     }
     /**
-     * Refuse a new deal whose base order or safety orders the exchange minimum
+     * Refuse a new deal whose base order or DCA orders the exchange minimum
      * would raise past what the user configured. The default for DCA bots: a
      * bot opts back into the old behaviour — raise the orders to the minimum
      * and place them — with `allowRaiseToExchangeMin`. A missing value means
@@ -22730,7 +22730,7 @@ function createDCABotHelper<
       sizes?: Sizes | null,
       /**
        * `quiet`: only answer (no log, no report, no latch change) and size
-       * the safety orders with `sizes` too — the check of a scaled deal.
+       * the DCA orders with `sizes` too — the check of a scaled deal.
        */
       opts: { quiet?: boolean } = {},
     ): Promise<boolean> {
@@ -23372,7 +23372,7 @@ function createDCABotHelper<
 
     /**
      * Applies an approving hook's `sizeMultiplier` to a new deal: base order
-     * and every safety order scaled together (on top of compound /
+     * and every DCA order scaled together (on top of compound /
      * risk-reduction `sizes`), then the balance and the exchange minimums are
      * checked again AT the scaled size. Anything that does not hold opens the
      * deal at the configured size, with the reason in the outcome. Never
@@ -23782,7 +23782,7 @@ function createDCABotHelper<
         )
       }
       // §3.2.6: balance, as for a base order. A single-position bot has no
-      // safety orders, so the requirement is the entry alone.
+      // DCA orders, so the requirement is the entry alone.
       const checkBalance = await this.checkBalanceGate(symbol)
       if (checkBalance.unknown) {
         return refuse(
@@ -24328,7 +24328,7 @@ function createDCABotHelper<
             sizes = sized.sizes
             if (reduce.ratio !== null) {
               const pct = this.math.round(reduce.ratio * 100, 1)
-              const message = `Not enough balance for the full deal on ${symbol} (required: ${checkBalance.required}, available: ${checkBalance.available}). Opening it at ${pct}% of the configured size: base and safety orders are reduced by the same ratio`
+              const message = `Not enough balance for the full deal on ${symbol} (required: ${checkBalance.required}, available: ${checkBalance.available}). Opening it at ${pct}% of the configured size: base and DCA orders are reduced by the same ratio`
               this.handleLog(message)
               this.botEventDb.createData({
                 userId: this.userId,
@@ -24771,7 +24771,7 @@ function createDCABotHelper<
       }
     }
     /**
-     * Give a safety-order level about to be placed an id the venue can accept.
+     * Give a DCA-order level about to be placed an id the venue can accept.
      * Spec 161.
      *
      * A level keeps the id it was built with, and the placement loop re-sends a
@@ -24829,7 +24829,7 @@ function createDCABotHelper<
       }
     }
     /**
-     * Spec 332 §4.4. A by-market safety level the venue refused as below its
+     * Spec 332 §4.4. A by-market DCA level the venue refused as below its
      * minimum order value, on a venue that checks that minimum against a
      * trailing average price: raise it in place to the head-room size and
      * give it a fresh id (the refused one is written off, spec 221).
@@ -24982,7 +24982,7 @@ function createDCABotHelper<
       // undefined, and this method returned before placing a single order.
       //
       // What that looked like in production: a Kraken DCA deal opened with NO
-      // safety orders on the book at all. The ladder is built when the base
+      // DCA orders on the book at all. The ladder is built when the base
       // order fills and handed straight to this method as `orderBo.symbol`, so
       // it was dropped here every single time; it only ever reached the
       // exchange if something later reloaded the bot, because the restore path
@@ -25076,7 +25076,7 @@ function createDCABotHelper<
       const settings = await this.getAggregatedSettings(deal?.deal)
       // The same "deal is closed" verdict the block at the end of this method
       // reaches — asked BEFORE anything is sent instead of only after. A caller
-      // that queued on this deal's lock while a close was running (a safety
+      // that queued on this deal's lock while a close was running (a DCA
       // order cancelled with a part-fill during the close's cancel sweep goes
       // through `updateDeal`, which holds a different lock) gets the lock only
       // once the closing take-profit has already filled, with the deal still
@@ -25091,7 +25091,7 @@ function createDCABotHelper<
         this.dealClosedByFilledTp(dealId, settings)
       ) {
         // Still pull whatever ladder is resting, as the post-placement check
-        // would have — a closed position must not keep safety orders on the book.
+        // would have — a closed position must not keep DCA orders on the book.
         const toCancel = this.getOrdersByStatusAndDealId({
           dealId,
           defaultStatuses: true,
@@ -25114,7 +25114,7 @@ function createDCABotHelper<
         this.endMethod(_id)
         return
       }
-      // Spec 285 §4.2: a safety order that adds to this deal's side is held
+      // Spec 285 §4.2: a DCA order that adds to this deal's side is held
       // while the one-way account holds the other direction on the symbol.
       const addingSide = this.isLong ? OrderSideEnum.buy : OrderSideEnum.sell
       const adds = orders.new.filter(
@@ -25122,13 +25122,13 @@ function createDCABotHelper<
       )
       if (
         adds.length &&
-        (await this.holdSafetyOrderAgainstOpposingPosition(pair))
+        (await this.holdDcaOrderAgainstOpposingPosition(pair))
       ) {
         const heldIds = new Set(adds.map((g) => g.newClientOrderId))
         this.handleLog(
-          `Deal ${dealId}: ${adds.length} safety order(s) held, the account holds the opposite direction on ${pair}`,
+          `Deal ${dealId}: ${adds.length} DCA order(s) held, the account holds the opposite direction on ${pair}`,
         )
-        this.armOpposingSafetyRetry(dealId, adds)
+        this.armOpposingDcaRetry(dealId, adds)
         orders = {
           ...orders,
           new: orders.new.filter((g) => !heldIds.has(g.newClientOrderId)),
@@ -25151,7 +25151,7 @@ function createDCABotHelper<
         // they stay resting until the next pass rebuilds the ladder. The
         // local rows do reconcile on their own — the venue's CANCELED events
         // reach `processCanceledOrder` exactly as they would for a cancel
-        // someone else made — but "the deal briefly has fewer safety orders
+        // someone else made — but "the deal briefly has fewer DCA orders
         // than it believes" is a real difference on a live position, and this
         // loop is a re-size rather than a teardown, so it is not one worth
         // trading for a round trip.
@@ -25450,7 +25450,7 @@ function createDCABotHelper<
               // answers this same target WHILE the wallet still cannot fund
               // more: cancelling it to re-send the full size would only be
               // refused and shrunk again, on every pass. It is re-sized once
-              // the target grows past what it was shrunk from (a safety order
+              // the target grows past what it was shrunk from (a DCA order
               // filled), or — spec 326 — once the free balance plus what this
               // order itself locks funds more than it covers. Without that
               // second way out a shrink was permanent: the base came back and
@@ -25517,7 +25517,7 @@ function createDCABotHelper<
                 //
                 // The argument is the CALLER'S INTENT and is therefore a
                 // constant: reaching this line means the deal has an open
-                // position, a safety order just filled, and the only reason we
+                // position, a DCA order just filled, and the only reason we
                 // are cancelling is to send a bigger replacement. That is never
                 // a close, whatever our own copy of the order happens to say.
                 //
@@ -25819,7 +25819,7 @@ function createDCABotHelper<
         // of 878,966 (93.8% short), and every pass logged five `was closed
         // during place orders` cancels seconds before `left open: TP … is
         // FILLED but sold only 54103 of 878966`. checkFilledTp kept the deal
-        // open because the position is live; this cancelled the safety orders
+        // open because the position is live; this cancelled the DCA orders
         // averaging it, leaving an open position with no take-profit and no
         // ladder — silently, since nothing surfaces an uncovered deal.
         //
@@ -25977,11 +25977,11 @@ function createDCABotHelper<
           status: 'FILLED',
           dealId,
         })
-        // A safety order that partially filled and was then CANCELED still
+        // A DCA order that partially filled and was then CANCELED still
         // holds every unit the venue executed before the cancel — the cancel
         // only withdraws what was still resting. `findBaseOrderByDeal` has
         // always counted the BASE order that way (`['CANCELED','FILLED']` +
-        // `executedQty > 0`); the safety orders were counted `FILLED`-only, so
+        // `executedQty > 0`); the DCA orders were counted `FILLED`-only, so
         // each partially-filled-then-cancelled one under-stated the position by
         // whatever it had already executed.
         const filledOrders = [
@@ -27439,7 +27439,7 @@ function createDCABotHelper<
      * Main-app spec 044 §6.5 — the funding trade a hedge leg's `buyDiff` /
      * `buyForAll` / `sellDiff` / `sellForAll` action places at deal open,
      * before the leg's base order is filled virtually. Sized by
-     * {@link planHedgeLegFunding}: the safety orders only, against the balance
+     * {@link planHedgeLegFunding}: the DCA orders only, against the balance
      * of the asset they consume.
      *
      * @returns true when the deal may proceed (traded, or nothing to trade);
@@ -27550,7 +27550,7 @@ function createDCABotHelper<
      *
      * - `buyDiff` / `buyForAll` / `sellDiff` / `sellForAll` with DCA: the base
      *   order is a virtual entry re-priced to the latest price with its
-     *   reserve; the safety orders' asset is acquired upfront by one funding
+     *   reserve; the DCA orders' asset is acquired upfront by one funding
      *   trade (`TypeOrderEnum.funding`, no deal id). Short: buy base, reserve
      *   the entry's quote. Long: sell base for quote, reserve the held base
      *   the entry stands for. A `*Diff` leg whose own free funds cover the
@@ -27681,11 +27681,11 @@ function createDCABotHelper<
         action,
         useDca,
         baseOrderQty: +baseOrder.origQty,
-        safetyQty: this.isLong
+        dcaQty: this.isLong
           ? 0
-          : (await this.fundedSafetyQty(ladder, symbol)) + extra,
-        safetyQuote: this.isLong
-          ? (await this.fundedSafetyQuote(ladder, symbol)) + extra * price
+          : (await this.fundedDcaQty(ladder, symbol)) + extra,
+        dcaQuote: this.isLong
+          ? (await this.fundedDcaQuote(ladder, symbol)) + extra * price
           : 0,
         price,
         freeBase: balances.get(ed.baseAsset.name)?.free ?? 0,
@@ -27750,7 +27750,7 @@ function createDCABotHelper<
         return 'held'
       }
       this.handleLog(
-        `Hedge funding ${action}: ${decision.mode}, safety orders need ${decision.required} ${decision.needAsset}, held ${decision.held}, used ${decision.heldUsed}, price ${price}`,
+        `Hedge funding ${action}: ${decision.mode}, DCA orders need ${decision.required} ${decision.needAsset}, held ${decision.held}, used ${decision.heldUsed}, price ${price}`,
       )
       const entryPrice = +this.math.round(price, ed.priceAssetPrecision)
       const qty = +baseOrder.origQty
@@ -27808,7 +27808,7 @@ function createDCABotHelper<
         if (traded.lotId) {
           lotIds.push(traded.lotId)
         }
-        // Fix round 3: what the safety orders can count on is what executed.
+        // Fix round 3: what the DCA orders can count on is what executed.
         fundingHold = hold(
           decision.needAsset,
           this.fundedNeedAfterFill(
@@ -28054,9 +28054,9 @@ function createDCABotHelper<
       )
       const placedNeed =
         asset === 'base'
-          ? (await this.fundedSafetyQty(asGrids, symbol)) +
+          ? (await this.fundedDcaQty(asGrids, symbol)) +
             others.reduce((acc, o) => acc + qtyOf(o), 0)
-          : (await this.fundedSafetyQuote(asGrids, symbol)) +
+          : (await this.fundedDcaQuote(asGrids, symbol)) +
             others.reduce((acc, o) => acc + qtyOf(o) * +o.price, 0)
       const left = committed - placedNeed
       return left > Math.max(1e-12, committed * 1e-9) ? left : 0
@@ -28182,7 +28182,7 @@ function createDCABotHelper<
 
     /**
      * Base this account's funded deals hold (spec 044 §8): a long hedge leg's
-     * virtual entry, and base committed to safety orders not yet placed.
+     * virtual entry, and base committed to DCA orders not yet placed.
      */
     async reservedFundingBase(baseAsset: string, fresh = false) {
       return FundingReservation.getInstance().reservedBase(
@@ -28220,7 +28220,7 @@ function createDCABotHelper<
     }
 
     /**
-     * Core spec 261 §3.3. A short leg's base or safety SELL that only the
+     * Core spec 261 §3.3. A short leg's base or DCA SELL that only the
      * long leg's coins would cover is refused as not enough balance. Decided
      * on a live balance read (§3.8), never on the stored row; an
      * unreadable balance or long-leg read sends the order (the venue decides,
@@ -28258,7 +28258,7 @@ function createDCABotHelper<
       const qty = +order.origQty
       // §3.7: sells this check passed that a balance may not show yet are
       // reserved; decide and reserve with no await after the read, so sells
-      // checked together (a deal's base + safety burst) share one spare.
+      // checked together (a deal's base + DCA burst) share one spare.
       // §3.8: decided on a balance read from the venue every time. The stored
       // row can lag a sell for far longer than any window (it showed none of a
       // burst's sells 15 minutes on), and the per-account balance limiter may
@@ -28371,21 +28371,21 @@ function createDCABotHelper<
     }
 
     /**
-     * Base a short deal's safety orders sell — what a bot-funded deal buys
+     * Base a short deal's DCA orders sell — what a bot-funded deal buys
      * upfront (spec 044 §2.1). Combo adds its per-level padding.
      */
-    async fundedSafetyQty(ladder: Grid[], _symbol: string) {
+    async fundedDcaQty(ladder: Grid[], _symbol: string) {
       return ladder
         .filter((g) => g.type === TypeOrderEnum.dealRegular)
         .reduce((acc, g) => acc + g.qty, 0)
     }
 
     /**
-     * Quote a long deal's safety orders spend — what a funded long hedge leg
+     * Quote a long deal's DCA orders spend — what a funded long hedge leg
      * raises upfront by selling base (spec 044 §8). No combo padding: the
      * padding is base the short side's levels sell.
      */
-    async fundedSafetyQuote(ladder: Grid[], _symbol: string) {
+    async fundedDcaQuote(ladder: Grid[], _symbol: string) {
       return ladder
         .filter((g) => g.type === TypeOrderEnum.dealRegular)
         .reduce((acc, g) => acc + g.qty * g.price, 0)
@@ -28396,7 +28396,7 @@ function createDCABotHelper<
       symbol: string,
       mode: BaseFundingEnum,
       baseOrderQty: number,
-      safetyQty: number,
+      dcaQty: number,
       price: number,
       balance?: Map<string, { free: number }>,
       /** Inside the funding lock: read reservations past the cache. */
@@ -28423,7 +28423,7 @@ function createDCABotHelper<
       return planShortSpotDealFunding({
         mode,
         baseOrderQty,
-        safetyQty,
+        dcaQty,
         price,
         freeBase: balances.get(ed.baseAsset.name)?.free ?? 0,
         freeQuote: balances.get(ed.quoteAsset.name)?.free ?? 0,
@@ -28498,7 +28498,7 @@ function createDCABotHelper<
           : `sell ${ed?.baseAsset.name ?? 'base'} for the ${ed?.quoteAsset.name ?? 'quote'}`
       const report = (why: string) => {
         this.handleErrors(
-          `Cannot ${what} this deal's safety orders need: ${why}`,
+          `Cannot ${what} this deal's DCA orders need: ${why}`,
           'placeBaseOrder',
           '',
           false,
@@ -28600,7 +28600,7 @@ function createDCABotHelper<
     }
 
     /**
-     * The safety-order need a funding fill actually covers (fix round 3):
+     * The DCA-order need a funding fill actually covers (fix round 3):
      * held funds counted + what the trade acquired net of the fee, capped at
      * the need. A fill inside the tolerance may leave the top level short by
      * a hair; the hold must not claim funds the account does not have.
@@ -28726,7 +28726,7 @@ function createDCABotHelper<
     /**
      * Spec 044 §2.1 at deal open. With a base-funding mode and too little free
      * base, the base order is recorded filled at the current price with no
-     * trade (its quote reserved), and the safety orders' base is bought upfront.
+     * trade (its quote reserved), and the DCA orders' base is bought upfront.
      *
      * @returns `held` — send the base order as usual; `virtual` — the base
      *   order is filled, start the deal; `refused` — reported, deal retired.
@@ -28797,8 +28797,8 @@ function createDCABotHelper<
         deal.deal,
       )
       // Combo: its fee order sells base at open too.
-      const safetyQty =
-        (await this.fundedSafetyQty(ladder, symbol)) +
+      const dcaQty =
+        (await this.fundedDcaQty(ladder, symbol)) +
         (await this.dealOpenExtraNeed(
           symbol,
           ladder,
@@ -28809,12 +28809,12 @@ function createDCABotHelper<
         symbol,
         mode,
         +baseOrder.origQty,
-        safetyQty,
+        dcaQty,
         price,
         undefined,
         fresh,
       )
-      return decision ? { decision, price, safetyQty, deal } : null
+      return decision ? { decision, price, dcaQty, deal } : null
     }
 
     /** {@link fundShortSpotEntry} once the account's funding lock is held. */
@@ -28846,7 +28846,7 @@ function createDCABotHelper<
       if (!planned || planned.decision.kind === 'held') {
         return 'held'
       }
-      const { decision, price, safetyQty } = planned
+      const { decision, price, dcaQty } = planned
       const ed = await this.getExchangeInfo(symbol)
       if (decision.kind === 'refuse') {
         return refuse(
@@ -28866,11 +28866,11 @@ function createDCABotHelper<
         sourcedByBot: decision.sourcedByBot,
       }
       let fundingHold =
-        safetyQty > 0
+        dcaQty > 0
           ? {
               asset: 'base' as const,
-              committed: safetyQty,
-              remaining: safetyQty,
+              committed: dcaQty,
+              remaining: dcaQty,
             }
           : undefined
       const invalidate = () =>
@@ -28922,10 +28922,10 @@ function createDCABotHelper<
         if (traded.lotId) {
           lotIds.push(traded.lotId)
         }
-        // Fix round 3: what the safety orders can count on is what executed.
+        // Fix round 3: what the DCA orders can count on is what executed.
         const fee = await this.getUserFee(symbol)
         const covered = this.fundedNeedAfterFill(
-          safetyQty,
+          dcaQty,
           decision.heldUsed,
           traded.executed,
           'base',
@@ -28964,7 +28964,7 @@ function createDCABotHelper<
       invalidate()
       this.recordVirtualEntry(baseOrder, qty, entryPrice)
       this.handleLog(
-        `Deal ${dealId} funded by the bot (${mode}): base order ${baseOrder.origQty} recorded at ${entryPrice} without a trade, ${decision.heldUsed} free base used for the safety orders`,
+        `Deal ${dealId} funded by the bot (${mode}): base order ${baseOrder.origQty} recorded at ${entryPrice} without a trade, ${decision.heldUsed} free base used for the DCA orders`,
       )
       return 'virtual'
     }
@@ -29718,7 +29718,7 @@ function createDCABotHelper<
           const long = this.isLong
           // Spec `031`: a CONFIGURED ladder level, not merely a `dealRegular`
           // row. `addDealFunds` builds its order as `dealRegular` too, and
-          // counting it here retired the deal's next safety order — one per
+          // counting it here retired the deal's next DCA order — one per
           // addition, whatever the amount added.
           const filledRegular = this.getOrdersByStatusAndDealId({
             status: ['FILLED', 'PARTIALLY_FILLED'],
@@ -29739,7 +29739,7 @@ function createDCABotHelper<
           }
           // Spec `115`: every configured level has filled. Falling through to
           // the "no count" branches below kept each rebuilt level on the far
-          // side of the price, so a settings edit re-sent a spent safety order.
+          // side of the price, so a settings edit re-sent a spent DCA order.
           const ladderSpent = dcaOrdersCount > 0 && left === 0
           if (ladderSpent) {
             currentOrders = []
@@ -31087,7 +31087,7 @@ function createDCABotHelper<
         return false
       }
       // Nothing new rests on the deal while it is closed in slices, and its
-      // safety orders go: a split stop loss must not keep buying.
+      // DCA orders go: a split stop loss must not keep buying.
       this.allowToPlaceOrders.set(dealId, false)
       const ladder = this.getOrdersByStatusAndDealId({
         status: 'NEW',
@@ -32638,7 +32638,7 @@ function createDCABotHelper<
       _expired: boolean,
     ): Promise<void> {
       // A resting TP can take some size and then be canceled — by us, when a
-      // safety order fills and the TP has to be re-sized, or by the venue. The
+      // DCA order fills and the TP has to be re-sized, or by the venue. The
       // executed part is a real sale, and the cancel message carries it. If it
       // is not recorded the deal keeps counting base it no longer owns: every
       // later TP is sized above the free balance, the venue rejects it, and the
@@ -33087,14 +33087,14 @@ function createDCABotHelper<
     }
 
     /**
-     * A safety or add-funds order (`dealRegular`) that ended CANCELED with part
+     * A DCA or add-funds order (`dealRegular`) that ended CANCELED with part
      * of it executed, and not by this bot's request. Spec `216`.
      *
      * The executed part is a position the account holds, and no other event
      * reports it: the venue's cancel is the last word on the order. It is
      * booked through the same `updateDeal` branch a fill of this order takes —
      * an add-funds order into `deal.funds`, settling its `pendingAddFunds`
-     * entry, a safety order into the deal's balances — and only once, keyed on
+     * entry, a DCA order into the deal's balances — and only once, keyed on
      * `processedFilled` like a fill. A cancel the bot asked for is left to the
      * engine's cancel path (spec 156 §3), and a deal that is not open is left
      * alone: `updateDeal` would sell the quantity at market there.
@@ -33128,7 +33128,7 @@ function createDCABotHelper<
     }
 
     /**
-     * Safety orders are placed back when the venue cancels them after they
+     * DCA orders are placed back when the venue cancels them after they
      * rested (DCA and Combo bots alike). Add/reduce-funds orders are not: an
      * entry the user asked for is theirs to send again. Spec 247.
      */
@@ -33188,7 +33188,7 @@ function createDCABotHelper<
     }
 
     /**
-     * Place a venue-cancelled safety order back at its level, if the deal is
+     * Place a venue-cancelled DCA order back at its level, if the deal is
      * open and still wants that level resting. A level the price has already
      * passed is sent as the same limit order: a buy above the market (a sell
      * below it) executes at once at the better market price. Spec 247.
@@ -33212,7 +33212,7 @@ function createDCABotHelper<
       if (this.dealBookRebuildInFlight(dealId)) {
         return false
       }
-      const level = venueCanceledSafetyLevel({
+      const level = venueCanceledDcaLevel({
         order,
         currentOrders: findDeal.currentOrders,
         resting: this.getOrdersByStatusAndDealId({
@@ -33243,7 +33243,7 @@ function createDCABotHelper<
     }
 
     /**
-     * The bot stopped retrying a safety order the venue refused for balance
+     * The bot stopped retrying a DCA order the venue refused for balance
      * for 24 h (spec 271). On a DCA deal whose ladder records skipped levels
      * (spec 233: not Combo, not indicator-driven DCA) the level goes onto
      * `deal.missedLevels`, which keeps it off the book until the user executes
@@ -33258,7 +33258,7 @@ function createDCABotHelper<
       if (!findDeal || findDeal.deal.status !== DCADealStatusEnum.open) {
         return
       }
-      const level = venueCanceledSafetyLevel({
+      const level = venueCanceledDcaLevel({
         order,
         currentOrders: findDeal.currentOrders,
         resting: this.getOrdersByStatusAndDealId({
@@ -34246,7 +34246,7 @@ function createDCABotHelper<
 
     /**
      * Is a close at the live price still a profit for this deal? Spec 049's
-     * floor, asked of the CURRENT average (a safety-order fill moves it) and
+     * floor, asked of the CURRENT average (a DCA-order fill moves it) and
      * the CURRENT tick.
      */
     async trailingCloseStillProfitable(d: FullDeal<ExcludeDoc<Deal>>) {
@@ -35744,14 +35744,14 @@ function createDCABotHelper<
       ) {
         this.allowedMethods.add('sendDealClosedAlert')
         this.allowedMethods.add('sendDealOpenedAlert')
-        this.allowedMethods.add('sendSafetyOrderFilledAlert')
+        this.allowedMethods.add('sendDcaOrderFilledAlert')
         this.allowedMethods.add('sendMaxDealsReachedAlert')
         this.allowedMethods.add('sendEightyAlert')
         this.allowedMethods.add('sendHundredAlert')
       } else {
         this.allowedMethods.delete('sendDealClosedAlert')
         this.allowedMethods.delete('sendDealOpenedAlert')
-        this.allowedMethods.delete('sendSafetyOrderFilledAlert')
+        this.allowedMethods.delete('sendDcaOrderFilledAlert')
         this.allowedMethods.delete('sendMaxDealsReachedAlert')
         this.allowedMethods.delete('sendEightyAlert')
         this.allowedMethods.delete('sendHundredAlert')
@@ -36829,7 +36829,7 @@ function createDCABotHelper<
         // become: a close the venue rejected (which disarms nothing, and whose
         // in-memory `closeBySl` guard dies with the worker), a restart
         // re-registering the stale level through `setDealForStopLoss`, or a
-        // safety-order fill, which zeroes `bestPrice` and so makes
+        // DCA-order fill, which zeroes `bestPrice` and so makes
         // `checkTrailing` recompute the level just under the CURRENT price
         // while the deal is under water.
         //
@@ -37576,17 +37576,17 @@ function createDCABotHelper<
             // Spec 285 §4.3: held, not marked processing — the next tick past
             // the level asks again (cached for the retry window).
             if (
-              await this.holdSafetyOrderAgainstOpposingPosition(
+              await this.holdDcaOrderAgainstOpposingPosition(
                 deal.deal.symbol.symbol,
               )
             ) {
               continue
             }
-            // Spec 296: no market safety order into a re-denominated pair.
+            // Spec 296: no market DCA order into a re-denominated pair.
             if (await this.holdForTokenRatioChange(deal.deal._id)) {
               continue
             }
-            // Spec 298: no safety order into a deal held for a base shortfall.
+            // Spec 298: no DCA order into a deal held for a base shortfall.
             if (await this.holdForSpotShortfall(`${deal.deal._id}`)) {
               continue
             }
@@ -37602,12 +37602,12 @@ function createDCABotHelper<
                   // position side does not name the leg. Omitting positionSide
                   // here left it undefined through `convertGridToOrder`, so the
                   // connector fell back to the one-way default ('net' on OKX)
-                  // and the venue rejected this DCA-by-market safety order —
+                  // and the venue rejected this DCA-by-market DCA order —
                   // OKX 51000 "Parameter posSide error", Binance USDM -4061
                   // "Order's position side does not match user's setting" —
                   // while the base order and TP, which do pass it, filled
                   // normally, so the deal opened and then stopped averaging
-                  // down. Same expression the regular safety-order path uses
+                  // down. Same expression the regular DCA-order path uses
                   // (`sendGridToExchange` in `checkOrders`) and the sibling
                   // TP-by-market call below. Non-hedge accounts are unaffected:
                   // BOTH maps to the same 'net' that undefined did.
@@ -37744,7 +37744,7 @@ function createDCABotHelper<
         // Spec `360` §3.1: an accepted take-profit does NOT end the episode.
         // Bitget accepts a reduce-only order with no position under it and
         // cancels it seconds later, so clearing here restarted the hour of
-        // spec `277` §1.3 on every safety fill and the deal was never closed.
+        // spec `277` §1.3 on every DCA fill and the deal was never closed.
         // Only a position read that finds the position ends it.
         return result
       }
@@ -39210,7 +39210,7 @@ function createDCABotHelper<
         // treated as funds the deal moved — so a row has to answer for what a
         // venue actually executed, not for what it was planned to do.
         // `executedFillQty` is where that judgement lives; it drops a cancelled
-        // order that never reached a venue (combo safety rows are persisted
+        // order that never reached a venue (combo DCA rows are persisted
         // with `orderId: '-1'` and `executedQty === origQty` before they are
         // placed, so cancelling one used to read as a full fill) and stops a
         // row that reports `executedQty: '0'` from being counted at its
@@ -39478,7 +39478,7 @@ function createDCABotHelper<
     }
     /**
      * Main-app spec 044 §5 (phase 2) — before a settings patch that changes a
-     * short spot deal's ladder is applied, buy the base its unfilled safety
+     * short spot deal's ladder is applied, buy the base its unfilled DCA
      * orders need beyond what the account's free base (in `auto`) and the
      * deal's own resting sells already cover.
      *
@@ -39492,7 +39492,7 @@ function createDCABotHelper<
      * @returns false when the account cannot fund it (reported; the patch
      *   must not be applied), true otherwise.
      */
-    async fundAddedSafetyOrders(
+    async fundAddedDcaOrders(
       findDeal: FullDeal<ExcludeDoc<Deal>>,
       dealId: string,
       patch: Partial<Deal['settings']>,
@@ -39512,7 +39512,7 @@ function createDCABotHelper<
       if (!mode) {
         return true
       }
-      const probe = await this.planAddedSafetyOrders(
+      const probe = await this.planAddedDcaOrders(
         findDeal,
         dealId,
         patch,
@@ -39524,11 +39524,11 @@ function createDCABotHelper<
         return true
       }
       if (!probe.trade) {
-        await this.holdAddedSafetyOrders(dealId, probe.committedDelta)
+        await this.holdAddedDcaOrders(dealId, probe.committedDelta)
         return true
       }
       const locked = await this.runFundingSerialised((lease) =>
-        this.fundAddedSafetyOrdersLocked(dealId, patch, mode, lease),
+        this.fundAddedDcaOrdersLocked(dealId, patch, mode, lease),
       ).catch((e: unknown) => ({
         acquired: false as const,
         reason: `${(e as Error)?.message ?? e}`,
@@ -39573,7 +39573,7 @@ function createDCABotHelper<
      * of OTHER deals' reservations (`auto`) — this deal's own hold is for
      * exactly these levels, so it is not subtracted from itself.
      */
-    async planAddedSafetyOrders(
+    async planAddedDcaOrders(
       findDeal: FullDeal<ExcludeDoc<Deal>>,
       dealId: string,
       patch: Partial<Deal['settings']>,
@@ -39601,8 +39601,8 @@ function createDCABotHelper<
           .sort((a, b) => a.number - b.number)
       const needOf = async (grids: Grid[]) =>
         long
-          ? await this.fundedSafetyQuote(grids, symbol)
-          : await this.fundedSafetyQty(grids, symbol)
+          ? await this.fundedDcaQuote(grids, symbol)
+          : await this.fundedDcaQty(grids, symbol)
       const ladder = await ladderOf({ ...findDeal.deal.settings, ...patch })
       const before = await ladderOf(findDeal.deal.settings)
       const filledLevels = this.getOrdersByStatusAndDealId({
@@ -39610,7 +39610,7 @@ function createDCABotHelper<
         status: ['FILLED', 'PARTIALLY_FILLED'],
       }).filter((o) => isLadderOrder(o)).length
       const needed = await needOf(ladder.slice(filledLevels))
-      // The deal's own resting safety orders already hold their funds.
+      // The deal's own resting DCA orders already hold their funds.
       const resting = this.getOrdersByStatusAndDealId({
         dealId,
         defaultStatuses: true,
@@ -39679,7 +39679,7 @@ function createDCABotHelper<
      * Grow (or shrink) the deal's `fundingHold` by the ladder change: the new
      * levels are not on the book until `rebuildDealOrders` places them.
      */
-    async holdAddedSafetyOrders(dealId: string, committedDelta: number) {
+    async holdAddedDcaOrders(dealId: string, committedDelta: number) {
       const current = this.getDeal(dealId)
       const hold = current?.deal.fundingHold
       if (!current || !hold || !committedDelta) {
@@ -39703,8 +39703,8 @@ function createDCABotHelper<
       )
     }
 
-    /** {@link fundAddedSafetyOrders} once the account's funding lock is held. */
-    async fundAddedSafetyOrdersLocked(
+    /** {@link fundAddedDcaOrders} once the account's funding lock is held. */
+    async fundAddedDcaOrdersLocked(
       dealId: string,
       patch: Partial<Deal['settings']>,
       mode: BaseFundingEnum,
@@ -39715,7 +39715,7 @@ function createDCABotHelper<
       if (!findDeal || findDeal.deal.status !== DCADealStatusEnum.open) {
         return true
       }
-      const planned = await this.planAddedSafetyOrders(
+      const planned = await this.planAddedDcaOrders(
         findDeal,
         dealId,
         patch,
@@ -39728,7 +39728,7 @@ function createDCABotHelper<
       const { symbol, ed, price, long, needed, resting, held, plan, trade } =
         planned
       if (!trade) {
-        await this.holdAddedSafetyOrders(dealId, planned.committedDelta)
+        await this.holdAddedDcaOrders(dealId, planned.committedDelta)
         return true
       }
       if (trade.affordable === false) {
@@ -39784,7 +39784,7 @@ function createDCABotHelper<
         sourcedByBot: !!prev?.sourcedByBot && heldUsed === 0,
       }
       await this.saveDeal(current, { botFunding: current.deal.botFunding })
-      await this.holdAddedSafetyOrders(dealId, planned.committedDelta)
+      await this.holdAddedDcaOrders(dealId, planned.committedDelta)
       return true
     }
     /**
@@ -39813,7 +39813,7 @@ function createDCABotHelper<
         const beforeFunding = this.getDeal(dealId)
         if (
           beforeFunding &&
-          !(await this.fundAddedSafetyOrders(beforeFunding, dealId, settings))
+          !(await this.fundAddedDcaOrders(beforeFunding, dealId, settings))
         ) {
           return
         }
@@ -39918,7 +39918,7 @@ function createDCABotHelper<
 
     /**
      * Whether a deal settings patch changes only how the deal takes profit.
-     * Such an edit has no business touching the safety-order ladder: the
+     * Such an edit has no business touching the DCA-order ladder: the
      * ladder's prices and sizes do not read any of these keys, so cancelling
      * and re-placing it only re-prices it at today's price and costs every
      * level its place in the book. Compared by value against the deal's
@@ -39969,7 +39969,7 @@ function createDCABotHelper<
     /**
      * Whether a deal settings patch changes only how many ladder levels the
      * deal has or rests: the number of active smart orders (spec 195) and/or
-     * the total number of safety orders (spec 196 — with `dcaLevelsCap`, the
+     * the total number of DCA orders (spec 196 — with `dcaLevelsCap`, the
      * form that count takes on an indicator / custom ladder). No level's price
      * or size reads them — a level is generated from its index alone, and the
      * take profit from the filled position — so such an edit cancels the
@@ -40014,7 +40014,7 @@ function createDCABotHelper<
      *   (§4.2): no order could carry it.
      * - A take profit the venue filled IN FULL under the cancel (spec `026`)
      *   comes back FILLED, a real exit; the caller books it.
-     * - Entries (base remainder, safety orders, add funds) and reduce-funds
+     * - Entries (base remainder, DCA orders, add funds) and reduce-funds
      *   orders keep the promotion: what they executed is booked as a fill of
      *   their own kind, which is never a close.
      */
@@ -40345,7 +40345,7 @@ function createDCABotHelper<
           },
         )
       } else if (activeOrdersOnly) {
-        // The routine re-size diff, on the safety orders alone: resting
+        // The routine re-size diff, on the DCA orders alone: resting
         // levels the regenerated ladder no longer holds are cancelled, its
         // levels with nothing resting are placed. A level is matched by price
         // and side — the active count does not size it.
@@ -40386,7 +40386,7 @@ function createDCABotHelper<
      * https://community.gainium.io/t/restart-option-for-individual-deals/5302
      *
      * The rebuild is the same one a deal settings save runs, with the settings
-     * left as they are — so a safety order or take profit that was refused
+     * left as they are — so a DCA order or take profit that was refused
      * (not enough balance at the time) is sent again once funds are there.
      */
     @IdMute(
@@ -40707,7 +40707,7 @@ function createDCABotHelper<
         position.deal.displayAvg = avg.display
         position.deal.settings.avgPrice = avg.avg
       }
-      // §4.2.5: a position has no safety orders (§2.3.1); its unfilled ones
+      // §4.2.5: a position has no DCA orders (§2.3.1); its unfilled ones
       // go with the rebuild, which also re-sizes the TP and the SL.
       position.deal.settings.useDca = false
       position.deal.bestPrice = 0
@@ -40745,7 +40745,7 @@ function createDCABotHelper<
 
     /**
      * Spec 139 §5.1.1: an open deal becomes its pair's position — its unfilled
-     * safety orders are cancelled and its TP rebuilt.
+     * DCA orders are cancelled and its TP rebuilt.
      */
     private async convertToPosition(dealId: string) {
       const d = this.getDeal(dealId)
@@ -41669,7 +41669,7 @@ function createDCABotHelper<
     }
 
     /**
-     * How many DCA safety-order levels this deal's ladder defines.
+     * How many DCA-order levels this deal's ladder defines.
      *
      * Each `dcaCondition` counts a different thing, and `settings.ordersCount`
      * is only the answer for `percentage`/`dynamicAr`. `createInitialDealOrders`
@@ -41705,7 +41705,7 @@ function createDCABotHelper<
     }
 
     /**
-     * Fill the deal's NEXT safety order now, at market, instead of waiting for
+     * Fill the deal's NEXT DCA order now, at market, instead of waiting for
      * price (or an indicator signal) to reach it. Feature request:
      * https://community.gainium.io/t/execute-next-dca-manually/5072
      *
@@ -41773,7 +41773,7 @@ function createDCABotHelper<
       const settings = await this.getAggregatedSettings(deal.deal)
       const ladderSize = this.dcaLadderSize(settings)
       // `levels.complete` counts the base order as 1, and `createInitialDealOrders`
-      // numbers safety orders from 1 — so the next safety order's `levelNumber`
+      // numbers DCA orders from 1 — so the next DCA order's `levelNumber`
       // IS `levels.complete`, MINUS the add-funds fills that also incremented
       // it (spec `031` §5). `deal.funds` records exactly those, and is the same
       // correction `getDealDCAByMarketToCheck` applies to the same two fields.
@@ -41837,7 +41837,7 @@ function createDCABotHelper<
         opts.expectedLevel !== level
       ) {
         // The ladder moved between the dashboard rendering the confirmation and
-        // the user confirming it — a safety order filled on its own in that
+        // the user confirming it — a DCA order filled on its own in that
         // window. Refusing is the only safe answer: executing "the next level"
         // would silently be a DIFFERENT level than the one the user was shown
         // the numbers for.
@@ -41856,7 +41856,7 @@ function createDCABotHelper<
       }
       // Regenerate the ladder rather than reading `currentOrders`: this is the
       // only shape that also works for `dcaCondition: 'indicators'`, whose
-      // safety orders are stripped out of `currentOrders` entirely (they never
+      // DCA orders are stripped out of `currentOrders` entirely (they never
       // rest on a venue — they fire on a signal). Prices still come from
       // `deal.initialPrice`, so they are the same prices the ladder always had;
       // the 5th argument only sizes a quote/usd order against the price we are
@@ -41877,7 +41877,7 @@ function createDCABotHelper<
         return fail(`Cannot find DCA level ${level} on this deal`)
       }
       const ladderPrice = dcaOrder.price
-      // A resting safety order exists only when the ladder is actually placed on
+      // A resting DCA order exists only when the ladder is actually placed on
       // the venue. It is not for `indicators` (stripped from `currentOrders`),
       // and not when `dcaByMarket` / `useOppositeBalance` suppress `dealRegular`
       // sends in `placeOrders`.
@@ -42224,7 +42224,7 @@ function createDCABotHelper<
       if (result && result.status !== 'FILLED') {
         // `deal` was read before the exchange round trip, and `saveDeal`
         // replaces the map entry with a copy — a fill processed meanwhile (an
-        // earlier pending addition, a safety order) lives only on the current
+        // earlier pending addition, a DCA order) lives only on the current
         // entry. Build on that one, or the fill is written back as pending.
         const live = this.getDeal(dealId) ?? deal
         live.deal.pendingAddFunds = [

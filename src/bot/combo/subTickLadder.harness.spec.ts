@@ -13,7 +13,7 @@ process.env.NODE_ENV = 'testing'
  * it sold.
  *
  * The minigrid is the production one: a short USDT perpetual combo deal,
- * safety level 2, range 0.0265025–0.0269 (1.5 % of 0.0265), 10 levels, price
+ * DCA level 2, range 0.0265025–0.0269 (1.5 % of 0.0265), 10 levels, price
  * precision 4. Drives the REAL `createMinigrid` → `updateMinigrid` →
  * `generateGridsOnPrice` → `findDiffCombo` chain with the real grid builders
  * borrowed from MainBot. Balances, persistence and `placeOrders` are recorded
@@ -288,8 +288,8 @@ const makeBot = (
   return new (TestBot as any)()
 }
 
-/** The safety order whose fill opens the minigrid. */
-const safetyOrder = (price: number, qty: number, long: boolean) => ({
+/** The DCA order whose fill opens the minigrid. */
+const dcaOrder = (price: number, qty: number, long: boolean) => ({
   clientOrderId: 'CMB-RO-176',
   symbol: SYMBOL,
   dealId: DEAL_ID,
@@ -310,7 +310,7 @@ const safetyOrder = (price: number, qty: number, long: boolean) => ({
 const open = async (bot: any, price = 0.0269, qty = 1720, long = false) => {
   const grids = await bot.createMinigrid(
     bot.deal.deal,
-    safetyOrder(price, qty, long),
+    dcaOrder(price, qty, long),
     false,
   )
   for (const g of grids) {

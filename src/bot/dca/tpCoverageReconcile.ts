@@ -10,7 +10,7 @@
  * of the still-live order. What that fix cannot do is repair the deals already
  * drifted — coverage is only ever re-established as a side effect of
  * `placeOrders`, which runs on a fill, so a deal whose coverage broke while the
- * path was broken stays broken until its next safety order happens to fill.
+ * path was broken stays broken until its next DCA order happens to fill.
  * Three production deals were sitting that way on 2026-09-06, across three
  * users: B3-USDC `6a90e161…` with 110,493 B3 carrying no take-profit at all,
  * and CTSIUSDT `6a978104…` / DGBUSDT `691de676…` each resting two take-profits

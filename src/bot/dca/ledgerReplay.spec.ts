@@ -2,7 +2,7 @@ process.env.NODE_ENV = 'testing'
 
 /**
  * Tests for spec `367` §4.2–§4.3 (pure half) and the spec `024` rebuild it
- * shares. A safety-order fill written FILLED but never booked into the deal's
+ * shares. A DCA-order fill written FILLED but never booked into the deal's
  * ledger is found from the deal's own rows, and only when the gap is exactly
  * a set of such fills on BOTH sides.
  *
@@ -52,7 +52,7 @@ const row = (
   ...over,
 })
 
-/** A spot SHORT: base order and two safety orders sell, nothing bought yet. */
+/** A spot SHORT: base order and two DCA orders sell, nothing bought yet. */
 const BO = row('D-BO-367', 'dealStart', 'SELL', '0.00019', '52100.5', 1)
 const SO_1 = row('D-RO-367a', 'dealRegular', 'SELL', '0.00028', '53012.14', 2)
 const SO_2 = row('D-RO-367b', 'dealRegular', 'SELL', '0.00041', '54000.1', 3)
@@ -84,7 +84,7 @@ describe('spec 367: ledgerReplay (pure)', () => {
     expect(r.kind).to.equal('agrees')
   })
 
-  it('§1.1.2 a FILLED safety order missing from the ledger is named', () => {
+  it('§1.1.2 a FILLED DCA order missing from the ledger is named', () => {
     const r = findUnbookedEntryFills(input(booked(BO, SO_2), [BO, SO_1, SO_2]))
     expect(r.kind).to.equal('unbooked')
     if (r.kind !== 'unbooked') return
@@ -93,7 +93,7 @@ describe('spec 367: ledgerReplay (pure)', () => {
     expect(r.gap.quote).to.be.closeTo(0.00028 * 53012.14, 1e-9)
   })
 
-  it('§1.1.2 two missing safety orders are both named', () => {
+  it('§1.1.2 two missing DCA orders are both named', () => {
     const r = findUnbookedEntryFills(input(booked(BO), [BO, SO_1, SO_2]))
     expect(r.kind).to.equal('unbooked')
     if (r.kind !== 'unbooked') return
@@ -129,7 +129,7 @@ describe('spec 367: ledgerReplay (pure)', () => {
     expect(handled.kind).to.equal('unexplained')
   })
 
-  it('§4.3 a CANCELED part-filled safety order is not booked as a fill', () => {
+  it('§4.3 a CANCELED part-filled DCA order is not booked as a fill', () => {
     const part = { ...SO_1, status: 'CANCELED' }
     const r = findUnbookedEntryFills(input(booked(BO, SO_2), [BO, part, SO_2]))
     expect(r.kind).to.equal('unexplained')
@@ -207,11 +207,11 @@ describe('spec 370: add-funds rows move both sides', () => {
 /**
  * Spec `372`: base identifies a fill, quote only confirms it. A ledger whose
  * quote carries price rounding (a fill booked at one reading of its price, the
- * row holding another) is not a defect, and must not hide a missing safety
+ * row holding another) is not a defect, and must not hide a missing DCA
  * order either.
  */
 describe('spec 372: quote tolerance scaled to the deal', () => {
-  it('§1.1.2 a missing safety order is booked on a deal with a 0.01 quote drift', () => {
+  it('§1.1.2 a missing DCA order is booked on a deal with a 0.01 quote drift', () => {
     const ledger = booked(BO, SO_2)
     ledger.quote += 0.01
     const r = findUnbookedEntryFills(input(ledger, [BO, SO_1, SO_2]))

@@ -100,7 +100,7 @@ const PROD_GRID_BOT = {
 /**
  * Field shape of a live production DCA bot. The settings are
  * `DCA_FORM_DEFAULTS` — every bot created through the platform carries them —
- * with the stop loss, trailing exits and safety-order ladder set away from the
+ * with the stop loss, trailing exits and DCA-order ladder set away from the
  * defaults, because the point of `extended` is that those survive a
  * read-modify-create round trip.
  */
@@ -461,7 +461,7 @@ describe('spec 062 — bots.dca / bots.combo / deals.dca field presets', () => {
   })
 
   describe('§1.1 extended returns the DCA settings it names', () => {
-    it('returns the stop loss, the trailing exits and the safety-order ladder', () => {
+    it('returns the stop loss, the trailing exits and the DCA-order ladder', () => {
       const res = read(PROD_DCA_BOT as any, 'bots.dca', 'extended')
       expect(res.settings?.useSl).to.equal(true)
       expect(res.settings?.slPerc).to.equal('-7')
@@ -483,7 +483,7 @@ describe('spec 062 — bots.dca / bots.combo / deals.dca field presets', () => {
   })
 
   describe("§1.1 extended returns the deal's order ladder", () => {
-    it('returns the safety order size and count', () => {
+    it('returns the DCA order size and count', () => {
       const res = read(PROD_DCA_DEAL as any, 'deals.dca', 'extended')
       expect(res.settings?.baseOrderSize).to.equal('50')
       expect(res.settings?.orderSize).to.equal('25')

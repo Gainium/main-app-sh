@@ -20,7 +20,7 @@ import { LOG_PREFIX } from './types'
  * published. It is a silent blind spot: every counter reads healthy because the
  * order simply never becomes a candidate.
  *
- * That is exactly how a filled Kraken ETH/EUR safety order went unnoticed for
+ * That is exactly how a filled Kraken ETH/EUR DCA order went unnoticed for
  * 15h38m on 2026-08-28 (bot `EG_ETH_1`): the venue filled it at 16:15 UTC, and
  * the detector — which exists to catch that — had no price for `ETHEUR` at all.
  *

@@ -3,14 +3,14 @@ process.env.NODE_ENV = 'testing'
 /**
  * `reduceToAvailableBalance`: when the free balance cannot fund a whole deal,
  * the bot opens it scaled down to what is available — base order and every
- * safety order by the same ratio — instead of skipping it, unless the reduced
+ * DCA order by the same ratio — instead of skipping it, unless the reduced
  * base order is under the user's floor (`reduceToAvailableMinSize`).
  *
  * Drives the REAL `dcaHelper.reduceToAvailableRatio` / `scaleDealSizes`, and
  * through them the real `getBaseOrder` and `createInitialDealOrders`, over the
  * mixin with a minimal base class: no stack, DB, Redis or venue.
  *
- * Fixture: a spot DCA long, 100 USD base order and 3 safety orders of 50 USD,
+ * Fixture: a spot DCA long, 100 USD base order and 3 DCA orders of 50 USD,
  * on a pair whose minimums are far below the sizes.
  *
  * Fixture ids are synthetic — this file is public.
@@ -243,7 +243,7 @@ describe('reduceToAvailableBalance — open a smaller deal instead of none', () 
     ).to.equal(null)
   })
 
-  it('scales the base order and every safety order by the same ratio', async () => {
+  it('scales the base order and every DCA order by the same ratio', async () => {
     const { bot } = buildBot()
     const ratio = 0.4
     const fullBase = await bot.getBaseOrder(PAIR, undefined, undefined, PRICE)

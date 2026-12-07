@@ -4,7 +4,7 @@ process.env.NODE_ENV = 'testing'
  * Pins the order-map shape spec
  * `364.an-own-cancel-promoted-to-filled-is-missed-at-close` starts from.
  *
- * A Bybit USDT-perp safety order rests part filled when the trailing take
+ * A Bybit USDT-perp DCA order rests part filled when the trailing take
  * profit cancels it. The venue's user stream reports it CANCELED with the part
  * executed, and `processOrderQueue` puts that report in the map. The cancel
  * answer is a read-back taken after the cancel (`sleep` + `getOrder`), so it
@@ -24,7 +24,7 @@ import { ExchangeEnum, StatusEnum } from '../../types'
 
 const CLIENT_ID = 'D-RO-spec364'
 
-const safetyOrder = (over: Record<string, unknown> = {}) =>
+const dcaOrder = (over: Record<string, unknown> = {}) =>
   ({
     symbol: 'PAIRUSDT',
     orderId: '00000000-0000-0000-0000-000000000364',
@@ -50,7 +50,7 @@ describe('a late cancel answer promotes the stream-cancelled part fill (spec 364
     b.orders = new Map()
     b.canceledMap = new Map()
     b.unknownOrderInFlight = new Map()
-    const streamed = safetyOrder({ status: 'CANCELED', updateTime: 1795000001000 })
+    const streamed = dcaOrder({ status: 'CANCELED', updateTime: 1795000001000 })
     b.exchange = {
       returnBad: () => (e: Error) => ({ status: StatusEnum.notok, reason: e.message, data: null }),
       async cancelOrder() {
@@ -70,9 +70,9 @@ describe('a late cancel answer promotes the stream-cancelled part fill (spec 364
     b.deleteOrder = (id: string) => b.orders.delete(id)
     b.updateOrderOnDb = () => undefined
     b.convertOrderExecutedQty = async (o: any) => o.executedQty
-    // DCA's override answers true for every safety order (dcaHelper).
+    // DCA's override answers true for every DCA order (dcaHelper).
     b.setFilledInsteadOfCanceled = async () => true
-    const snapshot = safetyOrder()
+    const snapshot = dcaOrder()
     b.orders.set(CLIENT_ID, snapshot)
 
     await b.cancelOrderOnExchange(snapshot)

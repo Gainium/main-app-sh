@@ -82,7 +82,7 @@ export const marketClosedLevelKey = (order: LevelOrder): string =>
   ].join('|')
 
 /**
- * A safety order the venue refused for insufficient balance is kept by level
+ * A DCA order the venue refused for insufficient balance is kept by level
  * and placed again on the same back-off as a closed market, as a limit at the
  * level's own price. After this long without the venue accepting it the bot
  * stops trying and records the level as skipped. Spec 271.

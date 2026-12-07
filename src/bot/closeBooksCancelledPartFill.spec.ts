@@ -2,17 +2,17 @@ process.env.NODE_ENV = 'testing'
 
 /**
  * Regression tests for spec
- * `311.a-close-misses-the-part-fill-of-a-safety-order-it-cancelled`.
+ * `311.a-close-misses-the-part-fill-of-a-dca-order-it-cancelled`.
  *
- * A Bybit USDT-perp LONG deal (spec §2.1): base 11600 and one safety order
- * 11700 FILLED, a resting safety order 14200 had executed 10300 when the
+ * A Bybit USDT-perp LONG deal (spec §2.1): base 11600 and one DCA order
+ * 11700 FILLED, a resting DCA order 14200 had executed 10300 when the
  * trailing close swept it. The cancel answer was not promoted to FILLED, so the
  * row stayed CANCELED with 10300 executed. The close order — sized by
- * `getTPOrder`, which counts a CANCELED safety order's executed part — sold
+ * `getTPOrder`, which counts a CANCELED DCA order's executed part — sold
  * 33600; the ledger it was booked against had only 23300.
  *
  * Also replays the spec 238 shape with a real paper deal's rows (§2.3): four
- * safety-order fills still queued for `updateDeal` when the take-profit closed.
+ * DCA-order fills still queued for `updateDeal` when the take-profit closed.
  *
  * Drives the REAL `closeDeal`, `updateDeal` and `sellRemainder`; the venue send
  * is recorded. Harness shape from `closeCountsQueuedEntryFills.spec.ts`.
@@ -279,7 +279,7 @@ const perp = (booked = PERP_BOOKED) =>
     futures: true,
   })
 
-// §2.3 — the paper spot deal: four safety-order fills still queued.
+// §2.3 — the paper spot deal: four DCA-order fills still queued.
 const SPOT_BOOKED = [
   row('D-BO-base', 'BUY', 'dealStart', 'FILLED', '0.00392', '25535.71428'),
   row('D-RO-a', 'BUY', 'dealRegular', 'FILLED', '0.00388', '8418.36735'),
@@ -310,7 +310,7 @@ describe('close books every entry fill the take-profit sold (spec 311)', () => {
     )
   })
 
-  describe('§1.1 a safety order the close cancelled part filled', () => {
+  describe('§1.1 a DCA order the close cancelled part filled', () => {
     it('books its executed part: flat ledger, profit at its own price', async () => {
       const { bot, deal, sent } = perp()
       bot.ownCancels.set(PERP_PART.clientOrderId, Date.now())
@@ -396,7 +396,7 @@ describe('close books every entry fill the take-profit sold (spec 311)', () => {
       expect(round(deal.currentBalances.base)).to.equal(0)
     })
 
-    it('§1.2.3 a FILLED safety order this bot did not cancel is not counted', async () => {
+    it('§1.2.3 a FILLED DCA order this bot did not cancel is not counted', async () => {
       // Fully filled on its own and booked: no own cancel, nothing queued.
       const { bot, deal } = promoted([...PERP_BOOKED, PROMOTED])
       await bot.closeDeal(BOT_ID, DEAL_ID, PERP_TP)

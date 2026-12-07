@@ -281,7 +281,7 @@ describe('combo base minigrid is anchored on the base fill (spec 218)', () => {
     }
   })
 
-  it('§4.3 a safety-order minigrid still anchors on its level price', async () => {
+  it('§4.3 a DCA-order minigrid still anchors on its level price', async () => {
     const order = {
       ...baseOrder(false, OrderTypeEnum.limit, 0.0466, 0.046522),
       typeOrder: TypeOrderEnum.regular,

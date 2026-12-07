@@ -3,7 +3,7 @@
  * funds itself will do, for the dashboard's start / add-DCA dialogs.
  *
  * The dashboard already sizes the deal (it renders the ladder); it sends the
- * base order and safety-order quantities, and this answers with the same
+ * base order and DCA-order quantities, and this answers with the same
  * planner the engine runs at execution time, against the account's stored
  * balances, the quote other bot-funded deals reserve, the user's fee and the
  * pair's limits. The engine re-plans from a live read when it acts, so this is
@@ -52,10 +52,10 @@ export type PreviewFundingInput = {
   /** The deal's base order, in base. 0 for an add-DCA preview. */
   baseOrderQty: number
   /**
-   * Safety orders the deal commits to, in base. For an add-DCA preview: the
+   * DCA orders the deal commits to, in base. For an add-DCA preview: the
    * deal's unfilled levels after the edit.
    */
-  safetyQty: number
+  dcaQty: number
   price: number
   /** Set for an add-DCA preview: the deal's resting sells count as covered. */
   dealId?: string
@@ -204,7 +204,7 @@ export const previewFunding = async (
         : 0
     const plan = planFunding({
       needAsset: 'base',
-      required: input.safetyQty,
+      required: input.dcaQty,
       held:
         input.mode === BaseFundingEnum.auto
           ? Math.max(0, freeBase - reservedBase)
@@ -233,7 +233,7 @@ export const previewFunding = async (
   const decision = planShortSpotDealFunding({
     mode: input.mode,
     baseOrderQty: input.baseOrderQty,
-    safetyQty: input.safetyQty,
+    dcaQty: input.dcaQty,
     price: input.price,
     freeBase,
     freeQuote,
@@ -272,19 +272,19 @@ export type PreviewHedgeFundingLegInput = {
   action: string
   /** The leg's base order, in base. */
   baseOrderQty: number
-  /** Σ base qty of the leg's safety orders, as rendered. */
-  safetyQty: number
-  /** Σ qty × price of the leg's safety orders. */
-  safetyQuote: number
+  /** Σ base qty of the leg's DCA orders, as rendered. */
+  dcaQty: number
+  /** Σ qty × price of the leg's DCA orders. */
+  dcaQuote: number
   useDca: boolean
   /**
    * Combo only (optional, additive to the phase-3 contract): the bot's
-   * `gridLevel` and the leg's number of safety levels. A short combo leg's
+   * `gridLevel` and the leg's number of DCA levels. A short combo leg's
    * levels each need `pair base step × gridLevel` more base than their qty —
-   * the engine's padding (`comboHelper.fundedSafetyQty`).
+   * the engine's padding (`comboHelper.fundedDcaQty`).
    */
   comboGridLevel?: number
-  safetyLevels?: number
+  dcaLevels?: number
   /** Combo only (optional): the bot places a fee order at deal open. */
   feeOrder?: boolean
 }
@@ -341,14 +341,14 @@ export const previewHedgeFunding = async (
         !isLong && leg.useDca
           ? ctx.baseStep *
             Math.max(0, +(leg.comboGridLevel ?? 0)) *
-            Math.max(0, Math.floor(+(leg.safetyLevels ?? 0)))
+            Math.max(0, Math.floor(+(leg.dcaLevels ?? 0)))
           : 0
       const feeQty =
         leg.feeOrder && leg.useDca && action !== ActionsEnum.useOppositeBalance
           ? comboFeeOrderQty({
               feeOrder: true,
               makerFee: ctx.makerFee,
-              maxLevelQty: Math.max(leg.baseOrderQty, leg.safetyQty),
+              maxLevelQty: Math.max(leg.baseOrderQty, leg.dcaQty),
               price: input.price,
               minNotional: ctx.limits.minNotional,
               minBase: ctx.limits.minBase,
@@ -359,8 +359,8 @@ export const previewHedgeFunding = async (
         isLong,
         action,
         baseOrderQty: leg.baseOrderQty,
-        safetyQty: leg.safetyQty + pad + (isLong ? 0 : feeQty),
-        safetyQuote: leg.safetyQuote + (isLong ? feeQty * input.price : 0),
+        dcaQty: leg.dcaQty + pad + (isLong ? 0 : feeQty),
+        dcaQuote: leg.dcaQuote + (isLong ? feeQty * input.price : 0),
         useDca: leg.useDca,
       }
     }),

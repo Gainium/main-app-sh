@@ -172,7 +172,7 @@ const makeBot = () => {
       this.saveDeal(f, { assets: {} })
     }
     updateDealLastPrices() {}
-    sendSafetyOrderFilledAlert() {}
+    sendDcaOrderFilledAlert() {}
     async getLeverageMultipler() {
       await io()
       return 1

@@ -54,7 +54,7 @@ export type NewDealApprovalContext = {
   retryOpen?: boolean
   /**
    * Set by an approving hook: open the deal at this multiple of the configured
-   * size (base order and every safety order). Applied only where the engine
+   * size (base order and every DCA order). Applied only where the engine
    * can scale the deal (see {@link applyNewDealSize}); otherwise the deal
    * opens at the configured size and the outcome says why.
    */

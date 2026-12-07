@@ -1,7 +1,7 @@
 process.env.NODE_ENV = 'testing'
 
 /**
- * Spec 255: a DCA deal restored from the Redis snapshot whose safety orders
+ * Spec 255: a DCA deal restored from the Redis snapshot whose DCA orders
  * hold their PRICE as their quantity.
  *
  * Before spec 252, `dcaHelper.afterUpdateExchangeInfo` re-rounded each level's
@@ -241,7 +241,7 @@ describe('DCA restored ladder with qty = price (spec 255)', () => {
       regular(opened).map((g) => g.qty),
     )
     expect(notices).to.have.length(1)
-    expect(notices[0]).to.match(/5 safety order\(s\)/)
+    expect(notices[0]).to.match(/5 DCA order\(s\)/)
     // What the next snapshot stores is the repaired ladder.
     expect(regular(bot.getDeal(DEAL_ID).initialOrders)).to.deep.equal(out)
   })
@@ -258,7 +258,7 @@ describe('DCA restored ladder with qty = price (spec 255)', () => {
     await bot.loadOrders()
     expect(restored[0]).to.deep.equal(opened)
     expect(notices).to.have.length(1)
-    expect(notices[0]).to.match(/1 safety order\(s\)/)
+    expect(notices[0]).to.match(/1 DCA order\(s\)/)
   })
 
   it('§3.3 a healthy restored ladder passes through unchanged, with no message', async () => {
@@ -272,7 +272,7 @@ describe('DCA restored ladder with qty = price (spec 255)', () => {
     await bot.loadOrders()
     expect(restored[0]).to.deep.equal(healthy)
     expect(notices).to.deep.equal([])
-    expect(warns.filter((w) => /safety order/.test(w))).to.deep.equal([])
+    expect(warns.filter((w) => /DCA order/.test(w))).to.deep.equal([])
     // Nothing changed, so the restore does not rewrite the snapshot.
     expect(written).to.deep.equal([])
   })
@@ -311,7 +311,7 @@ describe('DCA restored ladder with qty = price (spec 255)', () => {
     await second.bot.loadOrders()
     expect(second.notices).to.deep.equal([])
     expect(
-      second.warns.filter((w: string) => /safety order/.test(w)),
+      second.warns.filter((w: string) => /DCA order/.test(w)),
     ).to.deep.equal([])
     expect(regular(second.restored[0]).map((g) => g.qty)).to.deep.equal(
       regular(opened).map((g) => g.qty),

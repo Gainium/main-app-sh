@@ -181,7 +181,7 @@ const run = async (f: Fixture) => {
   return { qty, tps, logs }
 }
 
-// Fills summing to BO 758 + safety orders 7232 = 7990 sold.
+// Fills summing to BO 758 + DCA orders 7232 = 7990 sold.
 const babyShort: Fixture = {
   id: '6b02575ec7eec042aa1bb3c7',
   symbol: 'BABYUSDT',

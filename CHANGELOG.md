@@ -59,7 +59,7 @@
 
 ### Fixed
 
-- A DCA or Combo safety order the exchange cancelled with nothing filled is re-placed under a fresh client order id, so a venue that accepts the old id again no longer leaves the filled order stored as cancelled
+- A DCA or Combo DCA order the exchange cancelled with nothing filled is re-placed under a fresh client order id, so a venue that accepts the old id again no longer leaves the filled order stored as cancelled
 - An order row stored as cancelled with nothing filled now takes the report of a newer exchange order sent under the same client order id
 
 ## [1.139.37] - 2026-12-06
@@ -158,7 +158,7 @@
 
 ### Fixed
 
-- DCA bot restart no longer warns about a deal whose balance differs from its filled orders only by price rounding, and still books a missed safety-order fill on such a deal
+- DCA bot restart no longer warns about a deal whose balance differs from its filled orders only by price rounding, and still books a missed DCA-order fill on such a deal
 
 ## [1.139.21] - 2026-12-05
 
@@ -188,7 +188,7 @@
 
 ### Fixed
 
-- DCA: a safety order fill recorded as filled but not yet counted in the deal balance when the bot restarted is now counted when the bot loads the deal, so the deal closes with the right position and profit
+- DCA: a DCA order fill recorded as filled but not yet counted in the deal balance when the bot restarted is now counted when the bot loads the deal, so the deal closes with the right position and profit
 
 ## [1.139.16] - 2026-12-05
 
@@ -206,7 +206,7 @@
 
 ### Fixed
 
-- A deal closed by a trailing take profit now books the filled part of a safety order the bot cancelled when the cancel confirmation arrived after the exchange's own report, so the closed deal's balance and profit include it.
+- A deal closed by a trailing take profit now books the filled part of a DCA order the bot cancelled when the cancel confirmation arrived after the exchange's own report, so the closed deal's balance and profit include it.
 
 ## [1.139.13] - 2026-12-04
 
@@ -224,7 +224,7 @@
 
 ### Fixed
 
-- A safety order that fills while a spot deal is closing is now sold with the deal instead of being left in the account
+- A DCA order that fills while a spot deal is closing is now sold with the deal instead of being left in the account
 - A late entry fill's remainder sale is booked onto the closed deal when the venue reports it after its first answer, and its cost is booked with the right sign
 
 ## [1.139.10] - 2026-12-04
@@ -279,7 +279,7 @@
 
 ### Fixed
 
-- One-way futures: when a safety order or a new deal is held because of an open opposite-direction deal, the message now names that deal instead of claiming the exchange holds a position on that side
+- One-way futures: when a DCA order or a new deal is held because of an open opposite-direction deal, the message now names that deal instead of claiming the exchange holds a position on that side
 
 ## [1.139.1] - 2026-12-02
 
@@ -359,7 +359,7 @@
 
 ### Fixed
 
-- Combo bots: when a safety order that part-filled is cancelled by the deal's close, the leftover coins are now sold at the amount it filled, not the order's full planned size
+- Combo bots: when a DCA order that part-filled is cancelled by the deal's close, the leftover coins are now sold at the amount it filled, not the order's full planned size
 
 ## [1.137.6] - 2026-12-02
 
@@ -377,7 +377,7 @@
 
 ### Fixed
 
-- DCA by market safety orders sized at the Binance minimum order value are now sent with 2% head-room, so the venue's average-price check no longer refuses them; a level refused as below the minimum is raised once and re-sent instead of being resent at the same size after every restart
+- DCA by market DCA orders sized at the Binance minimum order value are now sent with 2% head-room, so the venue's average-price check no longer refuses them; a level refused as below the minimum is raised once and re-sent instead of being resent at the same size after every restart
 
 ## [1.137.3] - 2026-12-02
 
@@ -389,7 +389,7 @@
 
 ### Fixed
 
-- A DCA-by-market safety order is no longer sent a second time while its fill is still being booked, so the take profit is resized to the whole position straight away
+- A DCA-by-market DCA order is no longer sent a second time while its fill is still being booked, so the take profit is resized to the whole position straight away
 - An order the exchange confirms during a status lookup now records the exchange's order id instead of keeping a placeholder
 
 ## [1.137.1] - 2026-12-02
@@ -600,7 +600,7 @@
 
 ### Fixed
 
-- An order whose placement response was lost, and that the exchange could not yet describe, is now asked about again a few minutes later: adopted if the exchange has it, otherwise retired and its grid or safety-order level placed again, instead of being held with no exchange order until a later reconcile. The bot log no longer says such an order reached the exchange before the exchange confirmed it.
+- An order whose placement response was lost, and that the exchange could not yet describe, is now asked about again a few minutes later: adopted if the exchange has it, otherwise retired and its grid or DCA-order level placed again, instead of being held with no exchange order until a later reconcile. The bot log no longer says such an order reached the exchange before the exchange confirmed it.
 
 ## [1.136.36] - 2026-11-29
 
@@ -612,7 +612,7 @@
 
 ### Fixed
 
-- A safety order refused for insufficient balance is now retried on its own back-off instead of whenever another level is refused, and its 24-hour give-up continues across a bot reload
+- A DCA order refused for insufficient balance is now retried on its own back-off instead of whenever another level is refused, and its 24-hour give-up continues across a bot reload
 
 ## [1.136.34] - 2026-11-28
 
@@ -637,7 +637,7 @@
 
 ### Fixed
 
-- A DCA or Combo deal whose safety orders were re-sized after a restart now saves the corrected orders right away, so later restarts load them as they are and the user is told only once.
+- A DCA or Combo deal whose DCA orders were re-sized after a restart now saves the corrected orders right away, so later restarts load them as they are and the user is told only once.
 
 ## [1.136.30] - 2026-11-28
 
@@ -661,7 +661,7 @@
 
 ### Fixed
 
-- DCA close now books the executed part of a safety order the bot cancelled at close when the cancel answer still read CANCELED, so the deal no longer closes with a negative base balance and understated profit
+- DCA close now books the executed part of a DCA order the bot cancelled at close when the cancel answer still read CANCELED, so the deal no longer closes with a negative base balance and understated profit
 
 ## [1.136.26] - 2026-11-28
 
@@ -710,7 +710,7 @@
 
 ### Fixed
 
-- A safety order that never reached the exchange and had been set aside as unreadable is now retired and placed again once the exchange confirms it does not exist. Before, the deal kept counting it as resting on the exchange.
+- A DCA order that never reached the exchange and had been set aside as unreadable is now retired and placed again once the exchange confirms it does not exist. Before, the deal kept counting it as resting on the exchange.
 
 ## [1.136.18] - 2026-11-28
 
@@ -723,7 +723,7 @@
 
 ### Fixed
 
-- A spot hedge DCA bot's short side no longer sells, across several sells placed together (a deal's base and safety orders), the coins its long side holds for its take profit: each sell is checked against what is left after the sells already accepted
+- A spot hedge DCA bot's short side no longer sells, across several sells placed together (a deal's base and DCA orders), the coins its long side holds for its take profit: each sell is checked against what is left after the sells already accepted
 
 ## [1.136.16] - 2026-11-28
 
@@ -771,7 +771,7 @@
 
 ### Fixed
 
-- Spot deals are put on hold when the exchange changes a token's ratio (the price and the base balance both jumped by a like factor that no trade explains): take profit, safety orders and automatic closes pause until the deals are converted to the new units, and a manual close still runs
+- Spot deals are put on hold when the exchange changes a token's ratio (the price and the base balance both jumped by a like factor that no trade explains): take profit, DCA orders and automatic closes pause until the deals are converted to the new units, and a manual close still runs
 
 ## [1.136.8] - 2026-11-27
 
@@ -783,8 +783,8 @@
 
 ### Fixed
 
-- DCA safety orders are no longer moved to the market price and re-sent every cycle when the price has gone far past the deal's deepest safety level; they wait for the price to come back and the bot shows one warning instead of an error
-- A safety order moved to the market price and refused as below the exchange's minimum order value now waits for the price with one warning instead of putting the bot in error each cycle
+- DCA orders are no longer moved to the market price and re-sent every cycle when the price has gone far past the deal's deepest DCA level; they wait for the price to come back and the bot shows one warning instead of an error
+- A DCA order moved to the market price and refused as below the exchange's minimum order value now waits for the price with one warning instead of putting the bot in error each cycle
 
 ## [1.136.6] - 2026-11-27
 
@@ -809,7 +809,7 @@
 
 ### Fixed
 
-- Binance Futures: a grid level or safety order held back by a Quantitative Rules cooldown, and not retried, is no longer left behind as an open order the exchange never received; the level is placed again after the cooldown
+- Binance Futures: a grid level or DCA order held back by a Quantitative Rules cooldown, and not retried, is no longer left behind as an open order the exchange never received; the level is placed again after the cooldown
 
 ## [1.136.2] - 2026-11-27
 
@@ -856,7 +856,7 @@
 
 ### Fixed
 
-- DCA deals: the average buy/sell price shown in deal lists and safety-order alerts now includes funds added to the deal; deals showing an outdated average are corrected when their bot restarts
+- DCA deals: the average buy/sell price shown in deal lists and DCA-order alerts now includes funds added to the deal; deals showing an outdated average are corrected when their bot restarts
 
 ## [1.135.2] - 2026-11-26
 
@@ -868,7 +868,7 @@
 
 ### Fixed
 
-- On one-way futures accounts, a DCA or combo safety order that would only reduce another bot's opposite position on the same symbol is held and retried instead of sent, and a new deal or safety order is also held while the exchange position cannot be read and an opposite-direction bot trades that symbol
+- On one-way futures accounts, a DCA or combo DCA order that would only reduce another bot's opposite position on the same symbol is held and retried instead of sent, and a new deal or DCA order is also held while the exchange position cannot be read and an opposite-direction bot trades that symbol
 
 ## [1.135.0] - 2026-11-26
 
@@ -913,7 +913,7 @@
 
 ### Fixed
 
-- Safety orders and take profits Binance refuses for sitting outside its price band (`PERCENT_PRICE_BY_SIDE`) are now held and placed once the price comes within range, with one notice to the user, instead of being re-sent on every bot reload; a deal's take profit held this way is reported as missing from the exchange, and a missing take profit's re-sends stay given up across restarts
+- DCA orders and take profits Binance refuses for sitting outside its price band (`PERCENT_PRICE_BY_SIDE`) are now held and placed once the price comes within range, with one notice to the user, instead of being re-sent on every bot reload; a deal's take profit held this way is reported as missing from the exchange, and a missing take profit's re-sends stay given up across restarts
 
 ## [1.134.9] - 2026-11-26
 
@@ -985,7 +985,7 @@
 
 ### Fixed
 
-- A DCA or Combo safety order the exchange refuses for insufficient balance is placed again as a limit at its level's price, backing off from 5 to 60 minutes; after 24 hours of refusals the level is listed under the deal's skipped DCA levels and the user is told why. Previously the level stayed missing until the bot was restarted.
+- A DCA or Combo DCA order the exchange refuses for insufficient balance is placed again as a limit at its level's price, backing off from 5 to 60 minutes; after 24 hours of refusals the level is listed under the deal's skipped DCA levels and the user is told why. Previously the level stayed missing until the bot was restarted.
 
 ## [1.133.17] - 2026-11-25
 
@@ -1106,7 +1106,7 @@
 
 ### Fixed
 
-- Combo: when several safety orders fill at the same moment, a shallower fill booked after a deeper one no longer moves the deal's filled level back down and re-places the levels that already filled
+- Combo: when several DCA orders fill at the same moment, a shallower fill booked after a deeper one no longer moves the deal's filled level back down and re-places the levels that already filled
 
 ## [1.132.10] - 2026-11-21
 
@@ -1119,13 +1119,13 @@
 ### Fixed
 
 - The hourly clean-up of stuck DCA deals reads only deals still waiting to start instead of scanning every deal
-- A DCA deal restored after a restart with safety orders whose quantity equals their price now recalculates those orders from the deal settings and tells the user, instead of sending them again
+- A DCA deal restored after a restart with DCA orders whose quantity equals their price now recalculates those orders from the deal settings and tells the user, instead of sending them again
 
 ## [1.132.8] - 2026-11-21
 
 ### Fixed
 
-- A Binance DCA or Combo safety order or Combo grid order the price already ran through, refused by Binance's percent-price filter, is now re-sent once at the market price like on other exchanges, and shows an error if it still cannot be placed
+- A Binance DCA or Combo DCA order or Combo grid order the price already ran through, refused by Binance's percent-price filter, is now re-sent once at the market price like on other exchanges, and shows an error if it still cannot be placed
 
 ## [1.132.7] - 2026-11-21
 
@@ -1149,7 +1149,7 @@
 
 ### Fixed
 
-- A DCA or Combo deal's safety orders no longer take their price as their quantity after the exchange lowers a pair's quantity precision; a Combo deal restored with such orders recalculates them, tells the user, and never sends a safety order far outside its level budget
+- A DCA or Combo deal's DCA orders no longer take their price as their quantity after the exchange lowers a pair's quantity precision; a Combo deal restored with such orders recalculates them, tells the user, and never sends a DCA order far outside its level budget
 
 ## [1.132.3] - 2026-11-21
 
@@ -1207,20 +1207,20 @@
 
 ### Fixed
 
-- A DCA or Combo safety order the price already passed, refused by an exchange price band, is now sent at the market price
+- A DCA or Combo DCA order the price already passed, refused by an exchange price band, is now sent at the market price
 - Orders refused because the exchange market for the pair is closed are placed again automatically when trading reopens, with a notice to the user
 
 ## [1.129.6] - 2026-11-20
 
 ### Changed
 
-- Grid levels and Combo grid levels the exchange cancels after they rested are placed back through the same shared path as safety orders
+- Grid levels and Combo grid levels the exchange cancels after they rested are placed back through the same shared path as DCA orders
 
 ## [1.129.5] - 2026-11-20
 
 ### Fixed
 
-- A DCA or Combo safety order the exchange cancels after it rested is placed back, instead of leaving the deal with no DCA order on the book
+- A DCA or Combo DCA order the exchange cancels after it rested is placed back, instead of leaving the deal with no DCA order on the book
 
 ## [1.129.4] - 2026-11-18
 
@@ -1302,7 +1302,7 @@
 
 ### Fixed
 
-- Hedge legs on spot: a funding buy raised to the exchange minimum is judged against what the safety orders need, so a slightly short market fill no longer cancels the deal and strands the bought coins
+- Hedge legs on spot: a funding buy raised to the exchange minimum is judged against what the DCA orders need, so a slightly short market fill no longer cancels the deal and strands the bought coins
 
 ## [1.126.17] - 2026-11-13
 
@@ -1320,7 +1320,7 @@
 
 ### Fixed
 
-- A DCA take-profit that closed the whole position while several safety-order fills from the same exchange message were still being booked no longer sends market orders to "close the rest" of those fills, and the closed deal books them at their own fill price
+- A DCA take-profit that closed the whole position while several DCA-order fills from the same exchange message were still being booked no longer sends market orders to "close the rest" of those fills, and the closed deal books them at their own fill price
 
 ## [1.126.14] - 2026-11-12
 
@@ -1418,7 +1418,7 @@
 
 ### Fixed
 
-- DCA: a ladder whose step shrinks below one price tick (step scale under 1 over many levels) no longer stops placing its safety orders after the market gaps through its last levels; a moved level may now sit past the ladder's computed depth by up to a tenth of that depth, while a flash wick far beyond the ladder is still refused.
+- DCA: a ladder whose step shrinks below one price tick (step scale under 1 over many levels) no longer stops placing its DCA orders after the market gaps through its last levels; a moved level may now sit past the ladder's computed depth by up to a tenth of that depth, while a flash wick far beyond the ladder is still refused.
 
 ## [1.125.5] - 2026-11-09
 
@@ -1539,7 +1539,7 @@
 
 ### Fixed
 
-- A safety order the exchange refused (for example for lack of balance) is now placed again under a new order id. It used to be re-sent under the refused id; the exchange accepted it, but the bot's record of that id stayed cancelled, so after the next bot reload the order was no longer tracked. The bot then placed a second order at the same price, and a deal restart or close never cancelled the first one.
+- A DCA order the exchange refused (for example for lack of balance) is now placed again under a new order id. It used to be re-sent under the refused id; the exchange accepted it, but the bot's record of that id stayed cancelled, so after the next bot reload the order was no longer tracked. The bot then placed a second order at the same price, and a deal restart or close never cancelled the first one.
 
 ## [1.123.18] - 2026-11-02
 
@@ -1569,7 +1569,7 @@
 
 ### Fixed
 
-- A DCA safety order or add-funds order that the exchange cancels after part of it filled now adds what it bought to the deal. Before, only take-profit and base-order cancels were booked, so those coins were left out of the deal's size, average price and take profit, and an add-funds request stayed pending. The executed part is now booked once, like a fill of that order, and the deal's average counts it. Cancels the bot asked for itself, cancels with nothing or everything filled, and deals that are no longer open are handled as before.
+- A DCA order or add-funds order that the exchange cancels after part of it filled now adds what it bought to the deal. Before, only take-profit and base-order cancels were booked, so those coins were left out of the deal's size, average price and take profit, and an add-funds request stayed pending. The executed part is now booked once, like a fill of that order, and the deal's average counts it. Cancels the bot asked for itself, cancels with nothing or everything filled, and deals that are no longer open are handled as before.
 
 ## [1.123.13] - 2026-11-01
 
@@ -1891,7 +1891,7 @@
 
 ### Fixed
 
-- Changing the number of DCA levels on an open deal cancels and places only the safety orders that the new count adds or removes. The take profit and the safety orders that stay are no longer cancelled and placed again.
+- Changing the number of DCA levels on an open deal cancels and places only the DCA orders that the new count adds or removes. The take profit and the DCA orders that stay are no longer cancelled and placed again.
 
 ## [1.111.0] - 2026-10-23
 
@@ -1924,7 +1924,7 @@
 
 ### Fixed
 
-- Changing an open DCA deal's take profit to a fixed price cancelled and re-placed every resting safety order before placing the new take profit, so each level lost its place in the book. A take-profit-only edit set as a fixed price now replaces only the take-profit order, as a percentage edit already did; edits that change anything else still rebuild the ladder.
+- Changing an open DCA deal's take profit to a fixed price cancelled and re-placed every resting DCA order before placing the new take profit, so each level lost its place in the book. A take-profit-only edit set as a fixed price now replaces only the take-profit order, as a percentage edit already did; edits that change anything else still rebuild the ladder.
 
 ## [1.109.6] - 2026-10-22
 
@@ -2071,7 +2071,7 @@ Merges the 1.107.3 take-profit-only edit fix:
 
 ### Changed
 
-- Editing only a DCA deal's take profit (target, trailing, minimum or multiple take profits, or switching it on or off) now replaces just the take-profit order. The deal's safety orders stay on the exchange as they are, at their original prices and with their place in the order book. Any other deal edit still rebuilds the deal's orders. A resting reduce-funds order is not the take profit and is left in place.
+- Editing only a DCA deal's take profit (target, trailing, minimum or multiple take profits, or switching it on or off) now replaces just the take-profit order. The deal's DCA orders stay on the exchange as they are, at their original prices and with their place in the order book. Any other deal edit still rebuilds the deal's orders. A resting reduce-funds order is not the take profit and is left in place.
 
 ## [1.108.9] - 2026-10-20
 
@@ -2095,21 +2095,21 @@ Merges the 1.107.3 take-profit-only edit fix:
 
 ### Fixed
 
-- Combo add / reduce funds: a funds order whose fill reached the bot before the venue's reply to the send could go unbooked — the deal kept its old scale and size, the change stayed marked unfinished, and a restart later booked it against a position that had moved since. The fill is now booked by whichever report reaches the bot first (stream, send reply or venue lookup) and the others change nothing; a funds order that arrives without its funds id is booked as the deal's change in flight and never as a safety order; the request is stored before the send with the position it was sized on, and the fill is always booked against that position; a grid level never cancels a funds order. A new request first books a previous change whose order has already ended, and a request while a change is unfinished is refused with a message.
+- Combo add / reduce funds: a funds order whose fill reached the bot before the venue's reply to the send could go unbooked — the deal kept its old scale and size, the change stayed marked unfinished, and a restart later booked it against a position that had moved since. The fill is now booked by whichever report reaches the bot first (stream, send reply or venue lookup) and the others change nothing; a funds order that arrives without its funds id is booked as the deal's change in flight and never as a DCA order; the request is stored before the send with the position it was sized on, and the fill is always booked against that position; a grid level never cancels a funds order. A new request first books a previous change whose order has already ended, and a request while a change is unfinished is refused with a message.
 - Combo: the duplicate-minigrid cleanup decides on orders, not on the minigrid's own counters (a copy carries its source's): a copy is closed only with no resting and no filled grid order of its own, and it is marked as a duplicate. A closed duplicate, or a base rung that still has another open minigrid, no longer makes the restart close the deal as if its base minigrid had closed.
 
 ## [1.108.5] - 2026-10-19
 
 ### Fixed
 
-- Combo: a restart within seconds of a safety order fill could open a second minigrid for the same level. The minigrid snapshot a cold restart loads is written on a delay, so it lacked the minigrid the fill had just opened; the restarted worker processed the fill again and opened another, leaving the first open with no orders (and later scaled by add / reduce funds). The minigrid snapshot is now written as soon as a minigrid opens or closes, a cold restart also loads the open minigrids the database holds that the snapshot lacks, a level that already has an open minigrid never gets a second one, and a duplicate left by an earlier restart with no resting order and no grid trade is closed on load.
+- Combo: a restart within seconds of a DCA order fill could open a second minigrid for the same level. The minigrid snapshot a cold restart loads is written on a delay, so it lacked the minigrid the fill had just opened; the restarted worker processed the fill again and opened another, leaving the first open with no orders (and later scaled by add / reduce funds). The minigrid snapshot is now written as soon as a minigrid opens or closes, a cold restart also loads the open minigrids the database holds that the snapshot lacks, a level that already has an open minigrid never gets a second one, and a duplicate left by an earlier restart with no resting order and no grid trade is closed on load.
 - Combo add / reduce funds: the resting-exit cap never empties a minigrid. It used to take a minigrid's last line to zero when the deal's exits were over the position (for example with a duplicate minigrid), leaving that minigrid without a ladder until the next restart.
 
 ## [1.108.4] - 2026-10-19
 
 ### Fixed
 
-- Combo add / reduce funds after a restart: a funds order still open in the restored book was left to the restart check, whose fill booking then ran alongside the check — the check re-sent the safety orders the booking had just cancelled, at their old size, and placed missing orders from a book read before the change. The restart now asks the venue about the change's order first and books (or drops) it before the check runs, and the check places nothing for a deal whose book is being rebuilt.
+- Combo add / reduce funds after a restart: a funds order still open in the restored book was left to the restart check, whose fill booking then ran alongside the check — the check re-sent the DCA orders the booking had just cancelled, at their old size, and placed missing orders from a book read before the change. The restart now asks the venue about the change's order first and books (or drops) it before the check runs, and the check places nothing for a deal whose book is being rebuilt.
 - The restart check no longer re-sends an order this process cancelled itself.
 - A change interrupted by a restart with no order executed (for example a reduce stopped after the book was taken down and before its sell was sent) puts the book back and now tells the user that nothing was bought or sold and the request should be sent again.
 - Combo deal size and usage follow grid fills, and are recomputed before a funds change is reported done; they used to stay at the last rebuild until the next restart.
@@ -2125,7 +2125,7 @@ Merges the 1.107.3 take-profit-only edit fix:
 
 ### Fixed
 
-- Combo add / reduce funds: a worker stopped while a change was being booked or its book rebuilt restarted on Redis snapshots written before the change and placed the old book again next to the half placed new one — grid exits for more base than the deal held, safety orders at the old size, and the deal size left at the old position. A change now writes a durable marker on the deal (`comboFundsRebuild`) before its order is sent and clears it once the rebuilt book is in the snapshots. A cold restart loads a marked deal, a deal with an order in flight, or a deal holding a change its snapshot lacks from the database together with its orders and minigrids, books a funds order that executed before the stop (drops one that executed nothing), and rebuilds the book from the stored deal before the restart check runs.
+- Combo add / reduce funds: a worker stopped while a change was being booked or its book rebuilt restarted on Redis snapshots written before the change and placed the old book again next to the half placed new one — grid exits for more base than the deal held, DCA orders at the old size, and the deal size left at the old position. A change now writes a durable marker on the deal (`comboFundsRebuild`) before its order is sent and clears it once the rebuilt book is in the snapshots. A cold restart loads a marked deal, a deal with an order in flight, or a deal holding a change its snapshot lacks from the database together with its orders and minigrids, books a funds order that executed before the stop (drops one that executed nothing), and rebuilds the book from the stored deal before the restart check runs.
 - Redis snapshot writes are awaited by callers that await them.
 
 ## [1.108.1] - 2026-10-19
@@ -2145,7 +2145,7 @@ Merges the 1.107.3 take-profit-only edit fix:
 
 ### Added
 
-- Add funds and reduce funds work on Combo deals. The change scales every rung of the deal by one factor instead of adding a new one: the filled position is grown or reduced with one market order, every live minigrid's budget (and so each of its grid lines) is scaled by the same factor, and every DCA level not filled yet is resized through a per-level offset (`sizes.fundsDca`) that its resting order and the minigrid it opens later both follow. A percentage scales by that percentage; a fixed amount is the total across the position (at market) and the unfilled levels. The fill is not counted as a safety order and opens no minigrid; a reduce books its realized profit at the deal average and does not close the deal. A reduce that would leave any grid line or unfilled level below the exchange minimum is refused with the largest percentage that would pass, and one that covers the whole deal closes it. A limit price is not supported for Combo deals and is refused.
+- Add funds and reduce funds work on Combo deals. The change scales every rung of the deal by one factor instead of adding a new one: the filled position is grown or reduced with one market order, every live minigrid's budget (and so each of its grid lines) is scaled by the same factor, and every DCA level not filled yet is resized through a per-level offset (`sizes.fundsDca`) that its resting order and the minigrid it opens later both follow. A percentage scales by that percentage; a fixed amount is the total across the position (at market) and the unfilled levels. The fill is not counted as a DCA order and opens no minigrid; a reduce books its realized profit at the deal average and does not close the deal. A reduce that would leave any grid line or unfilled level below the exchange minimum is refused with the largest percentage that would pass, and one that covers the whole deal closes it. A limit price is not supported for Combo deals and is refused.
 - Combo deals persist and expose `funds`, `reduceFunds`, `pendingAddFunds` and `pendingReduceFunds`; GraphQL `addDealFundsInput` takes an optional `combo` flag (the deal type is resolved when it is omitted), and the public add/reduce funds endpoints accept a Combo deal or bot.
 
 ## [1.107.0] - 2026-10-19
@@ -2167,13 +2167,13 @@ Merges the 1.107.3 take-profit-only edit fix:
 
 ### Changed
 
-- Starting a stopped Combo bot that still has open deals no longer cancels and re-places those deals' orders. As for DCA bots, the bot checks its resting safety and grid orders with the exchange, books any fills that arrived while it was stopped, cancels the orders of grids that have already closed, and places only what each deal is missing. Restart still cancels and re-places the whole order book.
+- Starting a stopped Combo bot that still has open deals no longer cancels and re-places those deals' orders. As for DCA bots, the bot checks its resting DCA and grid orders with the exchange, books any fills that arrived while it was stopped, cancels the orders of grids that have already closed, and places only what each deal is missing. Restart still cancels and re-places the whole order book.
 
 ## [1.106.16] - 2026-10-19
 
 ### Changed
 
-- Starting a stopped DCA bot that still has open deals no longer cancels and re-places those deals' orders. The bot checks the orders it already has with the exchange, books any fills that arrived while it was stopped, and places only what is missing. Existing safety orders keep their original prices and their place in the order book, and a bot with many open deals starts in seconds instead of minutes.
+- Starting a stopped DCA bot that still has open deals no longer cancels and re-places those deals' orders. The bot checks the orders it already has with the exchange, books any fills that arrived while it was stopped, and places only what is missing. Existing DCA orders keep their original prices and their place in the order book, and a bot with many open deals starts in seconds instead of minutes.
 
 ## [1.106.15] - 2026-10-19
 
@@ -2203,14 +2203,14 @@ Merges the 1.107.3 take-profit-only edit fix:
 
 ### Fixed
 
-- A DCA or Combo deal that closes while the exchange is temporarily refusing requests (a rate limit, or a temporary lockout of the API key) no longer leaves its safety and take-profit orders open on the exchange. Before, a cancel refused for that reason was reported and never asked again, so the order stayed live with no deal managing it. The bot now asks again after the stated hold (or a back-off of up to 30 minutes, four times), and only while the order is still open and its deal has closed. The close itself is not delayed.
+- A DCA or Combo deal that closes while the exchange is temporarily refusing requests (a rate limit, or a temporary lockout of the API key) no longer leaves its DCA and take-profit orders open on the exchange. Before, a cancel refused for that reason was reported and never asked again, so the order stayed live with no deal managing it. The bot now asks again after the stated hold (or a back-off of up to 30 minutes, four times), and only while the order is still open and its deal has closed. The close itself is not delayed.
 
 ## [1.106.11] - 2026-10-18
 
 ### Fixed
 
 - A DCA deal whose opening order filled just before a bot worker restart now opens after the restart. The fill had reached the bot's in-memory order book but not its saved order record, and the restart checked the saved record, then handed the order to a check that found it already filled and did nothing, so the deal stayed waiting with the position unbooked. The restart now confirms such an order with the exchange, saves it and opens the deal; if the exchange reports a different status, that status is used instead.
-- An order that never received an exchange id and that the exchange confirms does not exist is now written off after 5 minutes (`BOT_NEVER_PLACED_ORDER_MIN_AGE_MS`) instead of 24 hours, and the restart check places its take-profit or safety order again. Before, a take-profit lost this way left the deal with no exit for a day. Orders with an exchange id, and the not-found answers some exchanges give about an order placed moments ago, keep the 24-hour floor.
+- An order that never received an exchange id and that the exchange confirms does not exist is now written off after 5 minutes (`BOT_NEVER_PLACED_ORDER_MIN_AGE_MS`) instead of 24 hours, and the restart check places its take-profit or DCA order again. Before, a take-profit lost this way left the deal with no exit for a day. Orders with an exchange id, and the not-found answers some exchanges give about an order placed moments ago, keep the 24-hour floor.
 
 ## [1.106.10] - 2026-10-18
 
@@ -2268,18 +2268,18 @@ Merges the 1.107.3 take-profit-only edit fix:
 
 ## [1.105.1] - 2026-10-18
 ### Fixed
-- An order re-sent under a sibling client order id after the exchange refused its id as a duplicate is stored as its own order row, so a re-sent safety order or take profit that fills shows as filled instead of leaving only the cancelled original. It is also sent as a fresh placement: it no longer inherits the original's cancelled status, so a re-sent order that rests on the book is no longer cancelled on the exchange right after it was placed, and one that fills is no longer reported as filled outside its deal.
+- An order re-sent under a sibling client order id after the exchange refused its id as a duplicate is stored as its own order row, so a re-sent DCA order or take profit that fills shows as filled instead of leaving only the cancelled original. It is also sent as a fresh placement: it no longer inherits the original's cancelled status, so a re-sent order that rests on the book is no longer cancelled on the exchange right after it was placed, and one that fills is no longer reported as filled outside its deal.
 
 ## [1.105.0] - 2026-10-18
 ### Added
-- Hedge DCA and hedge combo legs on spot started with "buy difference" / "buy for all" (short leg) or "sell difference" / "sell for all" (long leg), with DCA on, fund themselves the way a bot-funded short does. The leg's base order is recorded filled at the latest price without a trade. Short leg: the quote that entry stands for is reserved for the take profit, and the safety orders' base is bought upfront (difference: free base first). Long leg, the mirror: the entry is backed by base the account holds, which is reserved for the take profit (`botFunding.virtualEntry.baseReserved`), and the safety orders' quote is raised by selling base upfront (difference: free quote first). A "difference" leg whose own free funds already cover its base order and safety orders trades nothing and starts with a real base order. A leg the account cannot cover is refused, its deal cancelled, and the user gets a bot warning.
+- Hedge DCA and hedge combo legs on spot started with "buy difference" / "buy for all" (short leg) or "sell difference" / "sell for all" (long leg), with DCA on, fund themselves the way a bot-funded short does. The leg's base order is recorded filled at the latest price without a trade. Short leg: the quote that entry stands for is reserved for the take profit, and the DCA orders' base is bought upfront (difference: free base first). Long leg, the mirror: the entry is backed by base the account holds, which is reserved for the take profit (`botFunding.virtualEntry.baseReserved`), and the DCA orders' quote is raised by selling base upfront (difference: free quote first). A "difference" leg whose own free funds already cover its base order and DCA orders trades nothing and starts with a real base order. A leg the account cannot cover is refused, its deal cancelled, and the user gets a bot warning.
 - The funding trade is a `funding` order without a deal id, so it is never mistaken for the deal's base order or counted in the deal's balances, fees or profit. A sale is recorded in `fundinglots` with the quote it raised.
 - Per-account funding lock: planning, trading and recording a deal's funding run one at a time per exchange account across worker processes (Redis `SET NX PX` with a token, renewed by a token-checked heartbeat while it is held, released by its holder only, bounded wait). Ownership is checked again right before the trade and before the record is saved, and the funds other deals reserve are read fresh inside it. `useBalance` hedge legs and funding actions without DCA are checked under the same lock. Adding DCA levels takes it only when a trade is needed.
 - `deal.fundingHold`: the free funds a deal's own orders still need while they are not on the venue — released as each order is placed (levels placed later included) and with the deal.
 - The funding record and the intended trade (`botFunding.pendingTrade`) are saved before the trade is sent. After a restart, a deal in `start` with a funding record never sends a real base order: the funding order is looked up by its client id and the deal resumes when it filled, or is cancelled otherwise.
-- A funded deal's reservation is reduced by what its own resting take profit and base-level grid orders already lock on the venue; orders paid by a safety level's own proceeds are not counted.
+- A funded deal's reservation is reduced by what its own resting take profit and base-level grid orders already lock on the venue; orders paid by a DCA level's own proceeds are not counted.
 - Adding DCA levels to a funded hedge leg funds the new levels first, both sides (short: buy base; long: sell base for quote).
-- GraphQL `previewHedgeFunding`: both legs of a hedge planned in both start orders, each reported with its worse outcome, so a leg it does not refuse opens whichever leg starts first. Optional combo inputs (`comboGridLevel`, `safetyLevels`, `feeOrder`) add the per-level padding and the fee order the engine plans.
+- GraphQL `previewHedgeFunding`: both legs of a hedge planned in both start orders, each reported with its worse outcome, so a leg it does not refuse opens whichever leg starts first. Optional combo inputs (`comboGridLevel`, `dcaLevels`, `feeOrder`) add the per-level padding and the fee order the engine plans.
 ### Changed
 - Combo fee orders on deals the bot funds are planned into the funding at deal open (an upper bound of their size) instead of trading out of the funds held for the deal.
 - Funding refusals and failures (bot-funded shorts too) are shown to the user as bot warnings instead of only being logged.
@@ -2293,7 +2293,7 @@ Merges the 1.107.3 take-profit-only edit fix:
 ## [1.104.1] - 2026-10-18
 ### Fixed
 - Short spot base funding now applies to bots created in the dashboard: a regular bot's stored `terminalDealType` no longer reads as a terminal deal, and combo bots are funded whatever `startOrderType` they carry, since combo always enters at market.
-- Adding DCA levels to a bot-funded deal no longer leaves it without its safety orders and take profit: the deal is read again after the funding trade has filled, so the ladder is rebuilt from the deal's current state instead of re-sending the orders it had before.
+- Adding DCA levels to a bot-funded deal no longer leaves it without its DCA orders and take profit: the deal is read again after the funding trade has filled, so the ladder is rebuilt from the deal's current state instead of re-sending the orders it had before.
 
 ## [1.104.0] - 2026-10-18
 ### Added
@@ -2301,7 +2301,7 @@ Merges the 1.107.3 take-profit-only edit fix:
 
 ## [1.103.0] - 2026-10-18
 ### Added
-- Short spot DCA and combo bots can fund a deal themselves when the free base does not cover it: new bot setting `baseFunding` (`require` — default, the deal is skipped as before; `auto` — use the free base and buy only what is missing; `botOnly` — never use the free base). The base order is recorded filled at the current price without a trade, and its quote stays reserved until the deal closes, because the take profit spends it to buy the base back; only the safety orders' base is bought, once, at market when the deal opens. Market base orders sized in base, quote or USD only; hedge legs and terminal deals are unchanged. The purchase is recorded in `fundinglots`, and the deal carries `botFunding`.
+- Short spot DCA and combo bots can fund a deal themselves when the free base does not cover it: new bot setting `baseFunding` (`require` — default, the deal is skipped as before; `auto` — use the free base and buy only what is missing; `botOnly` — never use the free base). The base order is recorded filled at the current price without a trade, and its quote stays reserved until the deal closes, because the take profit spends it to buy the base back; only the DCA orders' base is bought, once, at market when the deal opens. Market base orders sized in base, quote or USD only; hedge legs and terminal deals are unchanged. The purchase is recorded in `fundinglots`, and the deal carries `botFunding`.
 - Adding DCA levels to such a deal buys the base the new levels need beyond its resting sell orders (and the free base, in `auto`) before the change is applied; if the quote cannot cover it the change is refused and the deal is left as it was.
 - Quote reserved by bot-funded deals is no longer counted as available by long spot DCA / combo balance checks on the same account.
 - GraphQL `previewFunding` returns what a bot-funded deal (or an add-DCA edit) would buy, reserve or refuse, for the dashboard.
@@ -2311,7 +2311,7 @@ Merges the 1.107.3 take-profit-only edit fix:
 ### Added
 - Base-funding planner (`bot/baseFunding.ts`): one pure calculation of how much of an asset a bot must buy or sell before placing the orders it commits to, covering use-held, buy-the-difference and buy-for-all, with fee gross-up, the exchange minimum and rounding. A `fundinglots` collection for the purchase price of assets a bot buys itself, and an `Order.fundingSource: 'virtual'` marker for order rows recorded filled without an exchange trade. No writer or reader of either yet.
 ### Fixed
-- Hedge DCA and hedge combo legs started with "buy difference" / "sell difference" now size the funding order from the shortfall of the asset the leg's safety orders consume (base for a short leg, quote for a long leg). Before, they compared the requirement with the balance of the asset being spent, so an account holding plenty of quote bought nothing. "Buy for all" / "sell for all" now cover the safety orders only, since the leg's base order is recorded without a trade; the DCA leg also counted its take-profit order. The funding order is now raised to the exchange minimum and grossed up for the fee. The base order filled without a trade is marked `fundingSource: 'virtual'`.
+- Hedge DCA and hedge combo legs started with "buy difference" / "sell difference" now size the funding order from the shortfall of the asset the leg's DCA orders consume (base for a short leg, quote for a long leg). Before, they compared the requirement with the balance of the asset being spent, so an account holding plenty of quote bought nothing. "Buy for all" / "sell for all" now cover the DCA orders only, since the leg's base order is recorded without a trade; the DCA leg also counted its take-profit order. The funding order is now raised to the exchange minimum and grossed up for the fee. The base order filled without a trade is marked `fundingSource: 'virtual'`.
 - A grid bot's "buy difference" / "sell difference" choice is accepted when stored with a start price.
 
 ## [1.102.7] - 2026-10-18
@@ -2350,7 +2350,7 @@ Merges the 1.107.3 take-profit-only edit fix:
 
 ## [1.101.1] - 2026-10-15
 ### Fixed
-- A futures safety order refused because the contract's risk tier is full is no longer re-sent on every ladder rebuild (on combo bots, every minigrid fill). The refused level backs off from 1 to 15 minutes, a new deal or a leverage change retries it at once, and suppressed attempts no longer raise a bot error each time. Other orders on the contract, including the minigrid and reduce-only orders, are not held back.
+- A futures DCA order refused because the contract's risk tier is full is no longer re-sent on every ladder rebuild (on combo bots, every minigrid fill). The refused level backs off from 1 to 15 minutes, a new deal or a leverage change retries it at once, and suppressed attempts no longer raise a bot error each time. Other orders on the contract, including the minigrid and reduce-only orders, are not held back.
 
 ## [1.101.0] - 2026-10-15
 ### Added
@@ -2362,7 +2362,7 @@ Merges the 1.107.3 take-profit-only edit fix:
 
 ## [1.99.3] - 2026-10-15
 ### Fixed
-- A DCA deal whose safety orders filled during a sharp, momentary price spike no longer keeps safety orders parked at the spike price. A level that had just filled could be sent again and treated as one the market had skipped, and a market price beyond the deal's deepest level was used as a new level price. Every later rebuild of the ladder then moved later levels next to it, so the ladder ended there and raising the level count placed orders near zero. Neither is recorded any more, and a level price beyond the ladder's deepest level is ignored when the ladder is built, so deals already affected get their real levels back on the next settings change, fill or restart. A gap inside the ladder still moves the next level to the market price, as before.
+- A DCA deal whose DCA orders filled during a sharp, momentary price spike no longer keeps DCA orders parked at the spike price. A level that had just filled could be sent again and treated as one the market had skipped, and a market price beyond the deal's deepest level was used as a new level price. Every later rebuild of the ladder then moved later levels next to it, so the ladder ended there and raising the level count placed orders near zero. Neither is recorded any more, and a level price beyond the ladder's deepest level is ignored when the ladder is built, so deals already affected get their real levels back on the next settings change, fill or restart. A gap inside the ladder still moves the next level to the market price, as before.
 
 ## [1.99.2] - 2026-10-14
 ### Fixed
@@ -2374,7 +2374,7 @@ Merges the 1.107.3 take-profit-only edit fix:
 
 ## [1.99.0] - 2026-10-14
 ### Changed
-- Combo bots, both sides of hedge DCA and hedge combo bots, and terminal deals now refuse a deal whose Base or DCA/Safety order the exchange minimum would raise more than 10% past its configured size, as DCA bots already did, and notify once per pair. `allowRaiseToExchangeMin` turns the raise back on; a missing value refuses.
+- Combo bots, both sides of hedge DCA and hedge combo bots, and terminal deals now refuse a deal whose Base or DCA order the exchange minimum would raise more than 10% past its configured size, as DCA bots already did, and notify once per pair. `allowRaiseToExchangeMin` turns the raise back on; a missing value refuses.
 
 ## [1.98.1] - 2026-10-14
 ### Added
@@ -2382,7 +2382,7 @@ Merges the 1.107.3 take-profit-only edit fix:
 
 ## [1.98.0] - 2026-10-14
 ### Added
-- `mergeDeals` takes optional `useDca` and `dcaOrders`. With `useDca`, the merged DCA deal restarts the bot's safety-order ladder from the merged average: the bot's step, step scale, order size, volume scale and active orders, with `dcaOrders` levels (at most the bot's). Only percentage ladders sized in base or quote are carried; indicator, custom, ATR/ADR, volume-change and balance-share ladders are sized from what their deal opened with and are left off.
+- `mergeDeals` takes optional `useDca` and `dcaOrders`. With `useDca`, the merged DCA deal restarts the bot's DCA-order ladder from the merged average: the bot's step, step scale, order size, volume scale and active orders, with `dcaOrders` levels (at most the bot's). Only percentage ladders sized in base or quote are carried; indicator, custom, ATR/ADR, volume-change and balance-share ladders are sized from what their deal opened with and are left off.
 
 ## [1.97.0] - 2026-10-14
 ### Added
@@ -2390,11 +2390,11 @@ Merges the 1.107.3 take-profit-only edit fix:
 
 ## [1.96.16] - 2026-10-14
 ### Fixed
-- A DCA or combo safety order that the exchange cancels is no longer sent again under the same client order id. The bot re-placed such a level under its old id, which exchanges like Bybit refuse as a duplicate. The bot then re-sent it under a regenerated id but the level kept the old one, so a later update sent the old id again and the regenerated id a second time: the user saw a "Duplicate clientOrderId" error, and on an exchange that had accepted it the level could have filled twice. A re-placed level now gets a new id and keeps it, a level whose replacement is still open or already filled is not placed again, and a refused duplicate is never re-sent under an id the bot has already used for that order.
+- A DCA or combo DCA order that the exchange cancels is no longer sent again under the same client order id. The bot re-placed such a level under its old id, which exchanges like Bybit refuse as a duplicate. The bot then re-sent it under a regenerated id but the level kept the old one, so a later update sent the old id again and the regenerated id a second time: the user saw a "Duplicate clientOrderId" error, and on an exchange that had accepted it the level could have filled twice. A re-placed level now gets a new id and keeps it, a level whose replacement is still open or already filled is not placed again, and a refused duplicate is never re-sent under an id the bot has already used for that order.
 
 ## [1.96.15] - 2026-10-14
 ### Fixed
-- A DCA deal that has closed no longer places orders that were queued for it before the close. On exchanges where cancelling the closed deal's safety orders takes minutes, an order update queued earlier, for example by a safety order fill, could still run after the close and place its take-profit for the old position. On spot that take-profit sold the coins of the next deal on the same pair, and that deal's own take-profit was then refused for insufficient balance. Order placement now stops as soon as the deal is no longer active or its take-profit has filled in full, including part-way through placing a set of orders, and the dropped orders are logged. A take-profit that fills only partly still keeps the deal open, as before.
+- A DCA deal that has closed no longer places orders that were queued for it before the close. On exchanges where cancelling the closed deal's DCA orders takes minutes, an order update queued earlier, for example by a DCA order fill, could still run after the close and place its take-profit for the old position. On spot that take-profit sold the coins of the next deal on the same pair, and that deal's own take-profit was then refused for insufficient balance. Order placement now stops as soon as the deal is no longer active or its take-profit has filled in full, including part-way through placing a set of orders, and the dropped orders are logged. A take-profit that fills only partly still keeps the deal open, as before.
 
 ## [1.96.14] - 2026-10-13
 ### Fixed
@@ -2410,7 +2410,7 @@ Merges the 1.107.3 take-profit-only edit fix:
 
 ## [1.96.11] - 2026-10-13
 ### Fixed
-- A KuCoin spot safety order that is cancelled after part of it filled is no longer completed at market. KuCoin reports such a cancel as a filled order carrying only the part that traded, and the bot treated the rest as an under-fill: it bought or sold it at once with a market order and booked the safety order as filled in full. Whether the order is cancelled on the exchange, from the deal, or by lowering the number of safety orders, the deal now keeps only the part that filled and no market order is sent. KuCoin market orders that the exchange fills short are still completed as before, as are base orders, take-profits and every other exchange.
+- A KuCoin spot DCA order that is cancelled after part of it filled is no longer completed at market. KuCoin reports such a cancel as a filled order carrying only the part that traded, and the bot treated the rest as an under-fill: it bought or sold it at once with a market order and booked the DCA order as filled in full. Whether the order is cancelled on the exchange, from the deal, or by lowering the number of DCA orders, the deal now keeps only the part that filled and no market order is sent. KuCoin market orders that the exchange fills short are still completed as before, as are base orders, take-profits and every other exchange.
 
 ## [1.96.10] - 2026-10-13
 ### Fixed
@@ -2426,19 +2426,19 @@ Merges the 1.107.3 take-profit-only edit fix:
 
 ## [1.96.7] - 2026-10-13
 ### Fixed
-- A DCA or Combo bot with the ASAP start condition no longer sits idle after its next deal is refused for balance. A refusal right after a deal closes usually reads a stored balance that does not yet include the funds the close freed: the take-profit proceeds and the cancelled safety orders. Nothing tried the pair again, so the bot waited until it was restarted. The bot now re-checks after 10 s, 30 s, 1 min, 2 min and 5 min, reading the balance from the exchange, and opens the deal as soon as it can be funded. A bot that genuinely lacks the funds still opens nothing and stops re-checking after the last attempt. The "Not enough balance" warning is still reported once. Manual opens, terminal deals and other start conditions are unchanged.
+- A DCA or Combo bot with the ASAP start condition no longer sits idle after its next deal is refused for balance. A refusal right after a deal closes usually reads a stored balance that does not yet include the funds the close freed: the take-profit proceeds and the cancelled DCA orders. Nothing tried the pair again, so the bot waited until it was restarted. The bot now re-checks after 10 s, 30 s, 1 min, 2 min and 5 min, reading the balance from the exchange, and opens the deal as soon as it can be funded. A bot that genuinely lacks the funds still opens nothing and stops re-checking after the last attempt. The "Not enough balance" warning is still reported once. Manual opens, terminal deals and other start conditions are unchanged.
 
 ## [1.96.6] - 2026-10-13
 ### Added
-- GraphQL `botOrder.addFundsId`: lets the dashboard tell an add-funds order from a ladder (safety) order, the same distinction the engine draws, instead of guessing from the client order id.
+- GraphQL `botOrder.addFundsId`: lets the dashboard tell an add-funds order from a ladder (DCA) order, the same distinction the engine draws, instead of guessing from the client order id.
 
 ## [1.96.5] - 2026-10-13
 ### Fixed
-- A DCA or Combo deal created in the seconds before a bot-worker restart is no longer lost by the restart. On a service restart the bot restores its deals from the Redis deal snapshot, which is written on a short delay, and it did not read the database when the snapshot was not empty. A deal that was in the database but not yet in the snapshot was never loaded again: a base order that filled meanwhile never got its safety orders or take profit, and the bot opened another deal on the same pair. A service restart now also loads the bot's live deals that the snapshot lacks, with their orders, so they are restored like any other deal. If that read fails, the restart continues from the snapshot as before.
+- A DCA or Combo deal created in the seconds before a bot-worker restart is no longer lost by the restart. On a service restart the bot restores its deals from the Redis deal snapshot, which is written on a short delay, and it did not read the database when the snapshot was not empty. A deal that was in the database but not yet in the snapshot was never loaded again: a base order that filled meanwhile never got its DCA orders or take profit, and the bot opened another deal on the same pair. A service restart now also loads the bot's live deals that the snapshot lacks, with their orders, so they are restored like any other deal. If that read fails, the restart continues from the snapshot as before.
 
 ## [1.96.4] - 2026-10-12
 ### Fixed
-- Restart deal now re-sends safety orders that were refused for insufficient funds, once the account can fund them. Earlier refusals had armed the not-enough-balance cooldown for the deal's pair. The cooldown then answered the restart itself for up to an hour, without asking the exchange, and reported "Not enough balance" next to a free balance well above the order size. A restart now clears the cooldown and the refusal counters for the deal's symbol before it re-places orders. If the exchange refuses again, the guard re-arms as it would on a first shortfall. Automatic retries keep their existing back-off. Separately, a refusal served from the cooldown no longer triggers the Coinbase / KuCoin / Bybit "not enough balance" retry loop. That loop waits out exchange balance lag, and a cached refusal cannot change between retries.
+- Restart deal now re-sends DCA orders that were refused for insufficient funds, once the account can fund them. Earlier refusals had armed the not-enough-balance cooldown for the deal's pair. The cooldown then answered the restart itself for up to an hour, without asking the exchange, and reported "Not enough balance" next to a free balance well above the order size. A restart now clears the cooldown and the refusal counters for the deal's symbol before it re-places orders. If the exchange refuses again, the guard re-arms as it would on a first shortfall. Automatic retries keep their existing back-off. Separately, a refusal served from the cooldown no longer triggers the Coinbase / KuCoin / Bybit "not enough balance" retry loop. That loop waits out exchange balance lag, and a cached refusal cannot change between retries.
 
 ## [1.96.3] - 2026-10-12
 ### Fixed
@@ -2481,7 +2481,7 @@ Merges the 1.107.3 take-profit-only edit fix:
 ### Added
 - `addFunds` / `reduceFunds` webhooks accept an optional `price`: the order is placed as a resting limit order at that price (rounded to the pair's price step) instead of a market order. Without `price` the behaviour is unchanged. A `price` that is not a positive number is rejected instead of falling back to market, and on a bot with more than one pair a `price` must come with a `symbol`.
 ### Fixed
-- A resting limit reduce-funds order was cancelled the next time the deal's take profit was re-sized (for example after a safety order or an add-funds order filled): the re-size counted it as an undersized take profit. The take profit is already sized net of pending reduce-funds orders, so they are now left in place.
+- A resting limit reduce-funds order was cancelled the next time the deal's take profit was re-sized (for example after a DCA order or an add-funds order filled): the re-size counted it as an undersized take profit. The take profit is already sized net of pending reduce-funds orders, so they are now left in place.
 
 ## [1.91.0] - 2026-10-12
 ### Changed
@@ -2576,7 +2576,7 @@ Merges the 1.107.3 take-profit-only edit fix:
 
 ### Fixed
 
-- DCA and Combo trailing take profit: a price tick the exchange stamped before the deal's latest fill no longer arms or moves the trail. When the price feed lagged in a fast move, a safety-order fill could lower the take-profit line below a price the market had already left, and the trail armed on that old price and closed the deal by market below its average. Ticks from after the latest fill are handled as before.
+- DCA and Combo trailing take profit: a price tick the exchange stamped before the deal's latest fill no longer arms or moves the trail. When the price feed lagged in a fast move, a DCA-order fill could lower the take-profit line below a price the market had already left, and the trail armed on that old price and closed the deal by market below its average. Ticks from after the latest fill are handled as before.
 
 ## [1.88.1] - 2026-10-09
 
@@ -2617,7 +2617,7 @@ Merges the 1.107.3 take-profit-only edit fix:
 
 ### Added
 
-- DCA: "single position per pair" (`singlePosition`). The bot holds at most one open deal per pair: a start signal on a pair that already holds an open deal adds an entry to it, sized like the base order, instead of opening a second deal. Safety orders are off while it is on. `maxPositionEntries` limits the entries a position may hold.
+- DCA: "single position per pair" (`singlePosition`). The bot holds at most one open deal per pair: a start signal on a pair that already holds an open deal adds an entry to it, sized like the base order, instead of opening a second deal. DCA orders are off while it is on. `maxPositionEntries` limits the entries a position may hold.
 - Entries are spaced by the dynamic price filter, measured from the last entry's fill, and by the cooldown after deal start, counted from the last entry. Only one entry is in flight per position.
 - `adoptDeals` folds open deals into an open deal, which keeps its id and history; merging a deal into a single-position bot that already holds the pair adopts it.
 - Switching the setting on adopts the open deals of a pair into its oldest one when asked to (`adoptOpenDeals`), and is refused otherwise or while the bot is stopped with open deals.
@@ -2626,7 +2626,7 @@ Merges the 1.107.3 take-profit-only edit fix:
 
 ### Fixed
 
-- DCA: when a safety order fills while the take-profit is partly sold, the take-profit is now re-placed for the remainder instead of the partial being treated as a full take-profit fill, which closed the deal and sold the rest at market. A take-profit that fills in full still closes the deal.
+- DCA: when a DCA order fills while the take-profit is partly sold, the take-profit is now re-placed for the remainder instead of the partial being treated as a full take-profit fill, which closed the deal and sold the rest at market. A take-profit that fills in full still closes the deal.
 
 ## [1.86.1] - 2026-10-07
 
@@ -2717,7 +2717,7 @@ Merges the 1.107.3 take-profit-only edit fix:
 
 ### Added
 
-- `restartDeal` (GraphQL): restart a single DCA or Combo deal. Its open safety orders and take profit are cancelled and placed again from the deal's current state — the same rebuild a deal settings save runs — without reloading the bot or touching its other deals. Useful when an order was refused (for example for lack of balance) and the funds are now there.
+- `restartDeal` (GraphQL): restart a single DCA or Combo deal. Its open DCA orders and take profit are cancelled and placed again from the deal's current state — the same rebuild a deal settings save runs — without reloading the bot or touching its other deals. Useful when an order was refused (for example for lack of balance) and the funds are now there.
 
 ## [1.77.0] - 2026-10-06
 
@@ -2801,7 +2801,7 @@ Merges the 1.107.3 take-profit-only edit fix:
 
 ### Fixed
 
-- DCA: an open deal whose average entry price was written before 1.74.1 left out a base order that filled only partly and then ended cancelled, so its take profit was priced from the lower safety-order average and its size over-stated the position until the next safety order filled. The bot now recomputes that average, the deal size and the planned take profit when it restores the deal. The restore itself places and cancels no order; the corrected take profit is used the next time the bot places one.
+- DCA: an open deal whose average entry price was written before 1.74.1 left out a base order that filled only partly and then ended cancelled, so its take profit was priced from the lower DCA-order average and its size over-stated the position until the next DCA order filled. The bot now recomputes that average, the deal size and the planned take profit when it restores the deal. The restore itself places and cancels no order; the corrected take profit is used the next time the bot places one.
 
 ## [1.74.1] - 2026-10-03
 
@@ -2829,13 +2829,13 @@ Merges the 1.107.3 take-profit-only edit fix:
 
 ### Changed
 
-- API docs: the v1 swagger and the AI API guide describe replacing a bot's indicators on update/clone, including safety-order indicators.
+- API docs: the v1 swagger and the AI API guide describe replacing a bot's indicators on update/clone, including DCA-order indicators.
 
 ## [1.73.0] - 2026-10-03
 
 ### Added
 
-- REST API: updating or cloning a DCA or Combo bot (v2 `PUT /api/v2/bots/{dca|combo}/{botId}` and `/clone`, and the v1 update/clone calls) now accepts `indicators` and `indicatorGroups`, including safety-order indicators and their `minPercFromLast`. Each list replaces the bot's current one; send an indicator back with its `uuid` to keep it. Items are checked with the same rules as bot creation and against the bot's other settings, and an indicator read back from the API can be sent again unchanged. A bot update can also switch `startCondition` to `TechnicalIndicators` and `dcaCondition` to `indicators`, as long as the bot has the matching indicator.
+- REST API: updating or cloning a DCA or Combo bot (v2 `PUT /api/v2/bots/{dca|combo}/{botId}` and `/clone`, and the v1 update/clone calls) now accepts `indicators` and `indicatorGroups`, including DCA-order indicators and their `minPercFromLast`. Each list replaces the bot's current one; send an indicator back with its `uuid` to keep it. Items are checked with the same rules as bot creation and against the bot's other settings, and an indicator read back from the API can be sent again unchanged. A bot update can also switch `startCondition` to `TechnicalIndicators` and `dcaCondition` to `indicators`, as long as the bot has the matching indicator.
 
 ### Fixed
 
@@ -2845,7 +2845,7 @@ Merges the 1.107.3 take-profit-only edit fix:
 
 ### Fixed
 
-- DCA bots: when a base order stopped part-filled and the bot cancelled the rest on an exchange that cancels asynchronously, the cancel answer still showed the order open and the deal was left waiting with no take profit or safety orders. The bot now waits for the exchange to finish the cancel and opens the deal on what was bought; the exchange's own cancel report and a bot restart can now also open such a deal.
+- DCA bots: when a base order stopped part-filled and the bot cancelled the rest on an exchange that cancels asynchronously, the cancel answer still showed the order open and the deal was left waiting with no take profit or DCA orders. The bot now waits for the exchange to finish the cancel and opens the deal on what was bought; the exchange's own cancel report and a bot restart can now also open such a deal.
 
 ## [1.72.1] - 2026-10-02
 
@@ -2869,7 +2869,7 @@ Merges the 1.107.3 take-profit-only edit fix:
 
 ### Fixed
 
-- DCA: a deal closed by a signal could be bought back (or sold) twice. If a safety order with a partial fill was cancelled while the close was running, the rebuilt ladder could still place a new take-profit after the closing order had already filled. Orders are no longer placed once the deal is closed or its take-profit has filled, and any safety orders still resting are cancelled.
+- DCA: a deal closed by a signal could be bought back (or sold) twice. If a DCA order with a partial fill was cancelled while the close was running, the rebuilt ladder could still place a new take-profit after the closing order had already filled. Orders are no longer placed once the deal is closed or its take-profit has filled, and any DCA orders still resting are cancelled.
 
 ## [1.70.3] - 2026-10-01
 
@@ -2913,7 +2913,7 @@ Merges the 1.107.3 take-profit-only edit fix:
 
 ### Fixed
 
-- When an added-funds order filled at the same moment as a safety order, the deal could keep the coins the addition bought but leave out what was paid for them. The deal's cost, average price and unrealized P&L then looked better than they were. This could happen to the rest of a part-filled limit base order, which is placed as an added-funds order. Both fills now count in full. The orders a deal places are unchanged.
+- When an added-funds order filled at the same moment as a DCA order, the deal could keep the coins the addition bought but leave out what was paid for them. The deal's cost, average price and unrealized P&L then looked better than they were. This could happen to the rest of a part-filled limit base order, which is placed as an added-funds order. Both fills now count in full. The orders a deal places are unchanged.
 
 ## [1.69.17] - 2026-09-30
 
@@ -2949,7 +2949,7 @@ Merges the 1.107.3 take-profit-only edit fix:
 
 ### Fixed
 
-- "Change DCA levels" on a deal whose safety orders are triggered by indicators or a custom list saved the new value but left the ladder unchanged, so the deal kept placing every level. The action now limits that deal's ladder to the chosen number of levels (up to one per indicator or custom row); deals it is not used on are unchanged. Raising the value again restores the remaining levels as the bot defines them, and resetting the deal to the bot settings removes the limit.
+- "Change DCA levels" on a deal whose DCA orders are triggered by indicators or a custom list saved the new value but left the ladder unchanged, so the deal kept placing every level. The action now limits that deal's ladder to the chosen number of levels (up to one per indicator or custom row); deals it is not used on are unchanged. Raising the value again restores the remaining levels as the bot defines them, and resetting the deal to the bot settings removes the limit.
 
 ## [1.69.11] - 2026-09-27
 
@@ -3015,7 +3015,7 @@ Merges the 1.107.3 take-profit-only edit fix:
 
 ### Fixed
 
-- **A DCA deal that closes on its take profit while safety orders are still filling now sells all of them, not just the first.** When a price move fills the take profit and several safety orders at almost the same moment, the deal closes on the take profit and each safety-order fill that arrives afterwards is sold back at market. Only the first of those late fills was sold: the sale marked the deal as "remainder sold", and every later fill was skipped because of that mark, so its coin stayed in the account outside any deal. Each late safety-order fill is now sold once, on its own.
+- **A DCA deal that closes on its take profit while DCA orders are still filling now sells all of them, not just the first.** When a price move fills the take profit and several DCA orders at almost the same moment, the deal closes on the take profit and each DCA-order fill that arrives afterwards is sold back at market. Only the first of those late fills was sold: the sale marked the deal as "remainder sold", and every later fill was skipped because of that mark, so its coin stayed in the account outside any deal. Each late DCA-order fill is now sold once, on its own.
 
 ## [1.69.0] - 2026-09-25
 
@@ -3069,20 +3069,20 @@ Merges the 1.107.3 take-profit-only edit fix:
 
 ### Fixed
 
-- **A restart no longer places a second copy of an order placed just before it.** On a service restart a DCA or Combo bot restores its orders from a Redis snapshot that is written on a delay, so orders placed in the last moments before the restart could be missing from it. The restart order check then found no order at that safety level and no take-profit, and placed both again next to the ones already resting. The restored snapshot now takes in the deals' open orders from the database before the check runs; when both hold the same order, the more advanced status is kept. If that read fails, the snapshot is used as before.
+- **A restart no longer places a second copy of an order placed just before it.** On a service restart a DCA or Combo bot restores its orders from a Redis snapshot that is written on a delay, so orders placed in the last moments before the restart could be missing from it. The restart order check then found no order at that DCA level and no take-profit, and placed both again next to the ones already resting. The restored snapshot now takes in the deals' open orders from the database before the check runs; when both hold the same order, the more advanced status is kept. If that read fails, the snapshot is used as before.
 
 ## [1.66.3] - 2026-09-25
 
 ### Fixed
 
-- **A reload never rests more safety orders than the deal's ladder holds.** Whatever the restart order check decides about which rebuilt levels are already resting, it no longer places a safety order that would leave more orders resting on a side than the ladder has levels there. Candidates beyond that are refused, starting with those priced closest to an order already resting, and the refusal is logged on the bot. This closes the cases the level pairing could not cover: a DCA deal whose ladder moved and is also missing an order, and a Combo order without a recorded level.
+- **A reload never rests more DCA orders than the deal's ladder holds.** Whatever the restart order check decides about which rebuilt levels are already resting, it no longer places a DCA order that would leave more orders resting on a side than the ladder has levels there. Candidates beyond that are refused, starting with those priced closest to an order already resting, and the refusal is logged on the bot. This closes the cases the level pairing could not cover: a DCA deal whose ladder moved and is also missing an order, and a Combo order without a recorded level.
 
 ## [1.66.2] - 2026-09-25
 
 ### Fixed
 
-- **Reloading a Combo bot no longer puts a second safety order next to one already resting.** After a settings save, or a restart that reloads a deal from the database, the restart order check compared the deal's rebuilt safety ladder with the resting orders by exact price. A level priced one tick differently from its resting order, for example because the ladder rounding changed since the deal opened, was placed again, and the resting order was never cancelled. The check now pairs a rebuilt level with the resting order at the same level and keeps that order. A level with nothing resting is still placed.
-- **Reloading a DCA bot no longer puts a second safety order next to one already resting.** After a settings save, or a restart that reloads a deal from the database, the restart order check compared the deal's rebuilt safety ladder with the resting orders by exact price. A level priced one tick differently from its resting order, for example because the ladder rounding changed since the deal opened, was placed again, and the resting order was never cancelled. DCA orders carry no ladder level, so the check now pairs the unmatched rebuilt levels with the unmatched resting orders of the same side by rank, and keeps the resting orders when the two counts match. When they differ, a level is really missing and is placed as before.
+- **Reloading a Combo bot no longer puts a second DCA order next to one already resting.** After a settings save, or a restart that reloads a deal from the database, the restart order check compared the deal's rebuilt DCA ladder with the resting orders by exact price. A level priced one tick differently from its resting order, for example because the ladder rounding changed since the deal opened, was placed again, and the resting order was never cancelled. The check now pairs a rebuilt level with the resting order at the same level and keeps that order. A level with nothing resting is still placed.
+- **Reloading a DCA bot no longer puts a second DCA order next to one already resting.** After a settings save, or a restart that reloads a deal from the database, the restart order check compared the deal's rebuilt DCA ladder with the resting orders by exact price. A level priced one tick differently from its resting order, for example because the ladder rounding changed since the deal opened, was placed again, and the resting order was never cancelled. DCA orders carry no ladder level, so the check now pairs the unmatched rebuilt levels with the unmatched resting orders of the same side by rank, and keeps the resting orders when the two counts match. When they differ, a level is really missing and is placed as before.
 
 ## [1.66.1] - 2026-09-24
 
@@ -3094,7 +3094,7 @@ Merges the 1.107.3 take-profit-only edit fix:
 
 ### Added
 
-- **Use available balance when insufficient (DCA).** A new DCA bot setting, `reduceToAvailableBalance`. When the free balance cannot fund the whole deal (base order plus every safety order), the bot opens the deal scaled down to what is available instead of skipping it: the base order and each safety order shrink by the same ratio, so the ladder keeps its shape, and the reduction is stored on the deal for its whole life. An optional floor, `reduceToAvailableMinSize` (in the base order size's unit), skips the deal when the reduced base order would be smaller. The bot records a deal event with the percentage it opened at. Applies to regular DCA bots with a fixed order size (base, quote or USD); off by default, and has no effect with Skip Balance Check on. Exposed on GraphQL and the v2 REST API.
+- **Use available balance when insufficient (DCA).** A new DCA bot setting, `reduceToAvailableBalance`. When the free balance cannot fund the whole deal (base order plus every DCA order), the bot opens the deal scaled down to what is available instead of skipping it: the base order and each DCA order shrink by the same ratio, so the ladder keeps its shape, and the reduction is stored on the deal for its whole life. An optional floor, `reduceToAvailableMinSize` (in the base order size's unit), skips the deal when the reduced base order would be smaller. The bot records a deal event with the percentage it opened at. Applies to regular DCA bots with a fixed order size (base, quote or USD); off by default, and has no effect with Skip Balance Check on. Exposed on GraphQL and the v2 REST API.
 
 ### Fixed
 
@@ -3129,7 +3129,7 @@ Merges the 1.107.3 take-profit-only edit fix:
 
 ### Fixed
 
-- **Combo bot safety orders now land where the step percentage puts them on pairs with a coarse price tick.** The combo ladder had the same defect the DCA ladder had: each level was rounded to the tick and the next level was measured from that rounded price, so on a price near 0.25 with a 0.001 tick a 30 × 1% ladder ended 24% to 36% from the start instead of 30%. Each level is now worked out from the unrounded distance to the start and only that level is rounded, so every safety order sits within one tick of its configured percentage. Each level's mini-grid keeps its width and starts from its own level.
+- **Combo bot DCA orders now land where the step percentage puts them on pairs with a coarse price tick.** The combo ladder had the same defect the DCA ladder had: each level was rounded to the tick and the next level was measured from that rounded price, so on a price near 0.25 with a 0.001 tick a 30 × 1% ladder ended 24% to 36% from the start instead of 30%. Each level is now worked out from the unrounded distance to the start and only that level is rounded, so every DCA order sits within one tick of its configured percentage. Each level's mini-grid keeps its width and starts from its own level.
 
 ## [1.64.3] - 2026-09-24
 
@@ -3142,13 +3142,13 @@ Merges the 1.107.3 take-profit-only edit fix:
 ### Fixed
 
 - **A DCA start order at a limit price is no longer cancelled and re-placed at the same price every 10 seconds.** With auto-adjust on and "Enter Market Timeout" off, an unfilled start order used to be cancelled and sent again at the latest price every 10 seconds, even when that price had not changed. On a quiet pair this went on for hours, used up exchange request limits and sent the order to the back of the queue each time. The order now stays on the book while its price would not change, and moves only when the price does.
-- **A DCA start order at a limit price that fills partway now opens the deal.** With "Enter Market Timeout" off, a start order that filled partly was never checked again. The deal stayed in its starting state, the bought coins were not shown, and no safety orders or take-profit were placed until the bot service restarted. The next auto-adjust check now cancels the rest of the order and opens the deal on what filled. A bot with "Enter Market Timeout" off still never buys the missing part at market.
+- **A DCA start order at a limit price that fills partway now opens the deal.** With "Enter Market Timeout" off, a start order that filled partly was never checked again. The deal stayed in its starting state, the bought coins were not shown, and no DCA orders or take-profit were placed until the bot service restarted. The next auto-adjust check now cancels the rest of the order and opens the deal on what filled. A bot with "Enter Market Timeout" off still never buys the missing part at market.
 
 ## [1.64.1] - 2026-09-24
 
 ### Fixed
 
-- **DCA safety orders now land where the step percentage puts them on pairs with a coarse price tick.** Each safety-order price was rounded to the tick and the next level was then measured from that rounded price, so every level's rounding carried into all the levels after it. On a pair whose price step is large relative to the price — a price near 0.25 with a 0.001 tick — a 30 × 1% ladder placed its last order anywhere from 24% to 36% below the start, depending on the start price, instead of 30%. Each level is now worked out from the unrounded distance to the start and only that level is rounded, so every safety order sits within one tick of its configured percentage. Step scale is applied the same way. Ladders built from indicators, custom steps or ATR/ADR scaling are unchanged. Deals already open keep the orders they have; the new prices apply to ladders built after the update.
+- **DCA orders now land where the step percentage puts them on pairs with a coarse price tick.** Each DCA-order price was rounded to the tick and the next level was then measured from that rounded price, so every level's rounding carried into all the levels after it. On a pair whose price step is large relative to the price — a price near 0.25 with a 0.001 tick — a 30 × 1% ladder placed its last order anywhere from 24% to 36% below the start, depending on the start price, instead of 30%. Each level is now worked out from the unrounded distance to the start and only that level is rounded, so every DCA order sits within one tick of its configured percentage. Step scale is applied the same way. Ladders built from indicators, custom steps or ATR/ADR scaling are unchanged. Deals already open keep the orders they have; the new prices apply to ladders built after the update.
 
 ## [1.64.0] - 2026-09-24
 
@@ -3194,13 +3194,13 @@ Merges the 1.107.3 take-profit-only edit fix:
 
 ### Changed
 
-- **DCA bots no longer increase orders to meet the exchange minimum by default.** A Base or Safety Order smaller than a pair's minimum order size would be raised to that minimum, placing an order that could be several times the configured size. Now the deal is not opened on that pair and a notification names the pair, each order that is too small with its configured size and the size the minimum would force, the exchange minimum, and what to change. The rest of the bot's pairs keep trading. The new setting "Allow increasing orders to exchange minimum" (`allowRaiseToExchangeMin`) restores the old behaviour. Bots that existed before this release keep the old behaviour: the setting is turned on for them. New bots have it off. Raises of up to 10% (rounding) are always allowed. Terminal deals, Hedge DCA and Combo bots are unchanged. `rejectBelowExchangeMin` from 1.61.0 is replaced by this setting and no longer has any effect.
+- **DCA bots no longer increase orders to meet the exchange minimum by default.** A Base or DCA Order smaller than a pair's minimum order size would be raised to that minimum, placing an order that could be several times the configured size. Now the deal is not opened on that pair and a notification names the pair, each order that is too small with its configured size and the size the minimum would force, the exchange minimum, and what to change. The rest of the bot's pairs keep trading. The new setting "Allow increasing orders to exchange minimum" (`allowRaiseToExchangeMin`) restores the old behaviour. Bots that existed before this release keep the old behaviour: the setting is turned on for them. New bots have it off. Raises of up to 10% (rounding) are always allowed. Terminal deals, Hedge DCA and Combo bots are unchanged. `rejectBelowExchangeMin` from 1.61.0 is replaced by this setting and no longer has any effect.
 
 ## [1.61.0] - 2026-09-23
 
 ### Added
 
-- **DCA bots can reject orders below the exchange minimum instead of increasing them.** When a Base or Safety Order is smaller than a pair's minimum order size, the bot raises it to that minimum so the exchange accepts it, which can place an order several times the configured size. The new bot setting "Reject Orders Below Exchange Minimum" (`rejectBelowExchangeMin`, off by default) makes the bot skip the deal on that pair instead and send a notification naming the pair, each order that is too small with its configured size and the size the minimum would force, the exchange minimum, and what to change. The rest of the bot's pairs keep trading. The notification is sent once while the condition lasts, not on every attempt. Raises of up to 10% (rounding next to the minimum) are still allowed. Combo bots are unchanged.
+- **DCA bots can reject orders below the exchange minimum instead of increasing them.** When a Base or DCA Order is smaller than a pair's minimum order size, the bot raises it to that minimum so the exchange accepts it, which can place an order several times the configured size. The new bot setting "Reject Orders Below Exchange Minimum" (`rejectBelowExchangeMin`, off by default) makes the bot skip the deal on that pair instead and send a notification naming the pair, each order that is too small with its configured size and the size the minimum would force, the exchange minimum, and what to change. The rest of the bot's pairs keep trading. The notification is sent once while the condition lasts, not on every attempt. Raises of up to 10% (rounding next to the minimum) are still allowed. Combo bots are unchanged.
 
 ## [1.60.21] - 2026-09-23
 
@@ -3290,7 +3290,7 @@ Merges the 1.107.3 take-profit-only edit fix:
 
 ### Fixed
 
-- **A DCA deal whose opening order only part filled on the order book is now priced and counted off its whole entry.** When the opening order cannot be filled in full at the limit price, the bot cancels what is left of it and buys the missing part at market, merging the two into one entry. On Coinbase the exchange's own cancellation notice for the original order — which describes only the part that traded on the book, before the market purchase — arrived after that merge and was written back over it in the bot's working copy of its orders. The stored order record stayed correct, so the deal's capital usage was right, but until the bot next reloaded its orders it priced the deal off its safety orders alone and reported one order used where it had used two. The take profit was therefore placed against an average entry price lower than the deal really paid on a long, closing it earlier and for less than configured. The notice can no longer replace an entry the bot has already completed, on any venue (spec 088).
+- **A DCA deal whose opening order only part filled on the order book is now priced and counted off its whole entry.** When the opening order cannot be filled in full at the limit price, the bot cancels what is left of it and buys the missing part at market, merging the two into one entry. On Coinbase the exchange's own cancellation notice for the original order — which describes only the part that traded on the book, before the market purchase — arrived after that merge and was written back over it in the bot's working copy of its orders. The stored order record stayed correct, so the deal's capital usage was right, but until the bot next reloaded its orders it priced the deal off its DCA orders alone and reported one order used where it had used two. The take profit was therefore placed against an average entry price lower than the deal really paid on a long, closing it earlier and for less than configured. The notice can no longer replace an entry the bot has already completed, on any venue (spec 088).
 
 ## [1.60.6] - 2026-09-23
 
@@ -3314,7 +3314,7 @@ Merges the 1.107.3 take-profit-only edit fix:
 
 ### Fixed
 
-- **A deal opened at the exchange's smallest allowed size can now pay for its own take-profit.** When the base order you configured is worth less than the minimum the exchange will accept, the engine raises it so the deal can still rest a take-profit that clears the same minimum. The raise added one fee on top of the minimum, but the take-profit it was paying for is one fee *below* the position — and adding a fee does not undo subtracting one. The gap is tiny, about one part in a million, but it lands on the wrong side of the line: the take-profit came out just under the exchange's minimum, was rounded back up to it, and then asked to sell marginally more of the coin than the deal was ever credited. The exchange refused it for insufficient funds every time, so such a deal sat open with no take-profit on the book until one of its safety orders filled. The raise is now the exact inverse of the fee the close pays, so the take-profit clears the minimum with the position that actually exists. Deals not sized at an exchange minimum, short deals, futures deals and accounts whose fees are charged in a third coin are unaffected (spec 085).
+- **A deal opened at the exchange's smallest allowed size can now pay for its own take-profit.** When the base order you configured is worth less than the minimum the exchange will accept, the engine raises it so the deal can still rest a take-profit that clears the same minimum. The raise added one fee on top of the minimum, but the take-profit it was paying for is one fee *below* the position — and adding a fee does not undo subtracting one. The gap is tiny, about one part in a million, but it lands on the wrong side of the line: the take-profit came out just under the exchange's minimum, was rounded back up to it, and then asked to sell marginally more of the coin than the deal was ever credited. The exchange refused it for insufficient funds every time, so such a deal sat open with no take-profit on the book until one of its DCA orders filled. The raise is now the exact inverse of the fee the close pays, so the take-profit clears the minimum with the position that actually exists. Deals not sized at an exchange minimum, short deals, futures deals and accounts whose fees are charged in a third coin are unaffected (spec 085).
 
 ## [1.60.2] - 2026-09-22
 
@@ -3550,10 +3550,10 @@ Merges the 1.107.3 take-profit-only edit fix:
 ### Fixed
 
 - The DCA and combo bot list endpoints now return the fields their `standard`
-  and `extended` presets promise, and a DCA or combo deal returns its safety
+  and `extended` presets promise, and a DCA or combo deal returns its DCA
   order size and count. Several of the paths those presets projected — the
   created/updated timestamps, the stop loss, the trailing deviation and the
-  safety trade count on a bot, and the safety order size and count on a deal —
+  DCA order count on a bot, and the DCA order size and count on a deal —
   were spelled differently from the way the documents store them, so they
   resolved to nothing and were simply left out of the response, with no error:
   `standard` returned no timestamps at all, and `extended` returned only the
@@ -3561,7 +3561,7 @@ Merges the 1.107.3 take-profit-only edit fix:
   fills any setting a request omits from the platform defaults, reading a bot
   through a preset, changing a value and creating the adjusted copy quietly
   disarmed the stop loss and the trailing take profit and reset the
-  safety-order ladder. The presets now name the stored paths, and each value
+  DCA-order ladder. The presets now name the stored paths, and each value
   travels with the boolean that arms it so that round trip keeps it. Field
   names that never resolved are the only ones removed; `full` and explicit
   field lists are unaffected.
@@ -3599,7 +3599,7 @@ Merges the 1.107.3 take-profit-only edit fix:
   toward the price the remainder happened to get. Because the remainder record
   is dropped when a bot reloads its orders, the same deal could show either
   value depending on when the average was last computed. The average sets the
-  safety-order ladder and the take-profit, so on a long an overstated average
+  DCA-order ladder and the take-profit, so on a long an overstated average
   held the deal open past the configured target. Both the spot and the futures
   calculation now skip it; balance-correction orders, which have no parent to
   duplicate, are still counted.
@@ -3670,7 +3670,7 @@ Merges the 1.107.3 take-profit-only edit fix:
   or reduction that filled while the new order was being placed back as still
   pending, and recompute the deal's balances from the state before that fill.
   Both now use the deal as it is after the order is placed.
-- A safety-order or take-profit fill processed while a stop-loss close was
+- A DCA-order or take-profit fill processed while a stop-loss close was
   being triggered could clear the close's in-flight markers, so the next price
   tick could trigger the same stop loss again. The markers set meanwhile are
   now kept.
@@ -3683,7 +3683,7 @@ Merges the 1.107.3 take-profit-only edit fix:
 ### Fixed
 
 - A trailing take profit on a DCA deal that had averaged down could stop
-  following the price. Each safety-order fill is meant to restart the trail
+  following the price. Each DCA-order fill is meant to restart the trail
   from the new average, but since 1.58.13 that restart was dropped: the fill
   now saves its fee ledger first, which replaces the deal in memory with a copy,
   and the restart was written to the old copy. The trail then kept measuring
@@ -3694,7 +3694,7 @@ Merges the 1.107.3 take-profit-only edit fix:
   following from the price at which it arms.
 - A funding settlement on a futures deal wrote its earlier copy of the deal
   back into memory, undoing any update made to that deal while the funding was
-  being computed — for example a safety-order fill's new average and balances.
+  being computed — for example a DCA-order fill's new average and balances.
   The funding is now applied to the deal as it currently is.
 
 ## [1.59.37] - 2026-09-18
@@ -3704,9 +3704,9 @@ Merges the 1.107.3 take-profit-only edit fix:
 - A DCA base order that only filled part way now has the missing part bought at
   market before the deal opens, so the deal is sized on the base order size you
   configured. Previously the entry was settled on whatever had executed and the
-  rest was simply dropped: the deal's take profit, safety-order ladder and usage
+  rest was simply dropped: the deal's take profit, DCA-order ladder and usage
   were all derived from the fraction that filled, which could leave the first
-  safety order many times the size of the base it was averaging into. The
+  DCA order many times the size of the base it was averaging into. The
   top-up reuses the existing remainder machinery, so a remainder below the
   exchange's minimum order size is still left alone, and it only applies while
   the entry decision is current — an entry recovered hours later by a bot
@@ -3719,13 +3719,13 @@ Merges the 1.107.3 take-profit-only edit fix:
 
 ### Fixed
 
-- Changing a DCA bot's indicator safety-order sizes no longer resizes the deals
+- Changing a DCA bot's indicator DCA-order sizes no longer resizes the deals
   that are already running. On an indicator ladder each "start DCA" indicator
   carries its own order size and minimum distance from the last fill, and those
   were read from the bot's current settings rather than from the deal — so a
-  deal opened with small safety orders would fill its next one at the size
+  deal opened with small DCA orders would fill its next one at the size
   configured for new deals. Each deal now keeps the indicator sizes and
-  distances it opened with (spec `056`). Which indicators trigger a safety
+  distances it opened with (spec `056`). Which indicators trigger a DCA
   order still follows the bot. Deals opened before this release keep the
   previous behaviour until they close.
 
@@ -3886,7 +3886,7 @@ Merges the 1.107.3 take-profit-only edit fix:
   whatever the price had since become. That could happen when the exchange
   rejected the closing order, since the trail was left armed and the guard that
   suppresses a repeat attempt only lives as long as the process does; when a
-  restart re-registered the stale level; or after a safety order filled, which
+  restart re-registered the stale level; or after a DCA order filled, which
   makes the trail re-arm just under the current price while the deal is under
   water. On a bot with stop loss switched off, the trailing take profit is the
   only thing that can close a deal, so nothing else bounded the result. A
@@ -3902,7 +3902,7 @@ Merges the 1.107.3 take-profit-only edit fix:
 ### Fixed
 
 - Changing a bot's order sizing erased its P&L trend chart. Editing base order
-  size, order size, the number of safety orders, volume scale, order size type,
+  size, order size, the number of DCA orders, volume scale, order size type,
   the maximum number of open deals, or turning DCA on or off resets the bot's
   statistics, because every average and ratio in them is measured against a
   starting balance the edit has just changed. That reset also cleared the daily
@@ -4258,31 +4258,31 @@ Merges the 1.107.3 take-profit-only edit fix:
 
 ### Fixed
 
-- On OKX, roughly one DCA safety order in sixty was recorded as though the user
+- On OKX, roughly one DCA order in sixty was recorded as though the user
   had added funds to the deal by hand. The two are told apart by a marker in the
-  order id, and OKX order ids are built without separators, which makes a safety
+  order id, and OKX order ids are built without separators, which makes a DCA
   order whose random part happens to begin with the right letter identical to an
   addition. The deal then gained an entry it never took, its level count grew,
   its running record of what it had bought was not updated for that fill, and no
-  safety-order notification was sent for it. Orders are now told apart by the
+  DCA-order notification was sent for it. Orders are now told apart by the
   field that records the addition itself, which no venue's id format can blur.
   Deals affected in the past keep the extra entry in their history; the fix
   stops new ones.
-- A deal whose safety orders fire on indicator signals no longer reports that it
+- A deal whose DCA orders fire on indicator signals no longer reports that it
   will never spend again after enough funds have been added to it by hand. Its
   maximum-usage figure was capped once two internal level counts met, and adding
   funds moved one of them without moving the other, so on that type of bot three
-  additions were enough to cap a deal that had not fired a single safety order.
+  additions were enough to cap a deal that had not fired a single DCA order.
   The figure now follows the levels the bot was actually configured with.
 
 ## [1.59.3] - 2026-09-10
 
 ### Fixed
 
-- The safety-order-filled notification named the wrong order number on a deal
+- The dca-order-filled notification named the wrong order number on a deal
   that had taken add funds. The number came from the counter an addition also
   increments, so each top-up shifted every later notification by one — a deal
-  with one addition announced its first safety order as "safety order 2". It is
+  with one addition announced its first DCA order as "DCA order 2". It is
   now derived from the configured ladder, which subtracts those additions back
   out.
 
@@ -4290,7 +4290,7 @@ Merges the 1.107.3 take-profit-only edit fix:
 
 ### Fixed
 
-- On a DCA bot whose safety orders fire on indicator signals, adding funds to an
+- On a DCA bot whose DCA orders fire on indicator signals, adding funds to an
   open deal no longer moves the deal past the signal it is waiting for. Each
   configured indicator is one level of the ladder, and an addition was counted
   as if a level had been taken: the signal the deal was due stopped matching it
@@ -4302,7 +4302,7 @@ Merges the 1.107.3 take-profit-only edit fix:
 
 ### Fixed
 
-- Adding funds to an open DCA deal no longer cancels the deal's next safety
+- Adding funds to an open DCA deal no longer cancels the deal's next DCA
   order. An addition is an entry outside the configured ladder, not one of its
   levels, so the ladder now keeps every level it was configured with, at its
   original prices. The same correction keeps "execute next DCA order" aimed at
@@ -4312,7 +4312,7 @@ Merges the 1.107.3 take-profit-only edit fix:
 
 ### Added
 
-- The bot engine now reports a filled safety order to the notification layer,
+- The bot engine now reports a filled DCA order to the notification layer,
   with the number of the level that filled and how many the deal has in total.
   Previously only the base order, the 80% and 100% ladder marks and the close
   were reported, so a deal working its way down its ladder produced nothing in
@@ -4355,7 +4355,7 @@ Merges the 1.107.3 take-profit-only edit fix:
 
 ### Fixed
 
-- A deal that stays open because its close order only partly filled no longer has its remaining safety orders withdrawn. When an exchange reports a close order as complete, the deal is treated as finished and any orders still resting for it are pulled. Some exchanges report a close as complete while having sold only a fraction of what was asked; the engine already refuses to finish a deal on such a report, but the separate step that withdraws the resting orders did not apply that same test — so on a single pass the deal was correctly kept open while the safety orders averaging its position were cancelled. That leaves a live position with no close order and no safety orders resting, and nothing on screen marks a deal in that state, so it can persist unnoticed. Both steps now use the same test. A close order that genuinely filled in full still finishes the deal and pulls its resting orders, and a deal already recorded as finished is unaffected. Spec 027.
+- A deal that stays open because its close order only partly filled no longer has its remaining DCA orders withdrawn. When an exchange reports a close order as complete, the deal is treated as finished and any orders still resting for it are pulled. Some exchanges report a close as complete while having sold only a fraction of what was asked; the engine already refuses to finish a deal on such a report, but the separate step that withdraws the resting orders did not apply that same test — so on a single pass the deal was correctly kept open while the DCA orders averaging its position were cancelled. That leaves a live position with no close order and no DCA orders resting, and nothing on screen marks a deal in that state, so it can persist unnoticed. Both steps now use the same test. A close order that genuinely filled in full still finishes the deal and pulls its resting orders, and a deal already recorded as finished is unaffected. Spec 027.
 
 ## [1.58.18] - 2026-09-09
 
@@ -4374,7 +4374,7 @@ Merges the 1.107.3 take-profit-only edit fix:
 
 ### Fixed
 
-- An order whose quantity or price is not a real number is no longer sent to the exchange or recorded. Such an order can never be filled, but it was still written to the order history first, where the unusable value was kept as text — and every later calculation that read it back produced another unusable value, so the deal's own figures stopped being saved at all while the position stayed open with no exit order. Two places that could produce one are fixed at the source as well: the safety-order ladder now refuses to be built when the price it sizes against is missing, instead of quietly producing a ladder of unusable sizes, and the close order does the same when its size cannot be worked out after the fact. Healthy orders, ladders and close orders are unchanged to the last decimal. Spec 025.
+- An order whose quantity or price is not a real number is no longer sent to the exchange or recorded. Such an order can never be filled, but it was still written to the order history first, where the unusable value was kept as text — and every later calculation that read it back produced another unusable value, so the deal's own figures stopped being saved at all while the position stayed open with no exit order. Two places that could produce one are fixed at the source as well: the DCA-order ladder now refuses to be built when the price it sizes against is missing, instead of quietly producing a ladder of unusable sizes, and the close order does the same when its size cannot be worked out after the fact. Healthy orders, ladders and close orders are unchanged to the last decimal. Spec 025.
 
 ## [1.58.15] - 2026-09-08
 
@@ -4396,7 +4396,7 @@ Merges the 1.107.3 take-profit-only edit fix:
 
 ### Added
 
-- A deal's observed-fee ledger (`feeByAsset`) and the on-pair portion of `feePaid` now update after every fill — base order, each safety/DCA order, every partial or reduce-funds TP — instead of only once, retroactively, at close. Extracted the observed-only portion of `closeDeal`'s existing computation into `computeObservedFeeLedger`, called from `startDeal` and `updateDeal`; always recomputed fresh from every filled order rather than accumulated incrementally, so it's safe to call after every fill without double-counting — `closeDeal`'s own loop now seeds `feeByAsset` from empty for the same reason. Gated the same way the ledger already is (`DCADealFlags.feeByAsset`, new deals only); no change to what `closeDeal` computes or persists at close. Spec 022.
+- A deal's observed-fee ledger (`feeByAsset`) and the on-pair portion of `feePaid` now update after every fill — base order, each DCA order, every partial or reduce-funds TP — instead of only once, retroactively, at close. Extracted the observed-only portion of `closeDeal`'s existing computation into `computeObservedFeeLedger`, called from `startDeal` and `updateDeal`; always recomputed fresh from every filled order rather than accumulated incrementally, so it's safe to call after every fill without double-counting — `closeDeal`'s own loop now seeds `feeByAsset` from empty for the same reason. Gated the same way the ledger already is (`DCADealFlags.feeByAsset`, new deals only); no change to what `closeDeal` computes or persists at close. Spec 022.
 
 ## [1.58.12] - 2026-09-08
 
@@ -4420,7 +4420,7 @@ Merges the 1.107.3 take-profit-only edit fix:
 
 ### Fixed
 
-- A deal could rest a take-profit sized for its opening order alone while it actually held everything its safety orders had bought, so the position could not close at target and the money kept riding with no exit order covering it. The close is sized by adding up the deal's entry orders as the running bot holds them in memory, and that record is rebuilt whenever a worker restarts; when safety-order rows were missing from it the sum silently collapsed to the opening order, and nothing compared the result against the position the deal itself records. Deals whose opening order was the missing row were already covered by an earlier fix; the same check now applies when the opening order is present, so the quantity can only ever be raised to the position the deal records, never lowered below the order on record. A deal whose records all agree is unaffected. The log now says when the position, rather than the order row, supplied the size.
+- A deal could rest a take-profit sized for its opening order alone while it actually held everything its DCA orders had bought, so the position could not close at target and the money kept riding with no exit order covering it. The close is sized by adding up the deal's entry orders as the running bot holds them in memory, and that record is rebuilt whenever a worker restarts; when DCA-order rows were missing from it the sum silently collapsed to the opening order, and nothing compared the result against the position the deal itself records. Deals whose opening order was the missing row were already covered by an earlier fix; the same check now applies when the opening order is present, so the quantity can only ever be raised to the position the deal records, never lowered below the order on record. A deal whose records all agree is unaffected. The log now says when the position, rather than the order row, supplied the size.
 - The take-profit coverage correction now also repairs a deal resting a single take-profit that is simply too small. It could previously only act on a deal whose take-profit had taken a partial fill, or one with no take-profit at all, so an undersized-but-untouched order was reported on every pass and never corrected. Correcting one asks the engine to resize it, which is the path that already cancels the small order and sends the replacement in the same pass. A deal offering more than it owns is unchanged and is still never added to.
 
 ## [1.58.8] - 2026-09-08
@@ -4476,7 +4476,7 @@ Merges the 1.107.3 take-profit-only edit fix:
 
 ### Added
 
-- Execute a DCA deal's next safety order on demand, at market, instead of waiting for price (or its indicator signal) to reach it. The deal books it as that level and carries on with the next one at its original price — unlike Add funds, which adds size outside the ladder and does not consume a level. Only the next level can be executed: no skipping ahead, no reordering, no price editing. Available on DCA deals over GraphQL (`executeNextDca`) and the public API (`POST /api/v2/deals/dca/execute-next-dca`). Works for all three ladder shapes — percentage, custom and indicator-driven; combo and risk-based deals are excluded, because their levels are not ladder slots. Where the ladder rests on the venue, the resting order for that level is cancelled first, and the request is refused if that level fills on its own in the meantime. Requested by the community.
+- Execute a DCA deal's next DCA order on demand, at market, instead of waiting for price (or its indicator signal) to reach it. The deal books it as that level and carries on with the next one at its original price — unlike Add funds, which adds size outside the ladder and does not consume a level. Only the next level can be executed: no skipping ahead, no reordering, no price editing. Available on DCA deals over GraphQL (`executeNextDca`) and the public API (`POST /api/v2/deals/dca/execute-next-dca`). Works for all three ladder shapes — percentage, custom and indicator-driven; combo and risk-based deals are excluded, because their levels are not ladder slots. Where the ladder rests on the venue, the resting order for that level is cancelled first, and the request is refused if that level fills on its own in the meantime. Requested by the community.
 
 ## [1.57.20] - 2026-09-07
 
@@ -4500,7 +4500,7 @@ Merges the 1.107.3 take-profit-only edit fix:
 
 ### Added
 
-- DCA deals are now checked, on each reconcile pass, that their resting take-profit still covers the position the deal is tracking. Deals whose take-profit stopped covering their position before 1.57.15 shipped stayed that way, because coverage is only ever re-established when a safety order fills — a market event that may never arrive. Several deals were sitting like that: some carrying no take-profit at all, others resting a duplicate take-profit that offered more base than the deal owned. The check reports each such deal once; the correction that cancels the stale take-profit and re-arms it is opt-in, behind BOT_TP_COVERAGE_REPAIR, since it cancels and places real orders.
+- DCA deals are now checked, on each reconcile pass, that their resting take-profit still covers the position the deal is tracking. Deals whose take-profit stopped covering their position before 1.57.15 shipped stayed that way, because coverage is only ever re-established when a DCA order fills — a market event that may never arrive. Several deals were sitting like that: some carrying no take-profit at all, others resting a duplicate take-profit that offered more base than the deal owned. The check reports each such deal once; the correction that cancels the stale take-profit and re-arms it is opt-in, behind BOT_TP_COVERAGE_REPAIR, since it cancels and places real orders.
 
 ## [1.57.16] - 2026-09-06
 
@@ -4512,7 +4512,7 @@ Merges the 1.107.3 take-profit-only edit fix:
 
 ### Fixed
 
-- A DCA deal whose take-profit had already sold part of the position could no longer arm a new take-profit. When a safety order fills the engine re-sizes the take-profit, and the check for "does this deal already have one resting?" only looked at orders with status NEW — which is exactly the status a partially-filled take-profit no longer has. Nothing cancelled it, the replacement was sent on top of a live order, and the venue refused it for the amount that order was still holding: the deal was left with a take-profit sized for an older, smaller position and no way to close at its target. The lookup now also sees PARTIALLY_FILLED take-profits, compares the replacement against what the resting order can still sell rather than the size it was created for, and cancels it before placing the replacement. `cancelOrderOnExchange` gained an opt-out (`promotePartialToFilled`, default unchanged) so that this one re-size cancel is not mistaken for a completed take-profit and does not close the deal on the fraction that happened to have sold.
+- A DCA deal whose take-profit had already sold part of the position could no longer arm a new take-profit. When a DCA order fills the engine re-sizes the take-profit, and the check for "does this deal already have one resting?" only looked at orders with status NEW — which is exactly the status a partially-filled take-profit no longer has. Nothing cancelled it, the replacement was sent on top of a live order, and the venue refused it for the amount that order was still holding: the deal was left with a take-profit sized for an older, smaller position and no way to close at its target. The lookup now also sees PARTIALLY_FILLED take-profits, compares the replacement against what the resting order can still sell rather than the size it was created for, and cancels it before placing the replacement. `cancelOrderOnExchange` gained an opt-out (`promotePartialToFilled`, default unchanged) so that this one re-size cancel is not mistaken for a completed take-profit and does not close the deal on the fraction that happened to have sold.
 
 ## [1.57.14] - 2026-09-05
 
@@ -4763,7 +4763,7 @@ Merges the 1.107.3 take-profit-only edit fix:
 - **Bots now reconcile their orders after a socket reconnect, not only after a
   process restart.** `checkOrdersAfterReconnect` is triggered by a user-stream
   (re)subscribe, but Kraken's and Binance's reconnect handlers never published
-  that signal — only bybit's and bitget's did. A Kraken safety order
+  that signal — only bybit's and bitget's did. A Kraken DCA order
   filled in the afternoon was therefore not booked until the following
   morning, when the worker was next restarted: many hours in which the deal
   held twice the position the engine thought it had, with its take-profit
@@ -4905,7 +4905,7 @@ Merges the 1.107.3 take-profit-only edit fix:
 
 ### Fixed
 
-- **A percentage add/reduce funds request was not a percentage of the position.** `addDealFunds` and `reduceDealFunds` sized a `perc` request as the deal's cost basis (`usage.current.quote`) divided by `deal.lastPrice`. `lastPrice` reads like a current price and is not one: `updateDeal` maintains it as a running MINIMUM of fill prices on a long and a MAXIMUM on a short. Cost basis over the *lowest* fill resolves to more base than the deal holds — by exactly the deal's drawdown ratio `avgPrice/lastPrice` — so the error was invisible on a deal that had not averaged down and widened with every safety order that filled: about +1.9% three levels deep and +8.0% eight levels deep. Beyond that the `tpQty` guard treats the request as covering the whole remaining position and CLOSES the deal instead of reducing it, so on a deep ladder a 93% reduce was a full exit. The divisor is now `avgPrice` — the deal's VWAP over its filled orders, which is what bought the cost basis, so cost basis over it is the base acquired by construction — falling back to `lastPrice` only for a deal with no fills, where the two coincide. This restores the documented behaviour: a long holding 1 ETH reduced by 20% sells 0.2 ETH. Futures shorts divided by the running maximum and so under-sized; they are corrected in the opposite direction. Spot short and coin-M deals carry a base amount and never divided by a price — those branches are unchanged. The two percentage branches were hand-maintained copies that had already drifted apart once, and now share a single `percentFundsBasis`.
+- **A percentage add/reduce funds request was not a percentage of the position.** `addDealFunds` and `reduceDealFunds` sized a `perc` request as the deal's cost basis (`usage.current.quote`) divided by `deal.lastPrice`. `lastPrice` reads like a current price and is not one: `updateDeal` maintains it as a running MINIMUM of fill prices on a long and a MAXIMUM on a short. Cost basis over the *lowest* fill resolves to more base than the deal holds — by exactly the deal's drawdown ratio `avgPrice/lastPrice` — so the error was invisible on a deal that had not averaged down and widened with every DCA order that filled: about +1.9% three levels deep and +8.0% eight levels deep. Beyond that the `tpQty` guard treats the request as covering the whole remaining position and CLOSES the deal instead of reducing it, so on a deep ladder a 93% reduce was a full exit. The divisor is now `avgPrice` — the deal's VWAP over its filled orders, which is what bought the cost basis, so cost basis over it is the base acquired by construction — falling back to `lastPrice` only for a deal with no fills, where the two coincide. This restores the documented behaviour: a long holding 1 ETH reduced by 20% sells 0.2 ETH. Futures shorts divided by the running maximum and so under-sized; they are corrected in the opposite direction. Spot short and coin-M deals carry a base amount and never divided by a price — those branches are unchanged. The two percentage branches were hand-maintained copies that had already drifted apart once, and now share a single `percentFundsBasis`.
 
 ## [1.54.7] - 2026-08-28
 
@@ -4950,7 +4950,7 @@ Merges the 1.107.3 take-profit-only edit fix:
 
 ### Fixed
 
-- **A Kraken DCA deal opened with no safety orders on the exchange at all.** `placeOrders` looks the pair up with `getExchangeInfo`, which is keyed on the platform form (`ETH-EUR`), but callers that take the symbol off an exchange ORDER pass the venue's own spelling — on Kraken `ETHEUR`, `XBTUSD`, `XRPUSD`. The lookup missed, and the method returned before placing anything. Since the ladder is built when the base order fills and handed straight to `placeOrders` as `orderBo.symbol`, it was dropped on every deal open: the deal ran with only its base order, and the ladder reached the exchange only if something later reloaded the bot (a settings save, a restart, a worker recycle), because the restore path passes the deal's own symbol. Silent — the miss is a warning in the service log, with no bot message and nothing on the deal, so a user could only find it by looking at their exchange. It shows up as `Exchange info not found for XBTUSD` / `XRPUSD`. The pair is now resolved from the deal, with the argument kept as the fallback when the deal is not in memory; two combo callers carried the identical defect and are fixed by the same change. Venues whose native symbol already matches the platform form (most of them) were never affected.
+- **A Kraken DCA deal opened with no DCA orders on the exchange at all.** `placeOrders` looks the pair up with `getExchangeInfo`, which is keyed on the platform form (`ETH-EUR`), but callers that take the symbol off an exchange ORDER pass the venue's own spelling — on Kraken `ETHEUR`, `XBTUSD`, `XRPUSD`. The lookup missed, and the method returned before placing anything. Since the ladder is built when the base order fills and handed straight to `placeOrders` as `orderBo.symbol`, it was dropped on every deal open: the deal ran with only its base order, and the ladder reached the exchange only if something later reloaded the bot (a settings save, a restart, a worker recycle), because the restore path passes the deal's own symbol. Silent — the miss is a warning in the service log, with no bot message and nothing on the deal, so a user could only find it by looking at their exchange. It shows up as `Exchange info not found for XBTUSD` / `XRPUSD`. The pair is now resolved from the deal, with the argument kept as the fallback when the deal is not in memory; two combo callers carried the identical defect and are fixed by the same change. Venues whose native symbol already matches the platform form (most of them) were never affected.
 
 ## [1.54.1] - 2026-08-27
 
@@ -4987,14 +4987,14 @@ Merges the 1.107.3 take-profit-only edit fix:
   Second, deals restored from the Redis snapshot had their orders — take-profit included — generated *before* `_loadOrders` populated the order book, so the sizing saw no fills whatsoever and the nominal became the entire take-profit, far short of the position on the deals affected. The restored deals are now seeded first and their orders generated after the load. That also fixes a second-order case: generating and setting a deal in one pass meant `getDeal` could not see the deal whose orders it was generating, and `findBaseOrderByDeal` returns nothing without it.
 
   The base order size is now taken from the deal's own books when its row is missing — the volume the counted fills do not explain IS the base order, exactly, with no reference to settings. The settings-derived fallback is kept for the case it was written for, a deal whose opening order has not landed yet, and is no longer reachable once the deal holds anything.
-- A safety order that partially filled and was then cancelled now counts toward the take-profit size. It was matched `status: FILLED` only, so every one of them under-stated the position by whatever it had already executed — the same omission as the base order, on the orders that outnumber it.
+- A DCA order that partially filled and was then cancelled now counts toward the take-profit size. It was matched `status: FILLED` only, so every one of them under-stated the position by whatever it had already executed — the same omission as the base order, on the orders that outnumber it.
 - The settings-derived base order fallback now converts `usd` sizes through the USD rate and treats an unset `orderSizeType` as quote, matching `getBaseOrder`. `percFree`/`percTotal` are a percentage of a live balance the take-profit path cannot see, so they fall to the venue minimum rather than being read as a coin quantity — a `percTotal` deal had rested a take-profit several times larger than the base it held.
 
 ## [1.53.11] - 2026-08-26
 
 ### Fixed
 
-- **A keep-orders reload rebuilt the bot's order book from a stale Redis snapshot and silently lost every order created since that snapshot was written.** `setOrdersToRedis` is `@RunWithDelay`'d and the timer resets on every order mutation, so under churn the snapshot is not one debounce interval stale — it is as old as the last quiet gap in the bot's order activity, seconds or more. A keep-orders reload (a settings save, a deal restore) sets `serviceRestart` *and* `secondRestart`, then `clearClassProperties` wipes `orders`/`ordersKeys` and refills them from `_loadOrders`, which gated its Redis shortcut on bare `serviceRestart` and so took the snapshot. Orders newer than it were not marked stale, they were gone: no entry in `orders`, none in `ordersKeys`. `accountCallback` then dropped every later stream event for them at its `ordersKeys` guard and logged nothing at any level, so a fill that really happened on the venue was discarded and the deal sat holding a position the bot did not know about until a REST reconcile happened to notice hours later — and where the lost order was a resting safety order, the reload re-placed the same price level moments after, duplicating it on the exchange. `_loadOrders` now uses the same `serviceRestart && !secondRestart` cold-start guard as the deals snapshot beside it and as the rest of the engine; a reload reads the DB, which is one bot and cheap, and a mass restart still gets the snapshot it exists for. Grid was never affected (it passes `skipRedis`); DCA, combo and hedge shared the path.
+- **A keep-orders reload rebuilt the bot's order book from a stale Redis snapshot and silently lost every order created since that snapshot was written.** `setOrdersToRedis` is `@RunWithDelay`'d and the timer resets on every order mutation, so under churn the snapshot is not one debounce interval stale — it is as old as the last quiet gap in the bot's order activity, seconds or more. A keep-orders reload (a settings save, a deal restore) sets `serviceRestart` *and* `secondRestart`, then `clearClassProperties` wipes `orders`/`ordersKeys` and refills them from `_loadOrders`, which gated its Redis shortcut on bare `serviceRestart` and so took the snapshot. Orders newer than it were not marked stale, they were gone: no entry in `orders`, none in `ordersKeys`. `accountCallback` then dropped every later stream event for them at its `ordersKeys` guard and logged nothing at any level, so a fill that really happened on the venue was discarded and the deal sat holding a position the bot did not know about until a REST reconcile happened to notice hours later — and where the lost order was a resting DCA order, the reload re-placed the same price level moments after, duplicating it on the exchange. `_loadOrders` now uses the same `serviceRestart && !secondRestart` cold-start guard as the deals snapshot beside it and as the rest of the engine; a reload reads the DB, which is one bot and cheap, and a mass restart still gets the snapshot it exists for. Grid was never affected (it passes `skipRedis`); DCA, combo and hedge shared the path.
 - A fill or partial fill delivered for an order the bot is not tracking is now reported as `STREAM-DESYNC` instead of being dropped in silence. `SharedStream` routes these to one bot specifically, so the bot's book disagreeing with the router is a real desync and, on a fill, money about to go unbooked — it was the same silent `return` that kept the loss above invisible.
 
 ## [1.53.10] - 2026-08-26
@@ -5014,7 +5014,7 @@ Merges the 1.107.3 take-profit-only edit fix:
 ### Fixed
 
 - A partially-filled take-profit that was later canceled no longer loses the part that executed. `updatePartiallyFilledTP` records it off the PARTIALLY_FILLED event, but not every venue emits one — Coinbase keeps such an order OPEN — and `processCanceledOrder` was an empty stub even though the cancel report carries the executed quantity. The deal went on counting base the account no longer held, so every later take-profit was sized above the free balance, rejected by the venue, and the deal was left with no take-profit and no way to close it. The record keys on `clientOrderId`, so seeing both events books the quantity once.
-- A keep-orders reload — a settings save, or a deal restore — no longer stacks a second ladder of safety orders on the live one. The reload deliberately leaves the deal's orders resting, but still re-placed a full set: `currentOrders` is rebuilt from the deal's current price, so its levels sit at prices and sizes that `isOrderExistInDeal` (which matches on price+qty+side) finds no counterpart for, and the deal ended up with twice the resting exposure the user configured. A take-profit cannot duplicate this way — `placeOrders` has its own guard — so that path is unchanged.
+- A keep-orders reload — a settings save, or a deal restore — no longer stacks a second ladder of DCA orders on the live one. The reload deliberately leaves the deal's orders resting, but still re-placed a full set: `currentOrders` is rebuilt from the deal's current price, so its levels sit at prices and sizes that `isOrderExistInDeal` (which matches on price+qty+side) finds no counterpart for, and the deal ended up with twice the resting exposure the user configured. A take-profit cannot duplicate this way — `placeOrders` has its own guard — so that path is unchanged.
 
 ## [1.53.7] - 2026-08-25
 
@@ -5151,7 +5151,7 @@ Merges the 1.107.3 take-profit-only edit fix:
 
 ### Fixed
 
-- The not-enough-balance guard is no longer wiped by an ordinary small fill on the same pair, so a recovery order the exchange keeps refusing is finally allowed to back off. The guard counts refusals per (symbol, side), which deliberately puts a combo bot's routine grid orders and its much larger safety/recovery order on one counter, and it retired that counter on any success at least as big as the *smallest* order the venue had ever refused on the key. That floor screens out nothing: once a grid order has been refused a single time during a dip, it sits at grid-order size forever, and every grid fill a few minutes later cleared both the counter and the retry cooldown that only the big order had built. A combo bot could re-send the same recovery order — identical symbol, side, quantity and price, a fresh order id each time — for weeks, arming and losing the guard several times in a few hours. Retiring the guard now takes a success at the *largest* size the venue has refused, and the same rule stops a small affordable order from decaying the counter before it is sent. Suppression still starts at the smallest refused size, so nothing that was being held back is let through.
+- The not-enough-balance guard is no longer wiped by an ordinary small fill on the same pair, so a recovery order the exchange keeps refusing is finally allowed to back off. The guard counts refusals per (symbol, side), which deliberately puts a combo bot's routine grid orders and its much larger DCA/recovery order on one counter, and it retired that counter on any success at least as big as the *smallest* order the venue had ever refused on the key. That floor screens out nothing: once a grid order has been refused a single time during a dip, it sits at grid-order size forever, and every grid fill a few minutes later cleared both the counter and the retry cooldown that only the big order had built. A combo bot could re-send the same recovery order — identical symbol, side, quantity and price, a fresh order id each time — for weeks, arming and losing the guard several times in a few hours. Retiring the guard now takes a success at the *largest* size the venue has refused, and the same rule stops a small affordable order from decaying the counter before it is sent. Suppression still starts at the smallest refused size, so nothing that was being held back is let through.
 
 ## [1.51.29] - 2026-08-21
 
@@ -5164,13 +5164,13 @@ Merges the 1.107.3 take-profit-only edit fix:
 
 ### Fixed
 
-- A deal whose opening order the exchange refused under a Binance Quantitative Rules cooldown now re-attempts as soon as the cooldown ends, instead of waiting for the periodic order sweep. The retry timer that exists for exactly this — the exchange never saw the order, so nothing in normal running re-places it — was skipped for any caller that asks for the rejection reason back, which is every deal-opening order. A deal could spend hours between its refusal and its next attempt, most of it after the restriction had already expired. The re-attempt re-runs the whole deal-opening sequence rather than re-sending the bare order, because that is what starts the deal on an immediate fill and arms the limit-reposition timers on one that rests; it is keyed on the deal, so repeated refusals collapse onto the single re-open the deal needs instead of accumulating one pending retry per attempt. An opening order held back this way is also no longer left behind as an order the exchange has never heard of. Safety orders and take-profits retry exactly as before.
+- A deal whose opening order the exchange refused under a Binance Quantitative Rules cooldown now re-attempts as soon as the cooldown ends, instead of waiting for the periodic order sweep. The retry timer that exists for exactly this — the exchange never saw the order, so nothing in normal running re-places it — was skipped for any caller that asks for the rejection reason back, which is every deal-opening order. A deal could spend hours between its refusal and its next attempt, most of it after the restriction had already expired. The re-attempt re-runs the whole deal-opening sequence rather than re-sending the bare order, because that is what starts the deal on an immediate fill and arms the limit-reposition timers on one that rests; it is keyed on the deal, so repeated refusals collapse onto the single re-open the deal needs instead of accumulating one pending retry per attempt. An opening order held back this way is also no longer left behind as an order the exchange has never heard of. DCA orders and take-profits retry exactly as before.
 
 ## [1.51.27] - 2026-08-21
 
 ### Fixed
 
-- A DCA or combo bot whose DCA order spacing scales on ATR or ADR now always carries the ATR/ADR indicator that spacing is computed from, and says so plainly if it ever does not. That indicator is what prices the safety-order ladder, and until now it was only ever created as a side-effect of switching the "Base scaling on" selector in the interface — so a bot saved through the public API, a clone, an AI agent tool, or a form submit that never touched that selector could be stored set to ATR with no indicator behind it. Such a bot could not open a single deal, on any pair, for its entire life: the engine found no levels to place orders at and returned without opening anything, writing no error, no bot message and no event. The bot log simply stopped after "Balance check skipped", the deal never appeared, and because the interface hides the ATR panel when the indicator is missing, the owner could not see or repair the cause either. The indicator is now filled in whenever a bot is created or saved with ATR/ADR scaling, so the combination cannot be stored broken from any path. If a bot still reaches that state, the deal attempt now reports that the ATR/ADR indicator is missing instead of failing silently — while a bot whose indicator is merely still warming up stays quiet, as before.
+- A DCA or combo bot whose DCA order spacing scales on ATR or ADR now always carries the ATR/ADR indicator that spacing is computed from, and says so plainly if it ever does not. That indicator is what prices the DCA-order ladder, and until now it was only ever created as a side-effect of switching the "Base scaling on" selector in the interface — so a bot saved through the public API, a clone, an AI agent tool, or a form submit that never touched that selector could be stored set to ATR with no indicator behind it. Such a bot could not open a single deal, on any pair, for its entire life: the engine found no levels to place orders at and returned without opening anything, writing no error, no bot message and no event. The bot log simply stopped after "Balance check skipped", the deal never appeared, and because the interface hides the ATR panel when the indicator is missing, the owner could not see or repair the cause either. The indicator is now filled in whenever a bot is created or saved with ATR/ADR scaling, so the combination cannot be stored broken from any path. If a bot still reaches that state, the deal attempt now reports that the ATR/ADR indicator is missing instead of failing silently — while a bot whose indicator is merely still warming up stays quiet, as before.
 
 ## [1.51.26] - 2026-08-21
 
@@ -5286,7 +5286,7 @@ Merges the 1.107.3 take-profit-only edit fix:
 
 ### Fixed
 
-- The not-enough-balance guard is now aware of order SIZE, so a bot that keeps a small order filling on the same pair and side as one the exchange refuses no longer hammers the venue forever. The guard counts failures per (symbol, side), but affordability depends on the order's notional: a combo bot's small grid order filled every few minutes on the same key while its much larger safety order was refused, and each of those fills wiped the failure counter and the cooldown the safety order had built up. The counter never survived long enough to engage, so every single retry reached the exchange and raised a "Not enough balance" alert, with the guard left disarmed for hours at a stretch. Orders below the size the venue has actually refused now pass through the guard untouched (the grid keeps trading), and only a success at or above that size clears it. The failure counter's arm and trip thresholds were also one apart, which let every second attempt slip past the guard.
+- The not-enough-balance guard is now aware of order SIZE, so a bot that keeps a small order filling on the same pair and side as one the exchange refuses no longer hammers the venue forever. The guard counts failures per (symbol, side), but affordability depends on the order's notional: a combo bot's small grid order filled every few minutes on the same key while its much larger DCA order was refused, and each of those fills wiped the failure counter and the cooldown the DCA order had built up. The counter never survived long enough to engage, so every single retry reached the exchange and raised a "Not enough balance" alert, with the guard left disarmed for hours at a stretch. Orders below the size the venue has actually refused now pass through the guard untouched (the grid keeps trading), and only a success at or above that size clears it. The failure counter's arm and trip thresholds were also one apart, which let every second attempt slip past the guard.
 
 ## [1.51.8] - 2026-08-10
 
@@ -5298,7 +5298,7 @@ Merges the 1.107.3 take-profit-only edit fix:
 
 ### Fixed
 
-- The not-enough-balance cooldown now opens on any real venue rejection once the failure counter has tripped, instead of only when our own balance figures also agreed the order was unaffordable. `required` is one order's bare notional while the venue prices the whole safety-order ladder plus its fees, so the two disagree — a Kraken Futures bot was refused `insufficientAvailableFunds` for an order smaller than the venue's OWN reported available margin, and that disagreement was the one case that never backed off. The cooldown is also consulted whichever way the balance comparison falls, so the window it opens actually suppresses: a long run of rejected orders becomes a handful.
+- The not-enough-balance cooldown now opens on any real venue rejection once the failure counter has tripped, instead of only when our own balance figures also agreed the order was unaffordable. `required` is one order's bare notional while the venue prices the whole DCA-order ladder plus its fees, so the two disagree — a Kraken Futures bot was refused `insufficientAvailableFunds` for an order smaller than the venue's OWN reported available margin, and that disagreement was the one case that never backed off. The cooldown is also consulted whichever way the balance comparison falls, so the window it opens actually suppresses: a long run of rejected orders becomes a handful.
 
 ## [1.51.6] - 2026-08-10
 
@@ -5335,7 +5335,7 @@ Merges the 1.107.3 take-profit-only edit fix:
 
 ### Fixed
 
-- A stop loss that "move SL" had already pushed into profit no longer closes a deal at a loss. Once the move fires, the deal's stop sits on the profit side of the average entry and can only be reached on the way back from profit — but the check only compared the price to the stop level, so as soon as the market ran past that level the wrong way (safety orders pulling the average through it), the very next tick closed the deal at market. Deals on a short bot were closed at a loss this way. The stop now only triggers while the deal is still on the profit side of its entry; ordinary loss-side stops are unaffected.
+- A stop loss that "move SL" had already pushed into profit no longer closes a deal at a loss. Once the move fires, the deal's stop sits on the profit side of the average entry and can only be reached on the way back from profit — but the check only compared the price to the stop level, so as soon as the market ran past that level the wrong way (DCA orders pulling the average through it), the very next tick closed the deal at market. Deals on a short bot were closed at a loss this way. The stop now only triggers while the deal is still on the profit side of its entry; ordinary loss-side stops are unaffected.
 
 ## [1.51.0] - 2026-08-07
 
@@ -5548,7 +5548,7 @@ Merges the 1.107.3 take-profit-only edit fix:
 
 ### Fixed
 
-- DCA bots could fail to build their deal orders instead of skipping the attempt. Two cases: when the exchange price lookup failed the price arrived as 0, which made the base quantity infinite — the bot logged a "Big number error" and still produced a take-profit order with an unusable quantity. And a bot scaling its safety orders by ATR/ADR with no "start DCA" indicator configured crashed outright while calculating the second safety order. Both now stop cleanly: a missing price is reported as "Latest price is 0" and no orders are generated, and the ATR/ADR case simply produces no safety orders as it already intended.
+- DCA bots could fail to build their deal orders instead of skipping the attempt. Two cases: when the exchange price lookup failed the price arrived as 0, which made the base quantity infinite — the bot logged a "Big number error" and still produced a take-profit order with an unusable quantity. And a bot scaling its DCA orders by ATR/ADR with no "start DCA" indicator configured crashed outright while calculating the second DCA order. Both now stop cleanly: a missing price is reported as "Latest price is 0" and no orders are generated, and the ATR/ADR case simply produces no DCA orders as it already intended.
 
 ## [1.41.6] - 2026-08-04
 

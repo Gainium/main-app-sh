@@ -62,7 +62,7 @@ describe('baseOrderQty', () => {
 
   describe('resolveBaseOrderQty — a real AIOZ-USDC deal on Coinbase', () => {
     // base order                   origQty 1790.1, executedQty 345.3, CANCELED
-    // safety fills                 596.1 + 632.3 + 670.8 + 711.7 + 755.1 = 3366.0
+    // DCA fills                 596.1 + 632.3 + 670.8 + 711.7 + 755.1 = 3366.0
     // position held                345.3 + 3366.0 = 3711.30
     // nominal would be             baseOrderSize 100 / initialPrice 0.0559154 = 1788.4
     const AIOZ_FILLS = 3366.0
@@ -108,7 +108,7 @@ describe('baseOrderQty', () => {
   })
 
   describe('resolveBaseOrderQty — a real TURBO-USDC deal (paper Binance)', () => {
-    // 24 FILLED safety orders 101296, FILLED base order 2251, size 103547.
+    // 24 FILLED DCA orders 101296, FILLED base order 2251, size 103547.
     // It still rests a 2226 take-profit — the nominal, alone.
     it('an empty order map does not resize the deal down to its base order', () => {
       expect(
@@ -123,7 +123,7 @@ describe('baseOrderQty', () => {
     })
   })
 
-  describe('resolveBaseOrderQty — the base order row is present but the SAFETY rows are not (spec 017, #702)', () => {
+  describe('resolveBaseOrderQty — the base order row is present but the DCA rows are not (spec 017, #702)', () => {
     // Deal 6a301c7ca999bdafb2ad8055, AIXBTUSDT, read from prod 2026-09-08:
     //   dealStart   FILLED  250   dealRegular FILLED 260   deal.size 510
     // It armed a 510 take-profit while both rows were known, that order EXPIRED,
@@ -132,7 +132,7 @@ describe('baseOrderQty', () => {
     /** AIXBTUSDT steps in whole coins. */
     const floor0 = (n: number) => Math.floor(n)
 
-    it('the safety-order row missing: the position supplies 510, not the 250 on record', () => {
+    it('the DCA-order row missing: the position supplies 510, not the 250 on record', () => {
       expect(
         resolveBaseOrderQty({
           boFromOrder: 250,
@@ -189,7 +189,7 @@ describe('baseOrderQty', () => {
       ).to.deep.equal({ qty: 345.3, source: 'order' })
     })
 
-    it('a sub-step float residue in deal.size is not a missing safety order', () => {
+    it('a sub-step float residue in deal.size is not a missing DCA order', () => {
       expect(
         resolveBaseOrderQty({
           boFromOrder: 250,
@@ -204,7 +204,7 @@ describe('baseOrderQty', () => {
 
   describe('resolveBaseOrderQty — deal.size above what the deal holds (spec 128)', () => {
     // KTA-USDC on Coinbase, 2026-10-03: base order 1405.4 (CANCELED part-fill),
-    // safety fills 3277.2, `currentBalances.base` 4682.6, but `deal.size`
+    // DCA fills 3277.2, `currentBalances.base` 4682.6, but `deal.size`
     // 4736.119249056785 because the stored average left the base order out.
     it('the position is capped at the base ledger, so the row wins', () => {
       expect(
@@ -316,7 +316,7 @@ describe('baseOrderQty', () => {
 
   describe('sizeStillHoldsReduceFunds (spec 314)', () => {
     it('a hedge short whose size is still the rows sum: true', () => {
-      // 758 base order + 7232 safety fills = 7990, 5300.516 crossed.
+      // 758 base order + 7232 DCA fills = 7990, 5300.516 crossed.
       expect(
         sizeStillHoldsReduceFunds({
           boFromOrder: 758,

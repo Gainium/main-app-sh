@@ -5,7 +5,7 @@ process.env.NODE_ENV = 'testing'
  * hedge combo on spot fund themselves.
  *
  * Drives the REAL `placeBaseOrder` hedge branch, `fundHedgeLegEntry`,
- * `startFundedDeal`, `fundAddedSafetyOrders` and `processFilledOrder` of BOTH
+ * `startFundedDeal`, `fundAddedDcaOrders` and `processFilledOrder` of BOTH
  * the DCA helper and the combo helper (stacked on it, as in production), over
  * the REAL ladder, the REAL planner, the REAL `FundingReservation` and the
  * REAL `FundingLock`. No stack, DB, Redis or exchange: one shared fake account
@@ -32,7 +32,7 @@ import {
 const SYMBOL = 'SOLUSDT'
 const PRICE = 100
 
-/** 1 SOL base order, two 1 SOL safety orders 1% apart. */
+/** 1 SOL base order, two 1 SOL DCA orders 1% apart. */
 const LEG: any = {
   startOrderType: 'MARKET',
   orderSizeType: 'base',
@@ -324,7 +324,7 @@ const buildBot = (o: Setup) => {
       return dealId
     }
     async startDeal(order: any) {
-      // Still holding what the safety orders need while they are placed.
+      // Still holding what the DCA orders need while they are placed.
       this.started.push({
         order: { ...order },
         hold: findDeal.deal.fundingHold && { ...findDeal.deal.fundingHold },
@@ -562,7 +562,7 @@ for (const combo of [false, true]) {
         expect(bot.closed).to.have.length(0)
       })
 
-      it('buyForAll: buys every safety order even with base held', async () => {
+      it('buyForAll: buys every DCA order even with base held', async () => {
         const account = newAccount(50, 1000)
         const { bot, findDeal, dealId } = buildBot({
           account,
@@ -932,7 +932,7 @@ for (const combo of [false, true]) {
         expect(findDeal.deal.botFunding.mode).to.equal(BaseFundingEnum.botOnly)
       })
 
-      it('sellDiff with base order + safety orders covered by held quote: held, real base order', async () => {
+      it('sellDiff with base order + DCA orders covered by held quote: held, real base order', async () => {
         const account = newAccount(0, 1000)
         const { bot, findDeal, dealId } = buildBot({
           account,
@@ -1065,7 +1065,7 @@ for (const combo of [false, true]) {
         expect(+fundingSent(short.bot)[0].origQty).to.equal(combo ? 0.98 : 0.97)
       })
 
-      it('base the short leg committed to its safety orders cannot back the long entry', async () => {
+      it('base the short leg committed to its DCA orders cannot back the long entry', async () => {
         const account = newAccount(2.5, 1000)
         const short = buildBot({ account, combo })
         await short.bot.fundHedgeLegEntry(
@@ -1344,7 +1344,7 @@ for (const combo of [false, true]) {
           fundingSource: 'virtual',
           price: `${PRICE}`,
         })
-        // Held while startDeal placed the safety orders, released after.
+        // Held while startDeal placed the DCA orders, released after.
         expect(hold.remaining).to.equal(combo ? 2.01 : 2)
         expect(findDeal.deal.fundingHold.remaining).to.equal(0)
         expect(findDeal.deal.botFunding.virtualEntry.quoteReserved).to.equal(
@@ -1651,7 +1651,7 @@ for (const combo of [false, true]) {
           },
         })
         expect(
-          await bot.fundAddedSafetyOrders(findDeal, dealId, { ordersCount: 4 }),
+          await bot.fundAddedDcaOrders(findDeal, dealId, { ordersCount: 4 }),
         ).to.equal(true)
         expect(bot.sent).to.have.length(0)
       })
@@ -1709,7 +1709,7 @@ for (const combo of [false, true]) {
         })
         bot.baseFundingAllowed = async () => false
         expect(
-          await bot.fundAddedSafetyOrders(findDeal, dealId, { ordersCount: 4 }),
+          await bot.fundAddedDcaOrders(findDeal, dealId, { ordersCount: 4 }),
         ).to.equal(true)
         expect(fundingSent(bot)).to.have.length(1)
       })
@@ -1765,7 +1765,7 @@ for (const combo of [false, true]) {
           resting: restingAt(OrderSideEnum.sell, [101, 102]),
         })
         expect(
-          await bot.fundAddedSafetyOrders(findDeal, dealId, { ordersCount: 4 }),
+          await bot.fundAddedDcaOrders(findDeal, dealId, { ordersCount: 4 }),
         ).to.equal(true)
         const [trade] = fundingSent(bot)
         expect(trade.side).to.equal(OrderSideEnum.buy)
@@ -1802,7 +1802,7 @@ for (const combo of [false, true]) {
         })
         try {
           expect(
-            await bot.fundAddedSafetyOrders(findDeal, dealId, {
+            await bot.fundAddedDcaOrders(findDeal, dealId, {
               ordersCount: 1,
             }),
           ).to.equal(true)
@@ -1833,7 +1833,7 @@ for (const combo of [false, true]) {
           resting: restingAt(OrderSideEnum.buy, [99, 98]),
         })
         expect(
-          await bot.fundAddedSafetyOrders(findDeal, dealId, { ordersCount: 4 }),
+          await bot.fundAddedDcaOrders(findDeal, dealId, { ordersCount: 4 }),
         ).to.equal(true)
         const [trade] = fundingSent(bot)
         expect(trade.side).to.equal(OrderSideEnum.sell)
@@ -1864,7 +1864,7 @@ for (const combo of [false, true]) {
           resting: restingAt(OrderSideEnum.buy, [99, 98]),
         })
         expect(
-          await bot.fundAddedSafetyOrders(findDeal, dealId, { ordersCount: 4 }),
+          await bot.fundAddedDcaOrders(findDeal, dealId, { ordersCount: 4 }),
         ).to.equal(false)
         expect(bot.sent).to.have.length(0)
         expect(bot.errors[0]).to.match(/Not enough SOL to sell/)
@@ -1880,7 +1880,7 @@ for (const combo of [false, true]) {
           resting: restingAt(OrderSideEnum.sell, [101, 102]),
         })
         expect(
-          await bot.fundAddedSafetyOrders(findDeal, dealId, { ordersCount: 4 }),
+          await bot.fundAddedDcaOrders(findDeal, dealId, { ordersCount: 4 }),
         ).to.equal(true)
         expect(bot.sent).to.have.length(0)
       })
@@ -1902,7 +1902,7 @@ for (const combo of [false, true]) {
           expect(bot.feeOrders).to.have.length(1)
         })
 
-        it('its size is bought with the safety orders at open (short) …', async () => {
+        it('its size is bought with the DCA orders at open (short) …', async () => {
           const account = newAccount(0, 1000)
           const { bot, dealId } = buildBot({
             account,
@@ -1921,7 +1921,7 @@ for (const combo of [false, true]) {
           expect(+fundingSent(bot)[0].origQty).to.equal(2.063)
         })
 
-        it('… and raised with the safety quote (long)', async () => {
+        it('… and raised with the DCA quote (long)', async () => {
           const account = newAccount(5, 0)
           const { bot, findDeal, dealId } = buildBot({
             account,

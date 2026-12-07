@@ -6,7 +6,7 @@ process.env.NODE_ENV = 'testing'
  * The rows below are the reproduction's own, read back from the paper stack on
  * 2026-09-10 for deal `6aa24882fd81bdd118c8e91f` (ETH-USDT, `ordersCount: 4`,
  * `volumeScale: 2`): one filled base order, one filled add-funds order, one
- * safety order the defect cancelled, three still resting.
+ * DCA order the defect cancelled, three still resting.
  *
  * Run: `npm test` (mocha).
  */
@@ -24,7 +24,7 @@ import utils from '../../utils'
 const baseOrder = {
   typeOrder: TypeOrderEnum.dealStart,
 }
-const safetyOrder = {
+const dcaOrder = {
   typeOrder: TypeOrderEnum.dealRegular,
 }
 /** `D-ROA-sJLvFco…` — `dealRegular`, FILLED, tagged with its `addFundsId`. */
@@ -40,8 +40,8 @@ const reduceFundsOrder = {
 
 describe('ladderLevels (spec 031)', () => {
   describe('isLadderOrder — §4.1 / §4.3', () => {
-    it('§4.3 a safety order is a ladder level', () => {
-      expect(isLadderOrder(safetyOrder)).to.equal(true)
+    it('§4.3 a DCA order is a ladder level', () => {
+      expect(isLadderOrder(dcaOrder)).to.equal(true)
     })
 
     it('§4.1 an add-funds order is NOT, though it is also dealRegular', () => {
@@ -57,10 +57,10 @@ describe('ladderLevels (spec 031)', () => {
       expect(isLadderOrder({ typeOrder: TypeOrderEnum.dealTP })).to.equal(false)
     })
 
-    it('an empty string addFundsId does not disqualify a real safety order', () => {
+    it('an empty string addFundsId does not disqualify a real DCA order', () => {
       // Defensive: a persisted `String` field can come back as ''. That is the
       // absence of an id, so the row is still a ladder level.
-      expect(isLadderOrder({ ...safetyOrder, addFundsId: '' })).to.equal(true)
+      expect(isLadderOrder({ ...dcaOrder, addFundsId: '' })).to.equal(true)
     })
   })
 
@@ -74,9 +74,9 @@ describe('ladderLevels (spec 031)', () => {
       ).to.equal(true)
     })
 
-    it('and a safety order flagged as not consuming one is NOT', () => {
+    it('and a DCA order flagged as not consuming one is NOT', () => {
       expect(
-        isLadderOrder({ ...safetyOrder, consumesLadderLevel: false }),
+        isLadderOrder({ ...dcaOrder, consumesLadderLevel: false }),
       ).to.equal(false)
     })
 
@@ -113,8 +113,8 @@ describe('ladderLevels (spec 031)', () => {
       expect(isAddFundsOrder(addFundsOrder)).to.equal(true)
     })
 
-    it('§4.2 an ordinary safety order is not', () => {
-      expect(isAddFundsOrder(safetyOrder)).to.equal(false)
+    it('§4.2 an ordinary DCA order is not', () => {
+      expect(isAddFundsOrder(dcaOrder)).to.equal(false)
     })
 
     it('§4.2 nor is a Grid-synthesised order, which has no such field', () => {
@@ -126,7 +126,7 @@ describe('ladderLevels (spec 031)', () => {
     })
 
     it('§4.1 the two answers are complementary for a dealRegular row', () => {
-      for (const o of [safetyOrder, addFundsOrder]) {
+      for (const o of [dcaOrder, addFundsOrder]) {
         expect(isLadderOrder(o)).to.equal(!isAddFundsOrder(o))
       }
     })
@@ -142,13 +142,13 @@ describe('ladderLevels (spec 031)', () => {
     const BROKER = 'GAINIU'
     const N = 20000
     /** `${broker}D-RO-${id(...)}` with every dash stripped, as OKX gets it. */
-    const okxSafetyOrderId = () =>
+    const okxDcaOrderId = () =>
       `${BROKER}D-RO-${utils.id(32 - BROKER.length - 5 - 1)}`.replace(/-/g, '')
 
     it('§2.1 the old substring test misreads roughly one in sixty', () => {
       let misread = 0
       for (let i = 0; i < N; i++) {
-        if (okxSafetyOrderId().indexOf('ROA') !== -1) misread++
+        if (okxDcaOrderId().indexOf('ROA') !== -1) misread++
       }
       const rate = misread / N
       // ~1/62 by construction: the tail's first character decides it.
@@ -159,7 +159,7 @@ describe('ladderLevels (spec 031)', () => {
     it('§2.2 an anchored test is no better — same characters, same length', () => {
       let misread = 0
       for (let i = 0; i < N; i++) {
-        const id = okxSafetyOrderId()
+        const id = okxDcaOrderId()
         const withoutBroker = id.startsWith(BROKER)
           ? id.slice(BROKER.length)
           : id
@@ -173,7 +173,7 @@ describe('ladderLevels (spec 031)', () => {
       for (let i = 0; i < N; i++) {
         const order = {
           typeOrder: TypeOrderEnum.dealRegular,
-          clientOrderId: okxSafetyOrderId(),
+          clientOrderId: okxDcaOrderId(),
         }
         if (isAddFundsOrder(order)) misread++
       }
@@ -185,7 +185,7 @@ describe('ladderLevels (spec 031)', () => {
         expect(
           isAddFundsOrder({
             typeOrder: TypeOrderEnum.dealRegular,
-            clientOrderId: okxSafetyOrderId(),
+            clientOrderId: okxDcaOrderId(),
             addFundsId: `ad1d4f0c-${i}`,
           }),
         ).to.equal(true)
@@ -194,13 +194,13 @@ describe('ladderLevels (spec 031)', () => {
   })
 
   describe('nextLadderLevel — §5.1', () => {
-    it('a deal whose base order has filled is at safety level 1', () => {
+    it('a deal whose base order has filled is at DCA level 1', () => {
       expect(nextLadderLevel({ levels: { complete: 1 } })).to.equal(1)
     })
 
     it('§5.2 one add-funds fill does not move it off level 1', () => {
       // The reproduction's state: `levels.complete` 2, one entry in `funds`,
-      // and every configured safety order still unfilled.
+      // and every configured DCA order still unfilled.
       expect(
         nextLadderLevel({
           levels: { complete: 2 },
@@ -209,7 +209,7 @@ describe('ladderLevels (spec 031)', () => {
       ).to.equal(1)
     })
 
-    it('two additions and one safety fill leaves level 2 next', () => {
+    it('two additions and one DCA fill leaves level 2 next', () => {
       expect(
         nextLadderLevel({
           levels: { complete: 4 },
@@ -258,7 +258,7 @@ describe('ladderLevels (spec 031)', () => {
   /**
    * Spec `034`. The numbers are the reproduction's: LINK/USDT,
    * `dcaCondition: indicators`, three `startDca` indicators, three additions of
-   * 10 USDT and no safety order fired at any point.
+   * 10 USDT and no DCA order fired at any point.
    */
   describe('remainingLadderLevels — spec 034', () => {
     const LADDER = 3

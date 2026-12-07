@@ -14,7 +14,7 @@ process.env.NODE_ENV = 'testing'
  * no reference to the deal's average entry. On a bot with stop loss switched
  * off that turned the take-profit trail into an unbounded stop loss: once
  * anything left a level armed while price fell away — a venue-rejected close,
- * a worker restart re-registering the level, a safety-order fill recomputing
+ * a worker restart re-registering the level, a DCA-order fill recomputing
  * it downwards (spec §2.3, §2.4) — the next tick closed the deal at whatever
  * the price was by then (spec §1.2).
  *
@@ -346,10 +346,10 @@ describe('trailing take profit break-even floor (spec 049)', () => {
     expect(branch).to.contain('disarmTrailing')
   })
 
-  it('§5.1 a safety-order fill that moved the average is picked up', async () => {
+  it('§5.1 a DCA-order fill that moved the average is picked up', async () => {
     // The average is read through `dealRefPrice`, so the floor is measured
     // against the CURRENT average, not the one the level was armed against.
-    // Average lowered to 84.00 by a safety order: 85.44 is now a real profit.
+    // Average lowered to 84.00 by a DCA order: 85.44 is now a real profit.
     const { calls } = await runCheck({ ...TTP, avgPrice: 84.0 })
     expect(calls).to.equal(1)
   })

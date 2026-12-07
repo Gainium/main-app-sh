@@ -270,7 +270,7 @@ export function heldOutOfBandReason(
 }
 
 /**
- * The refusal a safety order held past its deal's DCA range returns in place
+ * The refusal a DCA order held past its deal's DCA range returns in place
  * of the venue's answer (spec 294). Recognised by {@link isHeldOutOfBandReason}.
  */
 export function heldPastLadderReason(

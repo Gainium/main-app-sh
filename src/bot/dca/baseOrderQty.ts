@@ -12,7 +12,7 @@
  *
  *  - A Coinbase AIOZ deal's base order executed 345.3 of 1790.1 before being
  *    cancelled. The nominal re-derivation put 1788.4 back, and the deal rested a
- *    take-profit for 5147.9 (1788.4 + 3366 of safety fills) against 3711.30
+ *    take-profit for 5147.9 (1788.4 + 3366 of DCA fills) against 3711.30
  *    actually held. The venue rejected it, which leaves the deal with NO
  *    take-profit at all.
  *  - Sized before the order map was populated, the same fallback produced the
@@ -21,7 +21,7 @@
  * The deal's own books already know the answer. `deal.size` is the volume the
  * deal entered — gross of what it has since sold, which is tracked separately
  * ({@link grossEntryVolume}) — so whatever it accounts for beyond the counted
- * safety fills IS the base order: exactly, with no reference to settings. The
+ * DCA fills IS the base order: exactly, with no reference to settings. The
  * nominal survives only for its original case: a deal that holds nothing yet
  * because its opening order has not landed.
  *
@@ -50,7 +50,7 @@ export type BaseOrderQtySource =
  * Gross entry volume a deal is known to have taken on.
  *
  * `deal.size` is already GROSS of every partial take-profit: on B3-USDC deal
- * `6a90e161…` the base order executed 204177 and the nine safety orders 785282,
+ * `6a90e161…` the base order executed 204177 and the nine DCA orders 785282,
  * and `deal.size` reads 989458.9999999998 — the sum, to the unit — while the
  * 54103 the deal had already sold sits in `tpHistory` and nowhere else. That
  * holds fleet-wide: on 2026-09-08, 20 of the 21 open deals carrying a partial
@@ -155,7 +155,7 @@ export function resolveBaseOrderQty({
 }): { qty: number; source: BaseOrderQtySource } {
   const fromDeal = floor(Math.max(0, grossEntry - filledQty))
   if (boFromOrder > 0) {
-    // The row was found — but the order map is a cache, and the SAFETY-order
+    // The row was found — but the order map is a cache, and the DCA-order
     // rows can be missing from it just as the base order's can (it is rebuilt
     // per worker restart, from a Redis snapshot whose staleness is documented
     // at `main.ts:4017`, or from a DB query that has repeatedly turned out to

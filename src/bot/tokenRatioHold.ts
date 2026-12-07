@@ -130,4 +130,4 @@ export const tokenRatioHeldMessage = (a: {
     a.balanceFactor,
   )}x ${
     a.balanceFactor > 1 ? 'larger' : 'smaller'
-  } with no trades to explain it, which is what an exchange token ratio change (split or redenomination) looks like. Take profit, safety orders and automatic closes are paused until the deals are converted to the new units. A manual close still runs.`
+  } with no trades to explain it, which is what an exchange token ratio change (split or redenomination) looks like. Take profit, DCA orders and automatic closes are paused until the deals are converted to the new units. A manual close still runs.`

@@ -18,7 +18,7 @@
  *   - `refPrice` on the order — recorded by the engine at send time. Source
  *     `recorded`.
  *   - otherwise `origPrice`, for the order kinds whose `origPrice` is the
- *     unshifted price the engine sent: take profit / stop, safety and
+ *     unshifted price the engine sent: take profit / stop, DCA and
  *     add-funds orders, fee top-ups, a combo bot's base order and a terminal
  *     bot's base order. For a close that is the trigger / target price, not
  *     the market at send. Source `reconstructed`.

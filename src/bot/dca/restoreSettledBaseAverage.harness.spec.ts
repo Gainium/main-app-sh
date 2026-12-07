@@ -6,7 +6,7 @@ process.env.NODE_ENV = 'testing'
  *
  * Driven over the REAL `restoreWork` and `getAvgPrice`. The deal is in the
  * state the production deal was stored in: its average was written from the
- * safety fills alone, before `getAvgPrice` counted a cancelled base row (spec
+ * DCA fills alone, before `getAvgPrice` counted a cancelled base row (spec
  * `128` §4.2). Quantities and prices are the production ones; identifiers are
  * synthetic because this file is public.
  *
@@ -47,8 +47,8 @@ const baseOrder = (over: Record<string, unknown> = {}) =>
     ...over,
   }) as any
 
-/** The six safety orders that filled on the production deal. */
-const safetyFills: [string, string][] = [
+/** The six DCA orders that filled on the production deal. */
+const dcaFills: [string, string][] = [
   ['468.8', '0.0704'],
   ['497.1', '0.0697'],
   ['527.3', '0.069'],
@@ -56,8 +56,8 @@ const safetyFills: [string, string][] = [
   ['594.2', '0.0675'],
   ['630.5', '0.0668'],
 ]
-const safetyRows = () =>
-  safetyFills.map(
+const dcaRows = () =>
+  dcaFills.map(
     ([qty, price], i) =>
       ({
         symbol: SYMBOL,
@@ -74,12 +74,12 @@ const safetyRows = () =>
       }) as any,
   )
 
-const SAFETY_BASE = safetyFills.reduce((a, [q]) => a + +q, 0)
-const SAFETY_QUOTE = safetyFills.reduce((a, [q, p]) => a + +q * +p, 0)
+const DCA_BASE = dcaFills.reduce((a, [q]) => a + +q, 0)
+const DCA_QUOTE = dcaFills.reduce((a, [q, p]) => a + +q * +p, 0)
 /** What the production deal stores: 0.06849175515684121. */
-const STORED_AVG = SAFETY_QUOTE / SAFETY_BASE
-/** Base order 1405.4 @ 0.0711 plus the safety fills: 4682.6 held. */
-const WITH_BASE_AVG = (SAFETY_QUOTE + 1405.4 * 0.0711) / (SAFETY_BASE + 1405.4)
+const STORED_AVG = DCA_QUOTE / DCA_BASE
+/** Base order 1405.4 @ 0.0711 plus the DCA fills: 4682.6 held. */
+const WITH_BASE_AVG = (DCA_QUOTE + 1405.4 * 0.0711) / (DCA_BASE + 1405.4)
 
 const loadModule = createRequire(__filename)
 let Helper: any
@@ -257,7 +257,7 @@ describe('a restore recomputes a settled base entry average (spec 129)', functio
 
   it('§4.1 a service restart writes the average that includes the base fill', async () => {
     const { bot, deal } = buildBot({
-      orders: [baseOrder(), ...safetyRows()],
+      orders: [baseOrder(), ...dcaRows()],
     })
     await bot.restoreWork()
     const { saved, usage, built, warns } = bot.raised
@@ -281,7 +281,7 @@ describe('a restore recomputes a settled base entry average (spec 129)', functio
   })
 
   it('§4.4 a service restart places and cancels nothing', async () => {
-    const { bot } = buildBot({ orders: [baseOrder(), ...safetyRows()] })
+    const { bot } = buildBot({ orders: [baseOrder(), ...dcaRows()] })
     await bot.restoreWork()
     expect(bot.raised.placed).to.have.length(0)
     expect(bot.raised.sent).to.have.length(0)
@@ -289,7 +289,7 @@ describe('a restore recomputes a settled base entry average (spec 129)', functio
 
   it('§4.4 a user start places the take profit from the corrected average', async () => {
     const { bot } = buildBot({
-      orders: [baseOrder(), ...safetyRows()],
+      orders: [baseOrder(), ...dcaRows()],
       serviceRestart: false,
     })
     await bot.restoreWork()
@@ -300,7 +300,7 @@ describe('a restore recomputes a settled base entry average (spec 129)', functio
 
   it('§4.2 reads the row when the order map holds no base row', async () => {
     const { bot, deal } = buildBot({
-      orders: safetyRows(),
+      orders: dcaRows(),
       dbRows: [baseOrder()],
     })
     await bot.restoreWork()
@@ -311,7 +311,7 @@ describe('a restore recomputes a settled base entry average (spec 129)', functio
 
   it('§4.3 a FILLED base row costs no read and no write', async () => {
     const { bot, deal } = buildBot({
-      orders: [baseOrder({ status: 'FILLED' }), ...safetyRows()],
+      orders: [baseOrder({ status: 'FILLED' }), ...dcaRows()],
       storedAvg: WITH_BASE_AVG,
     })
     await bot.restoreWork()
@@ -325,7 +325,7 @@ describe('a restore recomputes a settled base entry average (spec 129)', functio
 
   it('§4.3 a cancelled base row with no fill changes nothing', async () => {
     const { bot, deal } = buildBot({
-      orders: [baseOrder({ executedQty: '0' }), ...safetyRows()],
+      orders: [baseOrder({ executedQty: '0' }), ...dcaRows()],
       dbRows: [baseOrder({ executedQty: '0' })],
     })
     await bot.restoreWork()
@@ -337,7 +337,7 @@ describe('a restore recomputes a settled base entry average (spec 129)', functio
 
   it('§4.3 an average already including the base row writes nothing', async () => {
     const { bot } = buildBot({
-      orders: [baseOrder(), ...safetyRows()],
+      orders: [baseOrder(), ...dcaRows()],
       storedAvg: WITH_BASE_AVG,
     })
     // The stored value is the one `getAvgPrice` returns, bit for bit.

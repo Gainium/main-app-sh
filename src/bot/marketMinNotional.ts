@@ -3,7 +3,7 @@
  *
  * Binance spot (`NOTIONAL` filter, `applyMinToMarket`) checks a MARKET
  * order's value against the average price of the last few minutes, not
- * against the price the order was sized at. A safety order sized to exactly
+ * against the price the order was sized at. A DCA order sized to exactly
  * the minimum at its level price is refused whenever that average sits on
  * the wrong side of the level. For a short's sell into a rising market it
  * usually does. Sizing it a little above the minimum lets it through.

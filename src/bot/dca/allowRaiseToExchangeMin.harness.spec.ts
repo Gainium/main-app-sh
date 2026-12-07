@@ -2,7 +2,7 @@ process.env.NODE_ENV = 'testing'
 
 /**
  * A DCA bot must refuse a deal whose orders the exchange minimum would inflate,
- * and say why, instead of placing a base or safety order several times the
+ * and say why, instead of placing a base or DCA order several times the
  * configured size — unless `allowRaiseToExchangeMin` is on. A missing value
  * refuses (every pre-existing bot was backfilled `true`).
  *
@@ -11,7 +11,7 @@ process.env.NODE_ENV = 'testing'
  * a minimal base class: no stack, DB, Redis or venue.
  *
  * Fixture: a spot DCA long on a pair whose base minimum is 200 units at 0.1831
- * (≈ 36.6 quote), configured with a 10.8 base order and 3.6 safety orders —
+ * (≈ 36.6 quote), configured with a 10.8 base order and 3.6 DCA orders —
  * the shape that placed a 10.80 base order as 39.59.
  *
  * Fixture ids are synthetic — this file is public.
@@ -190,7 +190,7 @@ describe('exchange minimum — refuse instead of inflating BO/SO', () => {
     Helper = loadModule('../dcaHelper').default(FakeBase as any)
   })
 
-  it('refuses the deal and names the base and safety orders', async () => {
+  it('refuses the deal and names the base and DCA orders', async () => {
     const { bot, reported } = buildBot()
     expect(await bot.refuseDealBelowExchangeMin(PAIR)).to.equal(true)
     expect(reported).to.have.length(1)
@@ -198,7 +198,7 @@ describe('exchange minimum — refuse instead of inflating BO/SO', () => {
     expect(msg).to.contain('SYN/USD')
     expect(msg).to.contain('200 SYN')
     expect(msg).to.contain('Base Order 10.8')
-    expect(msg).to.contain('Safety Order 1 3.6')
+    expect(msg).to.contain('DCA Order 1 3.6')
     expect(msg).to.contain('Remove SYN/USD from the bot')
     expect(msg).to.contain('Allow increasing orders to exchange minimum')
   })
@@ -295,14 +295,14 @@ describe('exchange minimum — refuse instead of inflating BO/SO', () => {
     expect(reported).to.deep.equal([])
   })
 
-  it('refuses on a safety order alone', async () => {
+  it('refuses on a DCA order alone', async () => {
     const { bot, reported } = buildBot({ baseOrderSize: '37' })
     expect(await bot.refuseDealBelowExchangeMin(PAIR)).to.equal(true)
     expect(reported[0]).to.not.contain('Base Order')
-    expect(reported[0]).to.contain('Safety Order 1')
+    expect(reported[0]).to.contain('DCA Order 1')
   })
 
-  it('ignores safety orders when DCA is off', async () => {
+  it('ignores DCA orders when DCA is off', async () => {
     const { bot } = buildBot({ baseOrderSize: '37', useDca: false })
     expect(await bot.refuseDealBelowExchangeMin(PAIR)).to.equal(false)
   })
@@ -344,7 +344,7 @@ describe('minOrderFloor — the pure verdict and message', () => {
       })),
     })
     expect(msg).to.contain('(600 AKE per order)')
-    expect(msg).to.contain('2 more safety orders')
+    expect(msg).to.contain('2 more DCA orders')
     const lower = msg.toLowerCase()
     expect(
       Object.keys(errorDict).filter((k) => lower.includes(k.toLowerCase())),

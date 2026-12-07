@@ -1,7 +1,7 @@
 process.env.NODE_ENV = 'testing'
 
 /**
- * A combo bot's safety-order ladder must not accumulate rounding error across
+ * A combo bot's DCA-order ladder must not accumulate rounding error across
  * levels (the combo copy of `dca/ladderRounding.harness.spec.ts`).
  *
  * Level `i` is configured at `step × Σ scale^k` (k < i) of the start price
@@ -143,7 +143,7 @@ const target = (
   return start * (1 - dir * step * cumulative)
 }
 
-describe('combo safety-order ladder rounding', () => {
+describe('combo DCA-order ladder rounding', () => {
   before(function () {
     // One ts-node compile of the combo mixin over the 10k-line base.
     this.timeout(240000)

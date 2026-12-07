@@ -4,13 +4,13 @@ process.env.NODE_ENV = 'testing'
  * Regression tests for spec
  * `306.a-quarantined-never-placed-order-is-never-retired`.
  *
- * A safety order whose placement never got an exchange id back keeps the
+ * A DCA order whose placement never got an exchange id back keeps the
  * `'-1'` placeholder. Quarantine came first: it marked such an order and made
  * the restart probe skip it. Spec 109's retire came later and lives inside
  * `noteOrderNotFound`, which only the restart probe calls. So an order
  * quarantined before spec 109 was never asked about again, and the
  * user-stream reconnect pass, which does ask, parked the venue's definitive
- * "does not exist" as unresolved. The deal counted a safety order that was
+ * "does not exist" as unresolved. The deal counted a DCA order that was
  * never on the book.
  *
  * Drives the REAL `isOrderQuarantined` / `noteOrderNotFound` of MainBot and the
@@ -213,7 +213,7 @@ for (const [name, get] of [
   ['DCA', () => Dca],
   ['Combo', () => Combo],
 ] as const) {
-  describe(`${name}: the reconnect pass retires and re-places a quarantined never-placed safety order (spec 306)`, () => {
+  describe(`${name}: the reconnect pass retires and re-places a quarantined never-placed DCA order (spec 306)`, () => {
     before(function () {
       // One ts-node compile of the 22k-line helper (and the combo mixin).
       this.timeout(300000)

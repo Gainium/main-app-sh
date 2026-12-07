@@ -1,7 +1,7 @@
 import { Grid, TypeOrderEnum } from '../../../types'
 
 /**
- * Spec 252. A Combo safety order (`dealRegular`) carries the budget its level
+ * Spec 252. A Combo DCA order (`dealRegular`) carries the budget its level
  * was sized from (`minigridBudget`: quote value, or contracts on coin-margined
  * futures). Its real size never strays far from it: the exchange-minimum and
  * minigrid-sum raises can lift it to about `gridLevel` × the budget, never

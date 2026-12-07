@@ -100,7 +100,7 @@ export const refusedBaseEntry = 'refusedBaseEntry'
 
 /**
  * A DCA `openNewDeal` refused because the exchange minimum would raise the base
- * order or a safety order past what the user configured, on a bot set to
+ * order or a DCA order past what the user configured, on a bot set to
  * refuse such orders (the default; `allowRaiseToExchangeMin` off).
  *
  * Standing by nature: order sizes are settings and venue minimums rarely move,
@@ -134,12 +134,12 @@ export const newDealAgainstOpposingPosition = 'newDealAgainstOpposingPosition'
 export const newDealSharesOneWayPosition = 'newDealSharesOneWayPosition'
 
 /**
- * Spec 285: a safety order held because this one-way futures account holds
+ * Spec 285: a DCA order held because this one-way futures account holds
  * (or may hold) the opposite direction on the pair. Standing until that
  * position or deal closes. Keyed by PAIR.
  */
-export const safetyOrderAgainstOpposingPosition =
-  'safetyOrderAgainstOpposingPosition'
+export const dcaOrderAgainstOpposingPosition =
+  'dcaOrderAgainstOpposingPosition'
 
 /**
  * Spec 296: a pair's deals held because the venue looks to have changed the
@@ -153,7 +153,7 @@ export const tokenRatioChangeHold = 'tokenRatioChangeHold'
  * (issue #696, spec `013.tp-coverage-drift-after-partial-tp`).
  *
  * Standing by nature: the drift does not change between reconcile passes and
- * nothing but this check or a safety-order fill will clear it, so reporting it
+ * nothing but this check or a DCA-order fill will clear it, so reporting it
  * per pass would put a warning per drifted deal per pass into the fleet log —
  * the shape spec 008 exists to prevent. Keyed by DEAL rather than by pair: two
  * deals on the same pair drift independently.

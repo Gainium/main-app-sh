@@ -1,7 +1,7 @@
 process.env.NODE_ENV = 'testing'
 
 /**
- * A percentage safety-order ladder must not accumulate rounding error across
+ * A percentage DCA-order ladder must not accumulate rounding error across
  * levels.
  *
  * Level `i` is configured at `step × Σ scale^k` (k < i) of the start price

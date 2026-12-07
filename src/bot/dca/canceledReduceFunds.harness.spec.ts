@@ -57,7 +57,7 @@ const REDUCE_ID = 'reduce-funds-2'
 const REDUCE_TP = 'D-TPR-MD42Nuzkke3FOJ3hHxMH3vAneimZB'
 
 const BO_FILL = 3885003
-const SAFETY_FILLS = [
+const DCA_FILLS = [
   1295133, 1373365, 1457048, 1545999, 1640561, 1740384, 1847250, 1960909,
   2081812, 2209488, 2346291, 2491885, 2646863, 2810588, 2986186, 3173202,
   3372419, 3582975, 3809038, 4049993, 4306878, 4578524, 4870515, 5182019,
@@ -86,7 +86,7 @@ const ENTRY_ROWS = [
     side: 'BUY',
     updateTime: 1,
   },
-  ...SAFETY_FILLS.map((qty, i) => ({
+  ...DCA_FILLS.map((qty, i) => ({
     clientOrderId: `D-RO-fixture${i}`,
     dealId: DEAL_ID,
     typeOrder: 'dealRegular',
@@ -322,7 +322,7 @@ describe('reduce-funds order cancelled by the venue (spec 159)', () => {
   })
 
   it('fixture: the entry rows add up to the deal’s gross entry', () => {
-    expect(BO_FILL + SAFETY_FILLS.reduce((a, b) => a + b, 0)).to.equal(GROSS)
+    expect(BO_FILL + DCA_FILLS.reduce((a, b) => a + b, 0)).to.equal(GROSS)
   })
 
   it('§2.1 reproduces production: the stale entry sizes the close at 54,950,024', async () => {

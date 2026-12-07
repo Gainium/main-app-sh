@@ -4,8 +4,8 @@ process.env.NODE_ENV = 'testing'
  * Spec `160`: a placement queued before a close must not place into the deal
  * once it is released, nor keep sending after the deal closes mid-burst.
  *
- * Production shape (spot, Coinbase): a safety-order fill queued a re-size
- * (one more safety order + a full-size take-profit) on the deal lock. The
+ * Production shape (spot, Coinbase): a DCA-order fill queued a re-size
+ * (one more DCA order + a full-size take-profit) on the deal lock. The
  * deal's TP filled, `processDealClose` dropped the deal from memory and spent
  * minutes cancelling its ladder, then removed its order rows. The queued
  * re-size got the lock with nothing left to read, passed the closed-deal
@@ -50,7 +50,7 @@ const filledTp = (over: Record<string, unknown> = {}) =>
     ...over,
   }) as any
 
-/** The re-size the safety-order fill queued: next level, then the TP. */
+/** The re-size the DCA-order fill queued: next level, then the TP. */
 const queuedLadder = () => ({
   new: [
     {

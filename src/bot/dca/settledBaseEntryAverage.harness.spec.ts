@@ -47,8 +47,8 @@ const baseOrder = (over: Record<string, unknown> = {}) =>
     ...over,
   }) as any
 
-/** The six safety orders that filled on the production deal. */
-const safetyFills: [string, string][] = [
+/** The six DCA orders that filled on the production deal. */
+const dcaFills: [string, string][] = [
   ['468.8', '0.0704'],
   ['497.1', '0.0697'],
   ['527.3', '0.069'],
@@ -56,8 +56,8 @@ const safetyFills: [string, string][] = [
   ['594.2', '0.0675'],
   ['630.5', '0.0668'],
 ]
-const safetyRows = () =>
-  safetyFills.map(
+const dcaRows = () =>
+  dcaFills.map(
     ([qty, price], i) =>
       ({
         symbol: SYMBOL,
@@ -74,10 +74,10 @@ const safetyRows = () =>
       }) as any,
   )
 
-const SAFETY_BASE = safetyFills.reduce((a, [q]) => a + +q, 0)
-const SAFETY_QUOTE = safetyFills.reduce((a, [q, p]) => a + +q * +p, 0)
-/** Base order 1405.4 @ 0.0711 plus the safety fills: 4682.6 held. */
-const WITH_BASE_AVG = (SAFETY_QUOTE + 1405.4 * 0.0711) / (SAFETY_BASE + 1405.4)
+const DCA_BASE = dcaFills.reduce((a, [q]) => a + +q, 0)
+const DCA_QUOTE = dcaFills.reduce((a, [q, p]) => a + +q * +p, 0)
+/** Base order 1405.4 @ 0.0711 plus the DCA fills: 4682.6 held. */
+const WITH_BASE_AVG = (DCA_QUOTE + 1405.4 * 0.0711) / (DCA_BASE + 1405.4)
 
 const loadModule = createRequire(__filename)
 let Helper: any
@@ -231,10 +231,10 @@ describe('a settled part-filled base entry and the deal average (spec 128)', fun
   it('§4.2 a CANCELED base row with a fill is part of the average (spot)', async () => {
     const bot = buildBot([
       baseOrder({ status: 'CANCELED' }),
-      ...safetyRows(),
+      ...dcaRows(),
     ])
     const { avg } = await bot.getAvgPrice(DEAL_ID)
-    // Without the base row this is SAFETY_QUOTE / SAFETY_BASE =
+    // Without the base row this is DCA_QUOTE / DCA_BASE =
     // 0.06849175515684121, the value the production deal stored.
     expect(avg).to.be.closeTo(WITH_BASE_AVG, 1e-12)
   })
@@ -242,7 +242,7 @@ describe('a settled part-filled base entry and the deal average (spec 128)', fun
   it('§4.2 a CANCELED base row with a fill is part of the average (futures)', async () => {
     const bot = buildBot([
       baseOrder({ status: 'CANCELED' }),
-      ...safetyRows(),
+      ...dcaRows(),
     ])
     bot.data.settings.futures = true
     bot.calculateAbstractPosition = async (
@@ -260,14 +260,14 @@ describe('a settled part-filled base entry and the deal average (spec 128)', fun
   it('§4.2 a CANCELED base row with no fill contributes nothing', async () => {
     const bot = buildBot([
       baseOrder({ status: 'CANCELED', executedQty: '0' }),
-      ...safetyRows(),
+      ...dcaRows(),
     ])
     const { avg } = await bot.getAvgPrice(DEAL_ID)
-    expect(avg).to.be.closeTo(SAFETY_QUOTE / SAFETY_BASE, 1e-12)
+    expect(avg).to.be.closeTo(DCA_QUOTE / DCA_BASE, 1e-12)
   })
 
   it('§4.2 a FILLED base row is counted once', async () => {
-    const bot = buildBot([baseOrder({ status: 'FILLED' }), ...safetyRows()])
+    const bot = buildBot([baseOrder({ status: 'FILLED' }), ...dcaRows()])
     const { avg } = await bot.getAvgPrice(DEAL_ID)
     expect(avg).to.be.closeTo(WITH_BASE_AVG, 1e-12)
   })

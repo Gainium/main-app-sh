@@ -5,7 +5,7 @@ process.env.NODE_ENV = 'testing'
  * `361.entry-fill-booked-mid-close-is-left-in-the-account`.
  *
  * §1.1: a spot LONG close sizes its remainder sweep from the ledger, sends it,
- * and only then commits. A safety-order fill booked by `updateDeal` while that
+ * and only then commits. A DCA-order fill booked by `updateDeal` while that
  * sweep was in flight is in the committed ledger, but the post-commit re-read
  * only BOOKS the sweep that was already sent, so the fill's coins stay in the
  * account while the deal reports them as kept.
@@ -64,12 +64,12 @@ const INFO = {
   quoteAsset: { minAmount: 1, step: 0.00000001, name: 'USDT' },
 }
 
-/** Booked before the close: base order + one safety order, 1000 ZIG at 0.1. */
+/** Booked before the close: base order + one DCA order, 1000 ZIG at 0.1. */
 const BOOKED = [
   row('D-BO-base', 'BUY', 'dealStart', 'FILLED', '0.1', '400'),
   row('D-RO-so1', 'BUY', 'dealRegular', 'FILLED', '0.1', '600'),
 ]
-/** The safety order that fills on the same millisecond as the close. */
+/** The DCA order that fills on the same millisecond as the close. */
 const MID = row('D-RO-mid', 'BUY', 'dealRegular', 'FILLED', '0.09', '300')
 const tp = (qty: string) =>
   row('D-TP-close', 'SELL', 'dealTP', 'FILLED', '0.11', qty)
@@ -197,7 +197,7 @@ const makeCloseBot = (opts: { midBeforeSweep?: boolean } = {}) => {
     }
     async sendGridToExchange(grid: any, additional: any) {
       sent.push({ ...grid, orderType: additional.type })
-      // §2.1: the safety order's fill is booked while the sweep is in flight.
+      // §2.1: the DCA order's fill is booked while the sweep is in flight.
       if (sent.length === 1 && !opts.midBeforeSweep) {
         bookMid()
       }

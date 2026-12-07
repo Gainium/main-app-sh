@@ -1,7 +1,7 @@
 /**
  * Refusal of DCA orders that the exchange minimum would inflate.
  *
- * When a configured Base Order or Safety Order is below a pair's exchange
+ * When a configured Base Order or DCA Order is below a pair's exchange
  * minimum, the sizing routines (`getBaseOrder`, `createInitialDealOrders`)
  * raise it to that minimum so the venue accepts it. That keeps the bot trading,
  * but the order it places can be several times what the user configured — a
@@ -41,7 +41,7 @@ export type MinOrderFloor = {
 }
 
 export type MinOrderViolation = MinOrderFloor & {
-  /** `0` for the base order, the DCA level number for a safety order. */
+  /** `0` for the base order, the DCA level number for a DCA order. */
   level: number
 }
 
@@ -66,7 +66,7 @@ const fmt = (n: number) => {
 }
 
 const orderName = (level: number) =>
-  level === 0 ? 'Base Order' : `Safety Order ${level}`
+  level === 0 ? 'Base Order' : `DCA Order ${level}`
 
 /** How many orders the message lists before summarising the rest. */
 const LISTED = 3
@@ -95,7 +95,7 @@ export const minOrderRefusalMessage = (input: {
         )} ${quoteAsset}`,
     )
   if (violations.length > LISTED) {
-    listed.push(`${violations.length - LISTED} more safety orders`)
+    listed.push(`${violations.length - LISTED} more DCA orders`)
   }
   const minimum = [
     usable(minBase) ? `${fmt(minBase)} ${baseAsset}` : '',
@@ -105,5 +105,5 @@ export const minOrderRefusalMessage = (input: {
     .join(' and ')
   return `Deal not opened on ${pair}: order size is below the exchange minimum${
     minimum ? ` (${minimum} per order)` : ''
-  }. ${listed.join('; ')}. Remove ${pair} from the bot, increase the Base/Safety Order size, or turn on "Allow increasing orders to exchange minimum" in the bot settings. No deal will start on this pair`
+  }. ${listed.join('; ')}. Remove ${pair} from the bot, increase the Base/DCA Order size, or turn on "Allow increasing orders to exchange minimum" in the bot settings. No deal will start on this pair`
 }

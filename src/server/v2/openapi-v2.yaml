@@ -2297,11 +2297,11 @@ components:
               example: "3"
             allowRaiseToExchangeMin:
               type: boolean
-              description: Raise base/safety orders to the exchange minimum when the configured size is below it. When false (default), a deal whose orders would be raised is not opened on that pair and a notification is sent
+              description: Raise base/DCA orders to the exchange minimum when the configured size is below it. When false (default), a deal whose orders would be raised is not opened on that pair and a notification is sent
               example: false
             reduceToAvailableBalance:
               type: boolean
-              description: When the free balance cannot fund the whole deal (base order plus all safety orders), open it scaled down to the available balance instead of skipping it. Base and safety orders shrink by the same ratio. Fixed order sizes (base, quote, usd) only
+              description: When the free balance cannot fund the whole deal (base order plus all DCA orders), open it scaled down to the available balance instead of skipping it. Base and DCA orders shrink by the same ratio. Fixed order sizes (base, quote, usd) only
               example: false
             reduceToAvailableMinSize:
               type: string
@@ -2310,7 +2310,7 @@ components:
             baseFunding:
               type: string
               enum: [require, auto, botOnly]
-              description: "Short spot DCA / combo bots: what to do when the free base does not cover the deal. require (default): skip the deal. auto: use the free base and buy only the shortfall for the safety orders at market; the base order is recorded at the current price without a trade, and its quote stays reserved until the deal closes. botOnly: never use the free base; the bot buys what the safety orders need"
+              description: "Short spot DCA / combo bots: what to do when the free base does not cover the deal. require (default): skip the deal. auto: use the free base and buy only the shortfall for the DCA orders at market; the base order is recorded at the current price without a trade, and its quote stays reserved until the deal closes. botOnly: never use the free base; the bot buys what the DCA orders need"
               example: require
             dcaByMarket:
               type: boolean
@@ -2318,7 +2318,7 @@ components:
               example: false
             singlePosition:
               type: boolean
-              description: "Single position per pair (DCA bots only): at most one open deal per pair. A start signal on a pair that already holds an open deal adds an entry to it (sized like the base order) instead of opening a second deal. Safety orders are off while it is on. With start condition ASAP it needs a dynamic price filter or a cooldown after deal start. Switching it on while a pair has more than one open deal requires adoptOpenDeals: true on the update"
+              description: "Single position per pair (DCA bots only): at most one open deal per pair. A start signal on a pair that already holds an open deal adds an entry to it (sized like the base order) instead of opening a second deal. DCA orders are off while it is on. With start condition ASAP it needs a dynamic price filter or a cooldown after deal start. Switching it on while a pair has more than one open deal requires adoptOpenDeals: true on the update"
               example: false
             maxPositionEntries:
               type: string
@@ -2445,11 +2445,11 @@ components:
                   example: "100"
                 orderSize:
                   type: string
-                  description: Safety order size
+                  description: DCA order size
                   example: "100"
                 ordersCount:
                   type: integer
-                  description: Maximum number of safety trades
+                  description: Maximum number of DCA orders
                   example: 5
             initialBalances:
               type: object
@@ -2605,7 +2605,7 @@ components:
               example: "43120.00"
             levels:
               type: object
-              description: Safety order levels
+              description: DCA order levels
               properties:
                 all:
                   type: integer
@@ -3900,7 +3900,7 @@ components:
           type: string
           description: >-
             startDca indicators only. The DCA level this condition belongs to.
-            Indicators sharing dcaLevel form one level (one safety order),
+            Indicators sharing dcaLevel form one level (one DCA order),
             triggered by that level's indicator groups. Omit it to make the
             indicator a level of its own. The level's orderSize and
             minPercFromLast are read from the indicator whose uuid equals
@@ -5030,7 +5030,7 @@ components:
         indicators:
           type: array
           description: |
-            Technical indicators. **Replaces the bot's whole indicator list** — there is no merge by `uuid`. To keep an existing indicator, send it back with its `uuid`; send `[]` to remove them all; omit the field to leave them unchanged. Items follow the same rules as on bot creation (per-type defaults are filled in; a stored `_id` is ignored), including safety-order indicators (`indicatorAction: startDca`, `section: dca`) and their `minPercFromLast`. The result is validated against the bot's other settings — e.g. a `TechnicalIndicators` start still needs a `startDeal` indicator. Bot variables linked to a removed indicator are unlinked.
+            Technical indicators. **Replaces the bot's whole indicator list** — there is no merge by `uuid`. To keep an existing indicator, send it back with its `uuid`; send `[]` to remove them all; omit the field to leave them unchanged. Items follow the same rules as on bot creation (per-type defaults are filled in; a stored `_id` is ignored), including DCA-order indicators (`indicatorAction: startDca`, `section: dca`) and their `minPercFromLast`. The result is validated against the bot's other settings — e.g. a `TechnicalIndicators` start still needs a `startDeal` indicator. Bot variables linked to a removed indicator are unlinked.
           items:
             $ref: "#/components/schemas/SettingsIndicators"
         indicatorGroups:
@@ -5209,7 +5209,7 @@ components:
       properties:
         singlePosition:
           type: boolean
-          description: "Single position per pair: at most one open deal per pair; a start signal on a pair that holds an open deal adds an entry to it. Safety orders are off while it is on. With start condition ASAP it needs a dynamic price filter or a cooldown after deal start"
+          description: "Single position per pair: at most one open deal per pair; a start signal on a pair that holds an open deal adds an entry to it. DCA orders are off while it is on. With start condition ASAP it needs a dynamic price filter or a cooldown after deal start"
         maxPositionEntries:
           type: string
           description: "Single position: the most entries a position may hold, counting its base order. Empty or 0: no limit"
@@ -5496,7 +5496,7 @@ components:
         indicators:
           type: array
           description: |
-            Technical indicators. **Replaces the bot's whole indicator list** — there is no merge by `uuid`. To keep an existing indicator, send it back with its `uuid`; send `[]` to remove them all; omit the field to leave them unchanged. Items follow the same rules as on bot creation (per-type defaults are filled in; a stored `_id` is ignored), including safety-order indicators (`indicatorAction: startDca`, `section: dca`) and their `minPercFromLast`. The result is validated against the bot's other settings — e.g. a `TechnicalIndicators` start still needs a `startDeal` indicator. Bot variables linked to a removed indicator are unlinked.
+            Technical indicators. **Replaces the bot's whole indicator list** — there is no merge by `uuid`. To keep an existing indicator, send it back with its `uuid`; send `[]` to remove them all; omit the field to leave them unchanged. Items follow the same rules as on bot creation (per-type defaults are filled in; a stored `_id` is ignored), including DCA-order indicators (`indicatorAction: startDca`, `section: dca`) and their `minPercFromLast`. The result is validated against the bot's other settings — e.g. a `TechnicalIndicators` start still needs a `startDeal` indicator. Bot variables linked to a removed indicator are unlinked.
           items:
             $ref: "#/components/schemas/SettingsIndicators"
         indicatorGroups:
@@ -5819,7 +5819,7 @@ paths:
         **Field Presets:**
         - `minimal`: _id, uuid, settings.name, status, exchange, exchangeUUID, paperContext
         - `standard`: minimal + settings.pair, profit.*, deals.*, created, updated
-        - `extended`: standard + settings.baseOrderSize, stop loss (settings.useSl, settings.slPerc), trailing exits (settings.trailingTp, settings.trailingTpPerc, settings.trailingSl), safety orders (settings.ordersCount, settings.activeOrdersCount), cost, workingTimeNumber, profitToday, statusReason, dealsStatsForBot
+        - `extended`: standard + settings.baseOrderSize, stop loss (settings.useSl, settings.slPerc), trailing exits (settings.trailingTp, settings.trailingTpPerc, settings.trailingSl), DCA orders (settings.ordersCount, settings.activeOrdersCount), cost, workingTimeNumber, profitToday, statusReason, dealsStatsForBot
         - `full`: All available fields
       tags:
         - Bots - Combo
@@ -6097,7 +6097,7 @@ paths:
         **Field Presets:**
         - `minimal`: _id, uuid, settings.name, status, exchange, exchangeUUID, paperContext
         - `standard`: minimal + settings.pair, profit.*, deals.*, created, updated
-        - `extended`: standard + settings.baseOrderSize, stop loss (settings.useSl, settings.slPerc), trailing exits (settings.trailingTp, settings.trailingTpPerc, settings.trailingSl), safety orders (settings.ordersCount, settings.activeOrdersCount), cost, workingTimeNumber, profitToday, statusReason
+        - `extended`: standard + settings.baseOrderSize, stop loss (settings.useSl, settings.slPerc), trailing exits (settings.trailingTp, settings.trailingTpPerc, settings.trailingSl), DCA orders (settings.ordersCount, settings.activeOrdersCount), cost, workingTimeNumber, profitToday, statusReason
         - `full`: All available fields
 
         **Performance:** Using `minimal` reduces response size by ~85%, `standard` by ~70%
@@ -8278,8 +8278,8 @@ paths:
                       - BTC_USDT
                     dcaSettings:
                       baseOrderSize: "100"
-                      safetyOrderSize: "150"
-                      maxSafetyOrders: 5
+                      orderSize: "150"
+                      ordersCount: 5
                   from: 1640995200000
                   to: 1672531199000
                   interval: 1h
@@ -8583,7 +8583,7 @@ paths:
         Merge Deals dialog does. Base amounts are summed and the merged deal's
         average is the weighted average of the sources, fees included, exactly
         as in the dashboard. The pending orders of the source deals (take
-        profit, stop loss, safety orders) are cancelled and the sources become
+        profit, stop loss, DCA orders) are cancelled and the sources become
         child deals of the merged deal (`parentId`).
 
         All deals must be open, on the same exchange account, pair and side,
@@ -8782,8 +8782,8 @@ paths:
                       - BTC_USDT
                     dcaSettings:
                       baseOrderSize: "100"
-                      safetyOrderSize: "150"
-                      maxSafetyOrders: 5
+                      orderSize: "150"
+                      ordersCount: 5
                     gridSettings:
                       triggerPerc: "1.5"
                       levels: 10
@@ -8883,8 +8883,8 @@ paths:
                       - BTC_USDT
                     dcaSettings:
                       baseOrderSize: "100"
-                      safetyOrderSize: "150"
-                      maxSafetyOrders: 5
+                      orderSize: "150"
+                      ordersCount: 5
                     gridSettings:
                       triggerPerc: "1.5"
                       levels: 10

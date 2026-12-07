@@ -1,9 +1,9 @@
 process.env.NODE_ENV = 'testing'
 
 /**
- * Regression tests for spec `156.kucoin-cancelled-safety-order-topped-up-at-market`.
+ * Regression tests for spec `156.kucoin-cancelled-dca-order-topped-up-at-market`.
  *
- * A KuCoin spot safety order (LIMIT, 58778.9383 STX) filled 59.9214 and was
+ * A KuCoin spot DCA order (LIMIT, 58778.9383 STX) filled 59.9214 and was
  * then cancelled on the exchange. KuCoin's stream reports that cancel as
  * `FILLED` with the partial quantity, and `buyRemainder` sold the other
  * 58719.0169 at market as `GA-BR-…`.
@@ -36,7 +36,7 @@ const STX_INFO = {
 }
 
 /** `D-RO-y9yZ…` as the stream delivered it at 2026-10-13T16:56:03Z. */
-const makeSafetyOrder = (over: Row = {}) => ({
+const makeDcaOrder = (over: Row = {}) => ({
   clientOrderId: 'D-RO-y9yZedgZghgkgfsmxjgmQHOwi2SNPF',
   symbol: 'STX-USDT',
   side: 'SELL',
@@ -90,10 +90,10 @@ const makeBot = () => {
   return bot
 }
 
-describe('spec 156 — cancelled KuCoin safety order is not topped up', () => {
-  it('§1.1 a cancelled, partly filled LIMIT safety order sends no remainder order and keeps what filled', async () => {
+describe('spec 156 — cancelled KuCoin DCA order is not topped up', () => {
+  it('§1.1 a cancelled, partly filled LIMIT DCA order sends no remainder order and keeps what filled', async () => {
     const bot = makeBot()
-    const result = await bot.buyRemainder(makeSafetyOrder())
+    const result = await bot.buyRemainder(makeDcaOrder())
     expect(bot.sent).to.have.length(0)
     expect(result.executedQty).to.equal('59.9214')
     expect(result.price).to.equal('0.4646')
@@ -102,15 +102,15 @@ describe('spec 156 — cancelled KuCoin safety order is not topped up', () => {
     ).to.equal(true)
   })
 
-  it('§1.1 the same holds for a long (BUY) safety order', async () => {
+  it('§1.1 the same holds for a long (BUY) DCA order', async () => {
     const bot = makeBot()
-    await bot.buyRemainder(makeSafetyOrder({ side: 'BUY' }))
+    await bot.buyRemainder(makeDcaOrder({ side: 'BUY' }))
     expect(bot.sent).to.have.length(0)
   })
 
-  it('§1.2 a KuCoin MARKET safety order the venue ended short is still completed', async () => {
+  it('§1.2 a KuCoin MARKET DCA order the venue ended short is still completed', async () => {
     const bot = makeBot()
-    const result = await bot.buyRemainder(makeSafetyOrder({ type: 'MARKET' }))
+    const result = await bot.buyRemainder(makeDcaOrder({ type: 'MARKET' }))
     expect(bot.sent).to.have.length(1)
     expect(result.executedQty).to.equal('58778.9383')
   })
@@ -118,20 +118,20 @@ describe('spec 156 — cancelled KuCoin safety order is not topped up', () => {
   it('§1.3 a KuCoin LIMIT base entry is still completed', async () => {
     const bot = makeBot()
     await bot.buyRemainder(
-      makeSafetyOrder({ typeOrder: TypeOrderEnum.dealStart }),
+      makeDcaOrder({ typeOrder: TypeOrderEnum.dealStart }),
     )
     expect(bot.sent).to.have.length(1)
   })
 
   it('§1.3 a KuCoin LIMIT take-profit is still completed', async () => {
     const bot = makeBot()
-    await bot.buyRemainder(makeSafetyOrder({ typeOrder: TypeOrderEnum.dealTP }))
+    await bot.buyRemainder(makeDcaOrder({ typeOrder: TypeOrderEnum.dealTP }))
     expect(bot.sent).to.have.length(1)
   })
 
-  it('§1.3 another venue’s short FILLED LIMIT safety order is still completed', async () => {
+  it('§1.3 another venue’s short FILLED LIMIT DCA order is still completed', async () => {
     const bot = makeBot()
-    await bot.buyRemainder(makeSafetyOrder({ exchange: ExchangeEnum.binance }))
+    await bot.buyRemainder(makeDcaOrder({ exchange: ExchangeEnum.binance }))
     expect(bot.sent).to.have.length(1)
   })
 })

@@ -582,7 +582,7 @@ export const limitOnlyEntryReplaced = 'Market entry replaced with limit'
 
 /**
  * A DCA deal was not opened because the exchange minimum would have raised its
- * base or safety orders past the configured size (`minOrderFloor.ts`). A
+ * base or DCA orders past the configured size (`minOrderFloor.ts`). A
  * property of one PAIR — its minimum — so it is reported per pair: keyed per
  * bot, a 265-pair bot's single row kept the pair tag of the FIRST refusal while
  * its text was rewritten by every later one, so the notification named one pair
@@ -612,7 +612,7 @@ export const refusedBaseEntrySubType = 'Base order cancelled by exchange'
 export const unplaceableGridOrderSubType = 'Grid order cannot be placed'
 
 /**
- * The venue refused a safety or grid order because its price is too far from
+ * The venue refused a DCA or grid order because its price is too far from
  * the market, and the engine is holding it to place once the price comes
  * within range (`outOfBandRetry.ts`). A warning, never a bot error, raised once
  * per held level directly through `processError`, never matched by text.
@@ -1502,7 +1502,7 @@ export const checkDCABotSettings = (
     allowedKeys,
     onlyDcaKeys,
     onlyComboKeys,
-    // A bot (not a running deal) may move onto indicator-driven safety
+    // A bot (not a running deal) may move onto indicator-driven DCA
     // orders; applyIndicatorSettingsUpdate checks it has a startDca indicator.
     [
       DCAConditionEnum.percentage,

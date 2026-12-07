@@ -10,7 +10,7 @@
  *
  * Two shapes had to be told apart from a real fill:
  *
- *  - **Never reached a venue.** A combo safety order is persisted when the deal
+ *  - **Never reached a venue.** A combo DCA order is persisted when the deal
  *    opens, before any venue call, with `orderId: '-1'` (`main.ts`'s
  *    placeholder for "no exchange id"), `fills: []`, and `executedQty` already
  *    equal to `origQty`. Cancelling it leaves a CANCELED row that reads exactly

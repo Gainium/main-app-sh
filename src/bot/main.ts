@@ -78,7 +78,7 @@ import {
 import { isFullyExecutedMarketPartial } from './marketEntryFill'
 import {
   isBelowVenueMinOrderValue,
-  isCancelledLimitSafetyOrder,
+  isCancelledLimitDcaOrder,
   isVenueCanceledRemainderFill,
 } from './remainderFill'
 import { bitgetSpotMarketBuyQty } from './bitgetMarketBuyAmount'
@@ -498,7 +498,7 @@ type AllowedMethods =
   | 'checkClosedDeals'
   | 'sendDealClosedAlert'
   | 'sendDealOpenedAlert'
-  | 'sendSafetyOrderFilledAlert'
+  | 'sendDcaOrderFilledAlert'
   | 'sendMaxDealsReachedAlert'
   | 'checkInDynamicRange'
   | 'checkInRange'
@@ -802,7 +802,7 @@ export function isDefinitiveOrderNotFound(
   // open-orders list, which cannot resolve a txid at all. So the string means
   // "QueryOrders did not answer", and absence from the open list is exactly
   // where a FILLED order lives. On a bot-worker restart the single-shot probe
-  // in `checkOrders` took a transient miss on three filled safety orders, read
+  // in `checkOrders` took a transient miss on three filled DCA orders, read
   // it as a venue denial, and left the deal one level deep — the position on
   // the venue was ~12x what the deal said until the next reconnect pass
   // re-asked seven minutes later and booked them. Treated as "the call did not
@@ -2359,7 +2359,7 @@ class MainBot<T extends IMainBot> {
   /**
    * Does this engine place `order` back when the venue cancels it? Engines
    * opt in per order type: grid levels (grid bot, spec 201), combo grid
-   * levels (spec 179) and DCA/Combo safety orders. Take-profits stay out:
+   * levels (spec 179) and DCA/Combo DCA orders. Take-profits stay out:
    * spec 095 re-plans the deal's take-profit rather than re-sending the
    * cancelled order, and defers while an orders check holds the book.
    * Spec 247.
@@ -2649,7 +2649,7 @@ class MainBot<T extends IMainBot> {
 
   /**
    * The venue (or the local not-enough-balance cooldown standing in for it)
-   * refused a DCA / Combo safety order for insufficient balance. Keep it by
+   * refused a DCA / Combo DCA order for insufficient balance. Keep it by
    * level and place it again on the closed-market back-off (5 min doubling to
    * 60 min), as a limit at the level's own price ({@link
    * MainBot#replaceVenueCanceled}). After {@link BALANCE_REFUSAL_GIVE_UP_MS}
@@ -2701,7 +2701,7 @@ class MainBot<T extends IMainBot> {
   }
 
   /**
-   * The bot stopped retrying a safety order refused for balance (spec 271).
+   * The bot stopped retrying a DCA order refused for balance (spec 271).
    * The DCA engine records the level as skipped; this default only tells the
    * user, and the level is left to the engine's next ladder rebuild.
    */
@@ -2884,7 +2884,7 @@ class MainBot<T extends IMainBot> {
   }
 
   /**
-   * Safety orders held instead of being moved to the market (spec 294), by
+   * DCA orders held instead of being moved to the market (spec 294), by
    * level: `beyondLadder` while the market is past the deal's whole DCA
    * ladder, `notional` after the re-priced order was refused as below the
    * venue's minimum value, until the market is no longer through the level.
@@ -2895,7 +2895,7 @@ class MainBot<T extends IMainBot> {
   >
 
   /**
-   * The DCA ladder of `order`'s deal: its start price and its deepest safety
+   * The DCA ladder of `order`'s deal: its start price and its deepest DCA
    * level on the order's side. Engines with deals override it; `undefined`
    * means unknown, and nothing is held past it.
    */
@@ -2945,7 +2945,7 @@ class MainBot<T extends IMainBot> {
   }
 
   /**
-   * Hold a safety order by level instead of moving it to the market, and tell
+   * Hold a DCA order by level instead of moving it to the market, and tell
    * the user once per level, as a warning (spec 294).
    */
   protected async holdPastLadder(
@@ -5423,7 +5423,7 @@ class MainBot<T extends IMainBot> {
    */
   private getNotEnoughOrdersIdByOrder(order: Order) {
     const key = `${order.symbol}@${order.side}`
-    // Spec 338: a close has its own guard. Refused grid and safety orders say
+    // Spec 338: a close has its own guard. Refused grid and DCA orders say
     // nothing about whether the close can be paid for, and held it back with
     // the funds in place. A reduce-funds order is typed dealTP, but it is not
     // the deal's close.
@@ -5661,7 +5661,7 @@ class MainBot<T extends IMainBot> {
   ): Promise<void> {
     const errorString = typeof e === 'string' ? e : e.message
     // A manual add/reduce-funds order carries addFundsId / reduceFundsId;
-    // automatic safety orders don't. Such a user-initiated failure must always
+    // automatic DCA orders don't. Such a user-initiated failure must always
     // be reported, never collapsed into an existing same-subType message.
     const isManualFunds = !!(order.addFundsId || order.reduceFundsId)
     if (!this.isErrorNotEnoughBalance(errorString)) {
@@ -6728,7 +6728,7 @@ class MainBot<T extends IMainBot> {
     // created 205 ms before such a reload, the snapshot in Redis was 9.9 s old,
     // and the FILLED that arrived 3.5 minutes later was discarded — the deal
     // held a real position for 15h35m while the UI showed it as not started.
-    // REST reconcile was the only thing that ever noticed. Three resting safety
+    // REST reconcile was the only thing that ever noticed. Three resting DCA
     // orders on the same bot were lost the same way at 02:24:53, and the bot
     // re-placed the same three price levels 5 s later, duplicating them on the
     // venue.
@@ -6740,7 +6740,7 @@ class MainBot<T extends IMainBot> {
       if (orders && orders.length) {
         this.handleLog(`Found in redis ${orders.length} orders`)
         // The snapshot misses whatever was placed after its last delayed
-        // write, and that write dies with the process: on 2026-09-25 a safety
+        // write, and that write dies with the process: on 2026-09-25 a DCA
         // order and a take-profit saved 72 s before a restart were absent
         // from it, and the restart check placed both again. Merge in the open
         // rows Mongo holds for these deals. Scoped by `dealId` (indexed) to
@@ -9061,7 +9061,7 @@ class MainBot<T extends IMainBot> {
       !this.coinm
     ) {
       // Cancelled, not under-filled: what filled is the order. Spec `156`.
-      if (isCancelledLimitSafetyOrder(order)) {
+      if (isCancelledLimitDcaOrder(order)) {
         this.handleLog(
           `Order ${order.clientOrderId} not ${order.side} full qty: executed - ${order.executedQty}, total - ${order.origQty}, the rest was cancelled on the exchange — no remainder order sent, count ${count}`,
         )
@@ -9237,7 +9237,7 @@ class MainBot<T extends IMainBot> {
     // fraction that filled on the book instead of the whole entry. The merged
     // row stays in Mongo, so the engine and its own database disagree until the
     // next reload: an entry for 3334.9 units that traded 100.4 on the book and
-    // bought the other 3206.1 at market priced its take profit off the safety
+    // bought the other 3206.1 at market priced its take profit off the DCA
     // order alone and reported one order where the deal used two. Spec `088`.
     if (this.partiallyFilledFilledSet.has(order.clientOrderId)) {
       const processed = this.getOrderFromMap(order.clientOrderId)
@@ -9315,8 +9315,8 @@ class MainBot<T extends IMainBot> {
    * behind a cooldown of ours. Same principle as the Quantitative Rules gate.
    */
   /**
-   * The cooldown key for a safety order that a full risk tier can refuse, or
-   * `null` for an order the risk-tier gate must never hold back. Safety orders
+   * The cooldown key for a DCA order that a full risk tier can refuse, or
+   * `null` for an order the risk-tier gate must never hold back. DCA orders
    * only: reduce-only orders are exactly what the venue still accepts, and the
    * take-profit, stop and minigrid paths have their own retry logic.
    */
@@ -9793,7 +9793,7 @@ class MainBot<T extends IMainBot> {
   }
 
   /**
-   * Let go of a non-opening order (a grid level, a safety order) the
+   * Let go of a non-opening order (a grid level, a DCA order) the
    * Quantitative Rules retry has given up on, and keep its LEVEL for later.
    *
    * The two pre-send paths skip an order that `sendOrderToExchange` has
@@ -9806,7 +9806,7 @@ class MainBot<T extends IMainBot> {
    *
    * The level itself is handed to the engine's own place-again queue
    * ({@link MainBot#holdRefusedForRetry}), which only takes the order types
-   * the engine re-places (grid levels, combo grid levels, DCA safety orders;
+   * the engine re-places (grid levels, combo grid levels, DCA orders;
    * never an add-funds order). That pass is not scheduled before the cooldown
    * is over, and it re-enters `sendOrderToExchange`, whose pre-send gate still
    * refuses to reach the venue while the restriction holds.
@@ -9912,9 +9912,9 @@ class MainBot<T extends IMainBot> {
     // production account drives additions from TradingView webhooks, where a
     // two-hour-late 1,529 USDT top-up is a trade nobody asked for.
     //
-    // Keyed on `addFundsId` rather than on `typeOrder`: ordinary DCA safety
+    // Keyed on `addFundsId` rather than on `typeOrder`: ordinary DCA
     // orders are also `dealRegular`, but they are price-triggered rather than
-    // point-in-time and must keep their retry budget, or a refused safety order
+    // point-in-time and must keep their retry budget, or a refused DCA order
     // would silently never be placed.
     const isAddFunds = !!order.addFundsId
     const budget = isDealStart
@@ -10957,15 +10957,15 @@ class MainBot<T extends IMainBot> {
     order: Order,
     reason: string | null | undefined,
   ) {
-    const safety = order.typeOrder === TypeOrderEnum.dealRegular
+    const isDcaOrder = order.typeOrder === TypeOrderEnum.dealRegular
     const takeProfit = order.typeOrder === TypeOrderEnum.dealTP
-    if (!safety && !takeProfit) {
+    if (!isDcaOrder && !takeProfit) {
       this.markGridOrderStuck(order)
     }
     const side = order.side === 'BUY' ? 'buy' : 'sell'
     const message = takeProfit
       ? `Take profit ${order.clientOrderId} cannot be placed: ${side} at take-profit price ${order.origPrice} was refused by the exchange on price even after re-pricing to the market (${order.price}). The deal has no take profit on the exchange; close it manually if needed. Exchange reason: ${reason ?? 'unknown'}`
-      : `${safety ? 'DCA order' : 'Grid order'} ${order.clientOrderId} cannot be placed: ${side} at ${safety ? 'DCA' : 'grid'} level ${order.origPrice} was refused by the exchange on price even after re-pricing to ${order.price}. Exchange reason: ${reason ?? 'unknown'}`
+      : `${isDcaOrder ? 'DCA order' : 'Grid order'} ${order.clientOrderId} cannot be placed: ${side} at ${isDcaOrder ? 'DCA' : 'grid'} level ${order.origPrice} was refused by the exchange on price even after re-pricing to ${order.price}. Exchange reason: ${reason ?? 'unknown'}`
     this.botEventDb
       .createData({
         userId: this.userId,
@@ -11401,7 +11401,7 @@ class MainBot<T extends IMainBot> {
           // has actually refused on this key. `getNotEnoughOrdersIdByOrder`
           // collapses every order on a (symbol, side) onto one counter, but
           // affordability is a function of NOTIONAL: a combo bot's 4.83 USD
-          // grid order fills happily while its 35.10 USD safety order on the
+          // grid order fills happily while its 35.10 USD DCA order on the
           // same SOL-USD BUY is refused. Letting the small one through this
           // block was how the guard came apart — it decayed the counter on its
           // own affordability, cleared the latch when it filled, and would
@@ -11468,7 +11468,7 @@ class MainBot<T extends IMainBot> {
               // Affording THIS order says nothing about the constraint when the
               // counter is being held up by a much bigger one on the same key:
               // a 37 USD grid order is affordable all day while the 262 USD
-              // safety order behind the latch is not. Decaying the counter on
+              // DCA order behind the latch is not. Decaying the counter on
               // it is the same size-blind reset as clearing on its fill.
               !this.clearsRefusedConstraint(notEnoughBalanceId, spendable)
             ) {
@@ -11605,7 +11605,7 @@ class MainBot<T extends IMainBot> {
             }
           }
         }
-        // Risk-tier short-circuit (see `riskTierGuard.ts`). A safety order the
+        // Risk-tier short-circuit (see `riskTierGuard.ts`). A DCA order the
         // venue refused because the contract's risk tier is full is re-sent by
         // every ladder rebuild — on a combo, every minigrid fill — until the
         // position shrinks or the leverage changes. Inside the level's cooldown
@@ -11668,7 +11668,7 @@ class MainBot<T extends IMainBot> {
         // only refuse it again. A bot reload rebuilds every level that is not
         // resting, and used to re-send all of them on each one.
         let outOfBandShortCircuit = false
-        // Set when a safety order is held past its deal ladder (spec 294): the
+        // Set when a DCA order is held past its deal ladder (spec 294): the
         // market it was held at.
         let heldPastLadderAt: number | undefined
         if (
@@ -11710,7 +11710,7 @@ class MainBot<T extends IMainBot> {
             }
           }
         }
-        // Spec 294. A safety level held past its deal's ladder, or after its
+        // Spec 294. A DCA level held past its deal's ladder, or after its
         // re-price was refused below the minimum value: served from the hold
         // while that still holds, without asking the venue again.
         if (
@@ -12036,7 +12036,7 @@ class MainBot<T extends IMainBot> {
           // finer decimals and the venue refuses it with -4014 `Price not
           // increased by tick size.` — 49 such rejections across 11 bots and 3
           // bot types in the 18 minutes before the cron caught up at 06:20:25Z,
-          // leaving the affected grid/safety orders CANCELED. This is the same
+          // leaving the affected grid/DCA orders CANCELED. This is the same
           // shape as the MARKET_LOT_SIZE handler above — a cached symbol filter
           // went stale — so it takes the same cure: re-read the filters from
           // the venue and re-quantize to the refreshed precision.
@@ -12082,7 +12082,7 @@ class MainBot<T extends IMainBot> {
           // order is refused on price again, nothing will place it: that is
           // raised as an error rather than left to the silent, non-erroring
           // `Order price` class. See `priceBandReprice.ts`. A DCA / combo
-          // safety order the price ran through is re-sent the same way: its
+          // DCA order the price ran through is re-sent the same way: its
           // level stays on `origPrice`, so the ladder still knows it (spec 248).
           // A deal's take profit the market ran through likewise (spec 254):
           // `origPrice` keeps the take-profit price, which is what
@@ -12101,7 +12101,7 @@ class MainBot<T extends IMainBot> {
             } else {
               const market = await this.getLatestPrice(order.symbol)
               // Spec 294 §1.1: a market past the deal's whole ladder is not a
-              // price to move a safety level to. Held, and told once.
+              // price to move a DCA level to. Held, and told once.
               if (this.isBeyondDealLadder(order, market)) {
                 await this.holdPastLadder(order, 'beyondLadder', market)
                 heldPastLadderAt = market
@@ -12144,7 +12144,7 @@ class MainBot<T extends IMainBot> {
               }
             }
           }
-          // Spec 294 §1.3: a safety order already moved to the market and
+          // Spec 294 §1.3: a DCA order already moved to the market and
           // refused there as below the venue's minimum value. Re-sent at the
           // market by every later cycle it is refused the same way, so it is
           // held by level and told once instead.
@@ -12584,9 +12584,9 @@ class MainBot<T extends IMainBot> {
               const refusalSubType = this.getErrorSubType(
                 `${request.reason ?? ''}`,
               )
-              // Record WHY, so a written-off safety order the platform should
+              // Record WHY, so a written-off DCA order the platform should
               // have retried can be told apart from one the user's balance or
-              // keys refused (sentinel `deals.safety-order-written-off`).
+              // keys refused (sentinel `deals.dca-order-written-off`).
               this.updateOrderOnDb({
                 ...order,
                 status: 'CANCELED',
@@ -12615,7 +12615,7 @@ class MainBot<T extends IMainBot> {
             } else {
               await this.deleteOrderFromDb(order.clientOrderId)
             }
-            // A safety order refused for insufficient balance, by the venue or
+            // A DCA order refused for insufficient balance, by the venue or
             // by the local cooldown standing in for it: kept by level and
             // placed again on a back-off, until the venue takes it or 24 h
             // have passed. Spec 271.
@@ -12730,7 +12730,7 @@ class MainBot<T extends IMainBot> {
             // Clearing the guard needs a success that actually proves the
             // constraint is gone — one at least as big as the LARGEST order the
             // venue has refused on this key. A combo bot fills a small grid
-            // order every few minutes on the same (symbol, side) as the safety
+            // order every few minutes on the same (symbol, side) as the DCA
             // order Kraken keeps refusing; letting those wipe the counter and
             // the cooldown is what kept the guard disarmed for 12h at a time
             // while the venue was refused ~11 times an hour.
@@ -12806,7 +12806,7 @@ class MainBot<T extends IMainBot> {
         // passes the `!== '0'` guard above and only then parses to NaN, so the
         // ladder lands on the fallback and books the padded price as the entry.
         // Everything downstream is then built on a price that never existed —
-        // the deal's `initialPrice`/`avgPrice`, its safety-order ladder, its TP
+        // the deal's `initialPrice`/`avgPrice`, its DCA-order ladder, its TP
         // price, the "deal started" alert and the reported P/L. Bug #426: SHORT
         // deals were booked 0.5% above the market, the TP landed AT the market,
         // filled instantly, and the deal was reported closed in profit while it
@@ -13168,7 +13168,7 @@ class MainBot<T extends IMainBot> {
    * caller is usually a deal close, which must not wait on it. The re-send
    * waits out the hold the refusal states, at least the back-off step.
    *
-   * Without this a deal that closed during a lockout left its safety orders
+   * Without this a deal that closed during a lockout left its DCA orders
    * live on the venue with nothing managing them. Spec `178`.
    */
   private queueCancelRetry(
@@ -13253,7 +13253,7 @@ class MainBot<T extends IMainBot> {
    * carried fills, treat it as `FILLED` (the default, and what every close /
    * teardown caller wants). Pass `false` when the cancel is a deliberate
    * RE-SIZE of a still-live order — a DCA take-profit being replaced after a
-   * safety order filled. There the fills are a partial take profit, already
+   * DCA order filled. There the fills are a partial take profit, already
    * carried in `tpHistory`; calling it `FILLED` sends it to
    * `processFilledOrder` -> `closeDeal`, which would close the deal on
    * whatever fraction happened to have sold and strand the rest. See

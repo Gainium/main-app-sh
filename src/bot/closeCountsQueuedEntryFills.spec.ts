@@ -4,7 +4,7 @@ process.env.NODE_ENV = 'testing'
  * Regression tests for spec
  * `238.a-close-misses-entry-fills-still-queued-for-booking`.
  *
- * A Binance spot SHORT TIAUSDT deal (spec §2.1): three safety orders filled in
+ * A Binance spot SHORT TIAUSDT deal (spec §2.1): three DCA orders filled in
  * one venue message, only the first was booked into `currentBalances`, and the
  * take-profit — sized from every FILLED row — bought back the whole 205.12.
  * The close measured the position from the ledger, which was missing the two

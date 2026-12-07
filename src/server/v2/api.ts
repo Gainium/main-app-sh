@@ -4236,7 +4236,7 @@ const v2API = <R extends UserSchema = UserSchema>(
   /**
    * POST /api/v2/deals/dca/execute-next-dca
    *
-   * Fill a DCA deal's next safety order now, at market, instead of waiting for
+   * Fill a DCA deal's next DCA order now, at market, instead of waiting for
    * price (or its indicator signal) to reach it. The deal books it as that
    * level and continues with the next one at its original price.
    * https://community.gainium.io/t/execute-next-dca-manually/5072

@@ -14007,7 +14007,7 @@ class Bot<T extends UserSchema = UserSchema> {
    * display loader. So a bot past 500 deals was silently analysed on a subset,
    * and the whole payload existed to read ONE integer per deal.
    *
-   * What comes back is deliberately raw — the count of DCA (safety) orders
+   * What comes back is deliberately raw — the count of DCA orders
    * each deal actually filled, bucketed. Clamping those buckets to the bot's
    * CURRENT configured DCA count stays on the client, because that count comes
    * from the example-orders projection engine (which needs pair metadata and a
@@ -16136,7 +16136,7 @@ class Bot<T extends UserSchema = UserSchema> {
   }
 
   /**
-   * Fill a DCA deal's next safety order now, at market. Feature request:
+   * Fill a DCA deal's next DCA order now, at market. Feature request:
    * https://community.gainium.io/t/execute-next-dca-manually/5072
    *
    * Same dispatch shape as `addDealFunds`: the worker owns the deal, so this

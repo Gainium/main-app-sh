@@ -7,7 +7,7 @@ process.env.NODE_ENV = 'testing'
  * A pending reduce entry stores the request (`qty: '40'`, `type: 'perc'`),
  * and `getPendingReduceFunds` read that 40 as a quote amount — 40 / price,
  * about 0.0005 BTC — instead of the 0.002 BTC order resting for it. A take
- * profit rebuilt then (a take-profit-only deal edit, a safety order fill)
+ * profit rebuilt then (a take-profit-only deal edit, a DCA order fill)
  * came back at nearly the whole position, and the take profit plus the
  * reduce sold more than the deal held.
  *

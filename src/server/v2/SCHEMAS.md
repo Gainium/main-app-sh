@@ -1854,7 +1854,7 @@ SettingsIndicators configuration
 | `stochRange` | enum: `upper|lower|both|none` | No | Zone the condition must be met in: lower (below the band in stochUpper), upper (above the band in stochLower), both (above stochUpper or below stochLower), none (anywhere). |
 | `minPercFromLast` | string | No | Minimum % from last signal |
 | `orderSize` | string | No | Size of each order |
-| `dcaLevel` | string | No | `startDca` only: the DCA level this condition belongs to. Indicators sharing `dcaLevel` form one level (one safety order) triggered by that level's groups; omit it to make the indicator a level of its own. The level's `orderSize`/`minPercFromLast` are read from the indicator whose `uuid` equals `dcaLevel`, else its first indicator. |
+| `dcaLevel` | string | No | `startDca` only: the DCA level this condition belongs to. Indicators sharing `dcaLevel` form one level (one DCA order) triggered by that level's groups; omit it to make the indicator a level of its own. The level's `orderSize`/`minPercFromLast` are read from the indicator whose `uuid` equals `dcaLevel`, else its first indicator. |
 | `hideOnChart` | boolean | No | Keep the indicator off the dashboard chart. Display only. |
 | `keepConditionBars` | string | No | Bars to keep condition |
 | `voShort` | number | No | Volume oscillator short period |
@@ -2234,7 +2234,7 @@ Input schema for updating Combo bot settings
 
 
 ---
-| `indicators` | Array<[SettingsIndicators](#settingsindicators)> | No | Replaces the bot's whole indicator list (no merge by `uuid`; send an indicator back with its `uuid` to keep it, `[]` removes all). Same item rules as bot creation, safety-order (`startDca`/`dca`) indicators included. Validated against the bot's other settings; variables linked to a removed indicator are unlinked. |
+| `indicators` | Array<[SettingsIndicators](#settingsindicators)> | No | Replaces the bot's whole indicator list (no merge by `uuid`; send an indicator back with its `uuid` to keep it, `[]` removes all). Same item rules as bot creation, DCA-order (`startDca`/`dca`) indicators included. Validated against the bot's other settings; variables linked to a removed indicator are unlinked. |
 | `indicatorGroups` | Array<[SettingsIndicatorGroup](#settingsindicatorgroup)> | No | Replaces the bot's whole group list, like `indicators`. |
 
 
@@ -2493,7 +2493,7 @@ Input schema for updating DCA bot settings
 
 
 ---
-| `indicators` | Array<[SettingsIndicators](#settingsindicators)> | No | Replaces the bot's whole indicator list (no merge by `uuid`; send an indicator back with its `uuid` to keep it, `[]` removes all). Same item rules as bot creation, safety-order (`startDca`/`dca`) indicators included. Validated against the bot's other settings; variables linked to a removed indicator are unlinked. |
+| `indicators` | Array<[SettingsIndicators](#settingsindicators)> | No | Replaces the bot's whole indicator list (no merge by `uuid`; send an indicator back with its `uuid` to keep it, `[]` removes all). Same item rules as bot creation, DCA-order (`startDca`/`dca`) indicators included. Validated against the bot's other settings; variables linked to a removed indicator are unlinked. |
 | `indicatorGroups` | Array<[SettingsIndicatorGroup](#settingsindicatorgroup)> | No | Replaces the bot's whole group list, like `indicators`. |
 
 

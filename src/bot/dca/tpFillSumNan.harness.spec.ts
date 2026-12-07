@@ -18,7 +18,7 @@ process.env.NODE_ENV = 'testing'
  * evidence rather than a construction.
  *
  * The poisoned variant changes ONE thing — the in-memory `executedQty` of the
- * filled safety order is unreadable, as it is when a venue payload omits the
+ * filled DCA order is unreadable, as it is when a venue payload omits the
  * field (spec §2.2) — and production then logged, 19 times between
  * 2026-09-08T17:44:33Z and 2026-09-09T16:52:39Z:
  *
@@ -123,7 +123,7 @@ const HEALTHY_ORDERS: any[] = [
 ]
 
 /**
- * The same rows with ONE difference: the filled safety order's `executedQty` is
+ * The same rows with ONE difference: the filled DCA order's `executedQty` is
  * unreadable, as an order map holding a venue payload that omitted the field.
  */
 const POISONED_ORDERS: any[] = HEALTHY_ORDERS.map((o) =>

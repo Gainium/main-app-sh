@@ -15,7 +15,7 @@ process.env.NODE_ENV = 'testing'
  *   D-TP-3w5x48…  dealTP  origQty 250  NEW       ← re-armed at the BASE ORDER
  *
  * The re-arm is the defect: `_qty = filledQty + boQty` is a sum over the bot's
- * in-memory order map, and when the safety-order row is not in that map the sum
+ * in-memory order map, and when the DCA-order row is not in that map the sum
  * silently collapses to the base order. Nothing compares it against the position
  * the deal itself records, so the deal rests a take-profit for 250 of the 510 it
  * holds — the shape the tp-coverage detector reports as
@@ -86,7 +86,7 @@ const BASE_ORDER = {
   updateTime: 1,
 }
 
-const SAFETY_ORDER = {
+const DCA_ORDER = {
   clientOrderId: 'D-RO-Y36FpoOukhMuum4yLnE3aJIjnM7xuM',
   dealId: DEAL_ID,
   typeOrder: 'dealRegular',
@@ -223,11 +223,11 @@ describe('getTPOrder sizing (spec 017, issue #702)', () => {
 
   it('§1.1 with both entry rows in the map, covers the whole 510 position', async () => {
     // What production armed on the first pass: D-TP-P9XE23… origQty 510.
-    const { qty } = await tpQty([BASE_ORDER, SAFETY_ORDER])
+    const { qty } = await tpQty([BASE_ORDER, DCA_ORDER])
     expect(qty).to.equal(510)
   })
 
-  it('§2.1 with the safety-order row absent, must still cover 510', async () => {
+  it('§2.1 with the DCA-order row absent, must still cover 510', async () => {
     // The defect: production re-armed D-TP-3w5x48… at 250 — the base order —
     // leaving 260 of the position with no take-profit covering it. The deal
     // document says 510 and is not in doubt; only the order map is short.
@@ -242,13 +242,13 @@ describe('getTPOrder sizing (spec 017, issue #702)', () => {
   })
 
   it('§3.1 a deal whose rows are all present logs nothing about the position', async () => {
-    const { logs } = await tpQty([BASE_ORDER, SAFETY_ORDER])
+    const { logs } = await tpQty([BASE_ORDER, DCA_ORDER])
     expect(logs.join('\n')).to.not.contain('holds more than its order rows')
   })
 
   it('§2.1 the AAVEUSDT deal at ladder depth — 0.728 held, 0.027 rested', async () => {
     // Deal 693b8695e6e7cc790c7388ef, prod 2026-09-08: base order 0.027, ten
-    // filled safety orders, `size: 0.728`, one NEW take-profit at origQty
+    // filled DCA orders, `size: 0.728`, one NEW take-profit at origQty
     // 0.027 — 96% of the position with nothing covering it.
     const AAVE_ID = '693b8695e6e7cc790c7388ef'
     const aave = {
@@ -302,7 +302,7 @@ describe('getTPOrder sizing (spec 017, issue #702)', () => {
 
   it('spec 128 §4.3 a deal.size above the base ledger does not over-size the close', async () => {
     // KTA-USDC on Coinbase, 2026-10-03: the base order settled CANCELED at
-    // 1405.4 of 1407.8, six safety orders filled 3277.2, the deal holds
+    // 1405.4 of 1407.8, six DCA orders filled 3277.2, the deal holds
     // 4682.6 — but `size` reads 4736.119249056785 because the stored average
     // left the base order out. Production asked the venue for 4731.3 and was
     // refused for balance; before that restart it had rested 4677.9.
@@ -325,7 +325,7 @@ describe('getTPOrder sizing (spec 017, issue #702)', () => {
         ['594.2', '0.0675'],
         ['630.5', '0.0668'],
       ].map(([q, p], i) => ({
-        ...SAFETY_ORDER,
+        ...DCA_ORDER,
         dealId: KTA_ID,
         clientOrderId: `D-RO-00000000000000000000000000${i}`,
         origQty: q,

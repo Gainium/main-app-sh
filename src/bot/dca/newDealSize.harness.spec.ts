@@ -2,7 +2,7 @@ process.env.NODE_ENV = 'testing'
 
 /**
  * A new deal's size multiplier from an approval extension: base order and
- * every safety order scaled together, then checked again at the scaled size
+ * every DCA order scaled together, then checked again at the scaled size
  * (balance ×N, exchange minimums); anything that does not hold opens the
  * configured size, with the reason.
  *
@@ -10,7 +10,7 @@ process.env.NODE_ENV = 'testing'
  * them the real `getBaseOrder` and `createInitialDealOrders`, over the mixin
  * with a minimal base class: no stack, DB, Redis or venue.
  *
- * Fixture: a spot DCA long, 100 USD base order and 3 safety orders of 50 USD,
+ * Fixture: a spot DCA long, 100 USD base order and 3 DCA orders of 50 USD,
  * on a pair whose minimums are far below the sizes.
  *
  * Fixture ids are synthetic — this file is public.
@@ -184,7 +184,7 @@ describe('new deal size multiplier — applyNewDealSize', () => {
     OrderSizeTypeEnum.base,
     OrderSizeTypeEnum.usd,
   ]) {
-    it(`×2 scales the base order and every safety order (${type})`, async () => {
+    it(`×2 scales the base order and every DCA order (${type})`, async () => {
       const { bot } = buildBot({ orderSizeType: type })
       const fullBase = await bot.getBaseOrder(PAIR, undefined, undefined, PRICE)
       const fullLadder = await bot.createInitialDealOrders(PAIR, PRICE, '')
@@ -305,7 +305,7 @@ describe('new deal size multiplier — applyNewDealSize', () => {
   })
 
   it('a reduced deal under the exchange minimum falls back unless the bot allows the raise', async () => {
-    // 50 USD safety orders × 0.5 = 25 < a 30 USD minimum
+    // 50 USD DCA orders × 0.5 = 25 < a 30 USD minimum
     exchangeInfo = {
       ...EXCHANGE_INFO,
       quoteAsset: { ...EXCHANGE_INFO.quoteAsset, minAmount: 30 },

@@ -99,17 +99,17 @@ class Bot {
 
 #### 1. DCA (Dollar Cost Averaging) Bots
 
-**Core Logic**: Gradual position building with safety orders
+**Core Logic**: Gradual position building with DCA orders
 ```typescript
 // DCA Strategy Flow
 1. Initial Order → Market entry at defined price
-2. Safety Orders → Additional purchases if price drops
+2. DCA Orders → Additional purchases if price drops
 3. Take Profit → Exit when profit target reached
 4. Dynamic Adjustments → Modify strategy based on market conditions
 ```
 
 **Key Features**:
-- Multiple safety order levels
+- Multiple DCA order levels
 - Dynamic take profit calculations
 - Custom technical indicator integration
 - Risk management with maximum deviation limits
@@ -377,8 +377,8 @@ interface BotSchema {
 interface DCABotSchema extends BotSchema {
   deals: { total: number, active: number }
   settings: DCABotSettings & {
-    safetyOrders: number
-    maxSafetyTrades: number
+    dcaOrders: number
+    maxDcaOrders: number
     priceDeviation: number
   }
 }
@@ -402,7 +402,7 @@ interface DealSchema {
   userId: string
   status: DealStatusEnum
   baseOrderSize: number
-  safetyOrderSize: number
+  dcaOrderSize: number
   takeProfitPercentage: number
   orders: OrderReference[]
 }

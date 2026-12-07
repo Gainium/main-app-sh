@@ -1,5 +1,5 @@
 /**
- * Spec 107 — the restart reconcile never rests more safety orders than the
+ * Spec 107 — the restart reconcile never rests more DCA orders than the
  * rebuilt ladder holds. Unit tests for `capLadderPlacements`; the end-to-end
  * case through `checkOrders` is in `dcaReloadLadderDuplicate.spec.ts`.
  */

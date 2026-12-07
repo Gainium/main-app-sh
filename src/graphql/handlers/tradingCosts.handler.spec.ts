@@ -264,7 +264,7 @@ describe('TradingCostsService', () => {
       netQuote: 1,
       feesQuote: 1,
       feesEstimated: true,
-      // d2's safety order is read from its origPrice
+      // d2's DCA order is read from its origPrice
       slippageReconstructed: true,
     })
     expect(row.slippageQuote).to.be.closeTo(0.3, 1e-9)
@@ -282,7 +282,7 @@ describe('TradingCostsService', () => {
 
   it('an account of many bots reads orders per chunk of bots, not per bot (198 §3)', async () => {
     // 1,200 bots = 3 chunks of 500; each bot: one historical deal on a
-    // fee-token venue, one safety order 10 or 20 bps above its reference.
+    // fee-token venue, one DCA order 10 or 20 bps above its reference.
     const bots = Array.from({ length: 1200 }, (_, i) =>
       (0xb00000 + i).toString(16).padStart(24, '0'),
     )

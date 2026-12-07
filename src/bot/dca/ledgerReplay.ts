@@ -10,7 +10,7 @@
  * already in `initialBalances`, as `updateDealBalances` keeps it: spec `370`),
  * and `br` / `rebalance` / `funding` rows outside it.
  * Spec `024` rebuilds a LOST ledger from that identity at close. Spec `367`
- * uses the same arithmetic on load to find safety-order fills that were
+ * uses the same arithmetic on load to find DCA-order fills that were
  * written FILLED and never booked, because the process stopped in between.
  *
  * Pure: no I/O, no bot state.
@@ -169,7 +169,7 @@ export type UnbookedEntryFills<T> =
 
 /**
  * Spec `367` §4.2–§4.3. Compares the deal's ledger with the rebuild from its
- * own rows and names the FILLED safety-order rows the ledger lacks, if the
+ * own rows and names the FILLED DCA-order rows the ledger lacks, if the
  * difference is exactly a set of them on both sides. Add-funds rows,
  * non-entry rows and rows this process already handles are never named.
  * A base-exact gap within the deal's quote noise floor is a `quoteDrift`

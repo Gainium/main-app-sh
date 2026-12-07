@@ -5,7 +5,7 @@ process.env.NODE_ENV = 'testing'
  * `225.limit-only-book-refuses-the-late-fill-sweep`.
  *
  * A DCA deal on a Coinbase book in limit-only mode closed on its take profit
- * while one of its safety orders was part filled. That late fill reached
+ * while one of its DCA orders was part filled. That late fill reached
  * `updateDeal` with the deal already closed, and `sellRemainder` swept it with
  * a MARKET order, which the book refused. Nothing else ever sold those coins.
  *
@@ -51,7 +51,7 @@ const makeClosedDeal = (): Row => ({
   commission: 0,
 })
 
-/** The partial safety-order fill that arrived after the take profit. */
+/** The partial DCA-order fill that arrived after the take profit. */
 const LATE_FILL: Row = {
   botId: BOT_ID,
   dealId: DEAL_ID,

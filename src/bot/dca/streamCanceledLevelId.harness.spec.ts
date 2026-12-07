@@ -1,11 +1,11 @@
 process.env.NODE_ENV = 'testing'
 
 /**
- * A safety order the venue cancelled with nothing filled must not be sent
+ * A DCA order the venue cancelled with nothing filled must not be sent
  * again under its client order id, and if a venue did take a second order
  * under that id, its row must show it.
  *
- * Production shape (a USD-M futures LONG DCA and a spot SHORT DCA): a safety
+ * Production shape (a USD-M futures LONG DCA and a spot SHORT DCA): a DCA
  * order is reported CANCELED with 0 filled and leaves the bot's map. The next
  * ladder pass re-sends its level under the same id. The venue accepts it and
  * fills it, and the deal counts the fill, but every write to the row matches
@@ -339,7 +339,7 @@ const secondFill = (over: Row = {}) =>
 
 const originalGetInstance = RedisClient.getInstance
 
-describe('a safety order cancelled on the venue is not re-sent under its id (spec 383)', () => {
+describe('a DCA order cancelled on the venue is not re-sent under its id (spec 383)', () => {
   before(function () {
     this.timeout(180000)
     mongoose.set('strictQuery', true)

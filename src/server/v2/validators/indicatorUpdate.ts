@@ -9,7 +9,7 @@ import { indicatorConsistencyErrors, requiredIndicatorErrors } from './logic'
 
 const INDICATOR_KEYS = ['indicators', 'indicatorGroups'] as const
 // Updatable conditions that can require an indicator: a `ti` deal start and
-// indicator-driven safety orders.
+// indicator-driven DCA orders.
 const CONDITION_KEYS = ['startCondition', 'dcaCondition'] as const
 
 type IndicatorUpdateResult<T> =

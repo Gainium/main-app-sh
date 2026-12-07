@@ -9,7 +9,7 @@ import { combineIndicatorGroups } from '../../utils/indicatorGroupLogic'
 /**
  * DCA by indicators: the ladder levels.
  *
- * A level is one safety order (its own size and minimum % from the last fill)
+ * A level is one DCA order (its own size and minimum % from the last fill)
  * placed when its conditions match. Its conditions are `startDca` indicators
  * sharing `dcaLevel`, arranged in `startDca` groups carrying the same
  * `dcaLevel` — the AND/OR group editor every other indicator section uses.

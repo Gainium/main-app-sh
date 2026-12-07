@@ -38,7 +38,7 @@ const BOT_ID = '000000000000000000000d81'
 const USER_ID = '000000000000000000000d82'
 const PAIRS = ['AAA-USDT', 'BBB-USDT', 'CCC-USDT']
 
-/** Each deal: base order 200 @ 0.5 = 100 USDT at leverage 1, no safety orders. */
+/** Each deal: base order 200 @ 0.5 = 100 USDT at leverage 1, no DCA orders. */
 const DEAL_MARGIN = 100
 
 const exchangeInfo = (pair: string) => ({

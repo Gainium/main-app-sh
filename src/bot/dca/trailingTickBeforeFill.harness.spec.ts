@@ -3,13 +3,13 @@ process.env.NODE_ENV = 'testing'
 /**
  * Spec 142 — trailing ignores price ticks older than the deal's latest fill.
  *
- * In a fast drop the price feed can lag the venue by seconds. A safety order
+ * In a fast drop the price feed can lag the venue by seconds. A DCA order
  * fills, pulls the average (and the take-profit line) down, and the next
  * lagging tick — a price from before that fill — reads as "above the take
- * profit". The trail armed on it, cancelled the remaining safety orders, fired
+ * profit". The trail armed on it, cancelled the remaining DCA orders, fired
  * on the next lagging tick and the market close filled below the average.
  *
- * Fixtures mirror a long 25x USDT-perp deal: last safety fill 0.16239 at T,
+ * Fixtures mirror a long 25x USDT-perp deal: last DCA fill 0.16239 at T,
  * take-profit line 0.1699, 0.1% trail, lagging ticks 0.1707 / 0.17011 stamped
  * about 12 s before T.
  *

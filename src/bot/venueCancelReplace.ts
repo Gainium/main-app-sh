@@ -7,8 +7,8 @@ import { wasRestingWhenCanceled } from './combo/gridCancelRested'
  * on its stock tokens once a day, and the account owner can cancel orders on
  * the exchange. Each engine used to need its own handler for this. Grid levels
  * got one (spec 201), Combo grid levels another (spec 179) and take-profits a
- * third (spec 095), but safety orders on DCA and Combo bots had none. A venue
- * cancel of a safety order left the deal with no DCA order resting until a
+ * third (spec 095), but DCA orders on DCA and Combo bots had none. A venue
+ * cancel of a DCA order left the deal with no DCA order resting until a
  * fill or a restart happened to place it again. When the price ran through
  * the level in that window, the level was never bought.
  *
@@ -79,7 +79,7 @@ const samePrice = (a: number, b: number) =>
   Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(a), Math.abs(b))
 
 /**
- * The safety-order level a venue-cancelled `dealRegular` order stood for, if
+ * The DCA-order level a venue-cancelled `dealRegular` order stood for, if
  * the deal still wants it resting. Matched by LEVEL (side, price and DCA
  * level), not by client order id: the deal's ladder is regenerated on every
  * fill with fresh ids. Nothing is returned when:
@@ -88,7 +88,7 @@ const samePrice = (a: number, b: number) =>
  * - an order for it is already resting (something else placed it back).
  * Spec 247.
  */
-export const venueCanceledSafetyLevel = <L extends LadderLevel>(input: {
+export const venueCanceledDcaLevel = <L extends LadderLevel>(input: {
   order: {
     side?: string
     origPrice?: string | number

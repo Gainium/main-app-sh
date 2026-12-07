@@ -490,7 +490,7 @@ function createComboBotHelper<
        * with. `origPrice` is only the request: Hyperliquid's market order is
        * a padded limit, and when it rests for a moment the placement answer
        * books it as a LIMIT at the un-padded request price, a price the deal
-       * never traded at. A safety-order minigrid keeps its level price.
+       * never traded at. A DCA-order minigrid keeps its level price.
        */
       const basePrice = +order.price
       const startPrice = baseOrder
@@ -2769,10 +2769,10 @@ function createComboBotHelper<
           })
           this.updateBotDealStats(dealId)
           this.updateAssets(dealId)
-          // The user-facing safety-order number — see the DCA call site. Uses
+          // The user-facing DCA-order number — see the DCA call site. Uses
           // `nextLadderLevel` so an add-funds fill, which increments the same
           // counter, does not shift every later alert by one.
-          this.sendSafetyOrderFilledAlert(
+          this.sendDcaOrderFilledAlert(
             findDeal.deal,
             order,
             nextLadderLevel(findDeal.deal) - 1,
@@ -2809,7 +2809,7 @@ function createComboBotHelper<
         order.botId === this.botId &&
         (!findDeal || findDeal.deal.status === DCADealStatusEnum.closed)
       ) {
-        // Spec 334: what the order executed, not its planned size. A safety
+        // Spec 334: what the order executed, not its planned size. A DCA
         // order the close cancelled part-filled lands here too.
         await this.sellRemainder(
           dealId,
@@ -3218,7 +3218,7 @@ function createComboBotHelper<
         return
       }
       // Grid levels of THIS minigrid only: the deal-side ladder carries
-      // `dealRegular` safety orders, and one of those at the same price is not
+      // `dealRegular` DCA orders, and one of those at the same price is not
       // this order. Spec 077 §4.3.
       const isCanceledLevel = (o: Grid) =>
         o.type === TypeOrderEnum.dealGrid &&
@@ -3288,7 +3288,7 @@ function createComboBotHelper<
 
     /**
      * Combo grid levels are placed back when the venue cancels them after
-     * they rested, on top of the safety orders the DCA engine opts in.
+     * they rested, on top of the DCA orders the DCA engine opts in.
      * Spec 179, spec 247.
      */
     protected override replacesVenueCancel(order: Order): boolean {
@@ -3303,7 +3303,7 @@ function createComboBotHelper<
      * the deal is open and the minigrid is not closed. Matched by LEVEL
      * (minigrid, side, price, qty), not client order id: the ladder is
      * regenerated with fresh ids on every fill. Skipped when an order already
-     * rests at that level. Safety orders go to the DCA engine. Spec 179 §4,
+     * rests at that level. DCA orders go to the DCA engine. Spec 179 §4,
      * spec 247.
      */
     protected override async replaceVenueCanceled(
@@ -5004,7 +5004,7 @@ function createComboBotHelper<
       }
       const { dealId, clientOrderId } = order
       // Main-app spec 047: an add / reduce funds fill scales the deal. It is
-      // not a safety order (no minigrid, no level) and not a close. Routed
+      // not a DCA order (no minigrid, no level) and not a close. Routed
       // BEFORE the processed-once guard: the fill can reach here from the
       // stream, from the send's reply and from a venue lookup, in any order,
       // and whichever comes first books it — the booking itself is keyed by
@@ -5516,7 +5516,7 @@ function createComboBotHelper<
      * Main-app spec 047. Book an add / reduce funds fill and scale the deal by
      * what it executed: every live minigrid's budget, every unfilled DCA
      * level's size offset, then re-place the deal's book. The fill is not a
-     * safety order — no minigrid, no level — and a reduce does not close.
+     * DCA order — no minigrid, no level — and a reduce does not close.
      */
     @IdMute(mutex, (order: Order) => `${order.botId}update${order.dealId}`)
     private async applyComboFundsFill(order: Order) {
@@ -7509,7 +7509,7 @@ function createComboBotHelper<
      * Main-app spec 044: base a short combo deal's DCA levels sell, with the
      * same per-level step padding {@link checkBalance} requires.
      */
-    override async fundedSafetyQty(ladder: Grid[], symbol: string) {
+    override async fundedDcaQty(ladder: Grid[], symbol: string) {
       const ex = await this.getExchangeInfo(symbol)
       const pad = this.futures
         ? 0
@@ -7751,7 +7751,7 @@ function createComboBotHelper<
           symbol,
           fundingMode,
           (+base.origQty + additionalValue) * multiplier,
-          (await this.fundedSafetyQty(initialGrids, symbol)) * multiplier,
+          (await this.fundedDcaQty(initialGrids, symbol)) * multiplier,
           latestPrice,
           balance,
         )
@@ -7862,7 +7862,7 @@ function createComboBotHelper<
           ? [{ ...g, qty: level.qty, minigridBudget: level.minigridBudget }]
           : []
       })
-      const message = `Deal ${d.deal._id}: ${bad.length} safety order(s) restored after a restart had an invalid size (${bad
+      const message = `Deal ${d.deal._id}: ${bad.length} DCA order(s) restored after a restart had an invalid size (${bad
         .map((g) => `${g.qty} @ ${g.price}`)
         .join(', ')}). They were recalculated from the deal settings before being placed.`
       this.handleWarn(message)
@@ -9810,7 +9810,7 @@ function createComboBotHelper<
             restingLevels.has(`${g.side}@${g.dcaLevel}`)
           ),
       )
-      // Whatever the pairing decided, never rest more safety orders than the
+      // Whatever the pairing decided, never rest more DCA orders than the
       // ladder holds. Spec 107.
       const { place, dropped } = capLadderPlacements(
         deal.currentOrders.filter((g) => !g.hide),
@@ -9819,12 +9819,12 @@ function createComboBotHelper<
       )
       if (dropped.length) {
         this.handleWarn(
-          `Deal ${deal.deal._id} reload: refused ${dropped.length} safety order(s) at ${dropped
+          `Deal ${deal.deal._id} reload: refused ${dropped.length} DCA order(s) at ${dropped
             .map((g) => g.price)
             .join(', ')}: they would rest more orders than the ladder holds`,
         )
       }
-      // Spec 252: never send a safety order at a size its own level budget
+      // Spec 252: never send a DCA order at a size its own level budget
       // rules out. The venue refuses it anyway (or, without a per-order cap,
       // fills it), and every reload would send it again.
       const factor = levelBudgetFactor(
@@ -9834,7 +9834,7 @@ function createComboBotHelper<
         isOutOfLevelBudget(g, this.coinm, factor),
       )
       if (oversized.length) {
-        const message = `Deal ${deal.deal._id}: refused ${oversized.length} safety order(s) whose size does not match their level budget (${oversized
+        const message = `Deal ${deal.deal._id}: refused ${oversized.length} DCA order(s) whose size does not match their level budget (${oversized
           .map((g) => `${g.qty} @ ${g.price}`)
           .join(', ')}). Restart the bot to recalculate them.`
         this.handleWarn(message)

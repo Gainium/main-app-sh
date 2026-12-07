@@ -150,7 +150,7 @@ const indicatorsCheck: {
 
 /**
  * Each condition the settings use that is driven by an indicator (a `ti`
- * start, indicator safety orders, …) has at least one indicator for it.
+ * start, indicator DCA orders, …) has at least one indicator for it.
  */
 export const requiredIndicatorErrors = (
   input: DCABotSettings,

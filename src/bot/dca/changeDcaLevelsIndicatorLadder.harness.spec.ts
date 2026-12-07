@@ -2,11 +2,11 @@ process.env.NODE_ENV = 'testing'
 
 /**
  * End-to-end check for spec `118` — the deal's "Change DCA levels" action must
- * change how many safety orders an indicator / custom-list deal can place.
+ * change how many DCA orders an indicator / custom-list deal can place.
  *
  * Shape of the reproduction (prod, 2026-09-28): `dcaCondition: indicators`, a
  * bot with three `startDca` indicators and an unrelated stored
- * `ordersCount: 8`, two safety orders filled (`levels.complete: 3`). The user
+ * `ordersCount: 8`, two DCA orders filled (`levels.complete: 3`). The user
  * set DCA levels to 2; the deal stored `ordersCount: 2` and kept
  * `levels.all: 4`, with level 3 still armed.
  *
@@ -138,7 +138,7 @@ class FakeBase {
 const loadModule = createRequire(__filename)
 let Helper: any
 
-/** Base order + `filled` safety orders, FILLED. */
+/** Base order + `filled` DCA orders, FILLED. */
 const filledRows = (filled: number): any[] => [
   {
     clientOrderId: 'D-BO-base',
@@ -216,14 +216,14 @@ const buildBot = (botSettings: any, filled: number, dealSettings: any = {}) => {
     async profitBase() {
       return false
     }
-    /** The TP is appended after the safety-order selection this suite pins. */
+    /** The TP is appended after the DCA-order selection this suite pins. */
     async getTPOrder() {
       return []
     }
     getOrderId(prefix: string) {
       return `${prefix}-x`
     }
-    /** Indicator / custom safety orders never rest on the book here. */
+    /** Indicator / custom DCA orders never rest on the book here. */
     async createCurrentDealOrders() {
       return []
     }
@@ -365,7 +365,7 @@ describe('Change DCA levels on indicator / custom ladders (spec 118)', () => {
       expect(findDeal.deal.levels.all).to.equal(2)
     })
 
-    it('§1.1 a capped ladder that is spent rests no safety order', async () => {
+    it('§1.1 a capped ladder that is spent rests no DCA order', async () => {
       const { bot, findDeal } = buildBot(CUSTOM, 2)
       await bot.updateDealSettings(DEAL_ID, { useDca: true, ordersCount: 2 })
       const initial = await bot.createInitialDealOrders(

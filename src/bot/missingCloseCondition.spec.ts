@@ -133,7 +133,7 @@ describe('a bot saved without a close condition (spec 272)', () => {
   })
 
   it('§1.2 useSl with no dealCloseConditionSL arms the stop loss level', async () => {
-    // SL at -3% of 100 = 97: the safety order at 95 lies beyond it and must
+    // SL at -3% of 100 = 97: the DCA order at 95 lies beyond it and must
     // not be placed, exactly as for a bot saved with `tp`.
     const { current } = buildBot({ useTp: false, useSl: true, slPerc: '-3' })
     const orders = await current()

@@ -1,9 +1,9 @@
 process.env.NODE_ENV = 'testing'
 
 /**
- * Regression tests for spec `112.a-late-safety-order-fill-after-close-is-sold`.
+ * Regression tests for spec `112.a-late-dca-order-fill-after-close-is-sold`.
  *
- * A DCA deal closed on its take profit while fills of its own safety orders
+ * A DCA deal closed on its take profit while fills of its own DCA orders
  * were still in flight. Each late fill reaches `updateDeal`, finds the deal
  * closed and asks `sellRemainder` to sell that fill back. The first sale of
  * the deal writes `sellRemainder: true` to the deal row, and once the closed
@@ -53,7 +53,7 @@ const makeClosedDeal = (): Row => ({
   commission: 0,
 })
 
-/** The three late safety-order fills that were never sold (§2.1). */
+/** The three late DCA-order fills that were never sold (§2.1). */
 const LATE_FILLS = [
   { clientOrderId: 'D-RO-late-so-3', qty: '4.31413', price: '1.932' },
   { clientOrderId: 'D-RO-late-so-4', qty: '4.06452', price: '1.953' },
@@ -147,7 +147,7 @@ function makeDcaBot() {
   return new (TestBot as any)()
 }
 
-describe('late safety-order fills after the deal closed (spec 112)', () => {
+describe('late DCA-order fills after the deal closed (spec 112)', () => {
   before(function () {
     // One ts-node compile of a 25k-line module.
     this.timeout(180000)
@@ -159,7 +159,7 @@ describe('late safety-order fills after the deal closed (spec 112)', () => {
     )
   })
 
-  it('§1.1.1 sells every late safety-order fill, not only the first', async () => {
+  it('§1.1.1 sells every late DCA-order fill, not only the first', async () => {
     const bot = makeDcaBot()
 
     for (const f of LATE_FILLS) {

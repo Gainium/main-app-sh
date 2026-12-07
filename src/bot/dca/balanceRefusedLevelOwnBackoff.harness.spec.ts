@@ -7,7 +7,7 @@ process.env.NODE_ENV = 'testing'
  *
  * The fixture is a spot DCA bot with many open deals short of quote funds.
  * Level A has been refused five times (on 60 min); level B, a new deal's
- * safety order, is refused for the first time (5 min). Before the fix the
+ * DCA order, is refused for the first time (5 min). Before the fix the
  * 5 min pass re-sent A as well. Ids are synthetic.
  *
  * The `MainBot` queue methods are borrowed off its prototype onto a stub, as

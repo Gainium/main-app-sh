@@ -8,7 +8,7 @@
  * delay, so a process stopped in that window restarts on a snapshot from
  * BEFORE the change: the old deal, the old minigrids and the old book. The
  * restart check then placed the old book again next to the half placed new
- * one — grid sells for more base than the deal held, safety orders at the old
+ * one — grid sells for more base than the deal held, DCA orders at the old
  * size — and nothing ever corrected it.
  *
  * A change now writes `comboFundsRebuild` before its order is sent (before a

@@ -3,9 +3,9 @@ process.env.NODE_ENV = 'testing'
 /**
  * A cancel the venue refuses as transient (rate limit, temporary lockout)
  * while a deal closes must be sent again once the hold lifts, so a closed
- * deal does not leave its safety / take-profit orders live on the venue.
+ * deal does not leave its DCA / take-profit orders live on the venue.
  *
- * Kraken ETHEUR: the take profit filled, both safety-order cancels were
+ * Kraken ETHEUR: the take profit filled, both DCA-order cancels were
  * answered `EGeneral:Temporary lockout (balancer held this key off for another
  * 405s …)`, the deal closed, and both orders stayed NEW on the venue with
  * nothing managing them.
@@ -137,7 +137,7 @@ describe('closed-deal cancel refused as transient (spec 178)', () => {
     Helper = createRequire(__filename)('./dcaHelper').default()
   })
 
-  it('§4.1–§4.4 deal 6ad206d8: both lockout-refused safety orders are cancelled after the hold', async () => {
+  it('§4.1–§4.4 deal 6ad206d8: both lockout-refused DCA orders are cancelled after the hold', async () => {
     const { b, rec } = bot((o, n) => (n === 0 ? bad(LOCKOUT) : cancelled(o)), Helper.prototype)
     const a = so('D-RO-Nbfxyfm9q5r0e', 'OYHLTP-RN3V5-RUNZ4X', '2059.39', '0.2097')
     const c = so('D-RO-pofpeHpz7Yd2m', 'ONR4GJ-XV7UB-JR7M3Z', '2024.15', '0.2986')

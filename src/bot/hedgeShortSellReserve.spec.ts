@@ -245,7 +245,7 @@ describe('spot hedge short leg keeps the long leg coins (core spec 261)', () => 
       const { bot, rec } = shortLeg()
       expect(await bot.hedgeShortLegReserveApplies()).to.equal(true)
       await bot.sendOrderToExchange(order({ origQty: '0.07' }))
-      // The prod case after deploy: 0.07 SOXS safety sell, 0 SOXS beyond
+      // The prod case after deploy: 0.07 SOXS DCA sell, 0 SOXS beyond
       // the long's 1.66 free on the venue.
       expect(rec.open).to.have.length(1)
       const r2 = shortLeg({ free: 1.66 })
@@ -318,7 +318,7 @@ describe('spot hedge short leg keeps the long leg coins (core spec 261)', () => 
   })
 
   describe('§3.3 the short leg sells at the order site', () => {
-    it('a safety sell only the long leg coins cover is refused before the venue', async () => {
+    it('a DCA sell only the long leg coins cover is refused before the venue', async () => {
       const { bot, rec } = shortLeg()
       await bot.sendOrderToExchange(order())
       expect(rec.open, 'nothing reaches the venue').to.deep.equal([])
@@ -364,7 +364,7 @@ describe('spot hedge short leg keeps the long leg coins (core spec 261)', () => 
   })
 
   describe('§3.4 the new-deal balance gate', () => {
-    /** A short leg whose deal sells 0.5 base + 0.5 in safety orders. */
+    /** A short leg whose deal sells 0.5 base + 0.5 in DCA orders. */
     const gate = (o: Opts = {}) => {
       const { bot } = shortLeg(o)
       bot.getAggregatedSettings = async () => ({
@@ -403,10 +403,10 @@ describe('spot hedge short leg keeps the long leg coins (core spec 261)', () => 
     })
   })
 
-  // A deal opening sends its base sell and every safety sell in one burst.
+  // A deal opening sends its base sell and every DCA sell in one burst.
   // Each one fit the spare on its own, read against one stored balance, so
   // together they spent the long leg coins (the prod FORM case: base 37.2 +
-  // 5 safety sells of ~35 against 63 spare, all six placed).
+  // 5 DCA sells of ~35 against 63 spare, all six placed).
   describe('§3.7 sells placed together share the spare', () => {
     const SPARE = 63
     const HELD = 160.9
@@ -512,8 +512,8 @@ describe('spot hedge short leg keeps the long leg coins (core spec 261)', () => 
   })
 
   // The prod case: a short deal of MUUB with 1.68 spare beyond the 5.48 the
-  // long holds. Its base and three safety sells went out one after another and
-  // all four were accepted (2.02); hours later two re-placed safety sells were
+  // long holds. Its base and three DCA sells went out one after another and
+  // all four were accepted (2.02); hours later two re-placed DCA sells were
   // accepted again while the account had nothing spare.
   describe('§3.8 the check decides on a balance read from the venue', () => {
     const HELD = 5.48

@@ -2,7 +2,7 @@ import RetryBackoff from './retryBackoff'
 import { riskTierLimit } from './utils'
 
 /**
- * Risk-tier refusal cooldown for safety orders.
+ * Risk-tier refusal cooldown for DCA orders.
  *
  * Bybit (and other derivatives venues) refuse an order that would push the
  * account's position plus resting orders on a contract over its current risk
@@ -14,7 +14,7 @@ import { riskTierLimit } from './utils'
  * pattern.)
  *
  * The refusal is about SIZE, not the symbol: a combo deal's small minigrid
- * orders keep being accepted while its large safety order is refused. And it
+ * orders keep being accepted while its large DCA order is refused. And it
  * does not change on its own in the next few seconds — only when the position
  * shrinks, the user lowers leverage or raises the tier. But nothing gated the
  * next attempt: the refused order's row is dropped, so every ladder rebuild (on
@@ -30,7 +30,7 @@ import { riskTierLimit } from './utils'
  * reduced is re-probed after `minMs`; one that never does settles at one
  * attempt per `maxMs`. Shorter than the compliance / balance windows because
  * the condition is routinely transient (a take-profit or a minigrid sell
- * shrinks the position) and a safety order placed late is a real cost.
+ * shrinks the position) and a DCA order placed late is a real cost.
  */
 
 const backoff = new RetryBackoff({

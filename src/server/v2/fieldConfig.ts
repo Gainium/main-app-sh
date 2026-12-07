@@ -36,7 +36,7 @@ export const DCA_BOT_STANDARD_FIELDS = [
 /**
  * Extended fields for DCA bots - additional useful data
  *
- * Carries the stop loss, the trailing exits and the safety-order ladder, so
+ * Carries the stop loss, the trailing exits and the DCA-order ladder, so
  * that reading a bot, adjusting a few values and creating the adjusted copy is
  * lossless. Each value travels with the boolean that arms it: anything omitted
  * here is silently replaced by `DCA_FORM_DEFAULTS` on the way back in (see
@@ -298,8 +298,8 @@ export const DCA_DEAL_STANDARD_FIELDS = [
  * Extended fields for DCA deals
  *
  * A deal's `settings` is the snapshot of the bot settings taken when it
- * opened, so it uses the bot's own names — the safety order size is
- * `orderSize` and the safety trade count is `ordersCount` (spec 062).
+ * opened, so it uses the bot's own names — the DCA order size is
+ * `orderSize` and the DCA order count is `ordersCount` (spec 062).
  */
 export const DCA_DEAL_EXTENDED_FIELDS = [
   ...DCA_DEAL_STANDARD_FIELDS,

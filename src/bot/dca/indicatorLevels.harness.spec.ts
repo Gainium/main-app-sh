@@ -162,7 +162,7 @@ class FakeBase {
 const loadModule = createRequire(__filename)
 let Helper: any
 
-/** Base order + `filled` safety orders, FILLED. */
+/** Base order + `filled` DCA orders, FILLED. */
 const filledRows = (filled: number): any[] => [
   {
     clientOrderId: 'D-BO-base',
@@ -240,14 +240,14 @@ const buildBot = (botSettings: any, filled: number, dealSettings: any = {}) => {
     async profitBase() {
       return false
     }
-    /** The TP is appended after the safety-order selection this suite pins. */
+    /** The TP is appended after the DCA-order selection this suite pins. */
     async getTPOrder() {
       return []
     }
     getOrderId(prefix: string) {
       return `${prefix}-x`
     }
-    /** Indicator / custom safety orders never rest on the book here. */
+    /** Indicator / custom DCA orders never rest on the book here. */
     async createCurrentDealOrders() {
       return []
     }

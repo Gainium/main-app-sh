@@ -67,8 +67,8 @@ const reduceOrder = (status: string): any => ({
   side: 'SELL',
   reduceFundsId: REDUCE_ID,
 })
-/** A plain resting safety order: never matches an entry. */
-const safetyOrder: any = {
+/** A plain resting DCA order: never matches an entry. */
+const dcaOrder: any = {
   clientOrderId: 'D-RO-level8',
   dealId: DEAL_ID,
   typeOrder: TypeOrderEnum.dealRegular,
@@ -188,7 +188,7 @@ describe('spec 110 — pending add/reduce funds on reload', () => {
     it('§2.1 an entry whose order rests stays standing', () => {
       const r = splitPendingFunds(
         [pendingAdd],
-        [addOrder('NEW'), safetyOrder],
+        [addOrder('NEW'), dcaOrder],
         'addFundsId',
       )
       expect(r.resend).to.deep.equal([])
@@ -206,7 +206,7 @@ describe('spec 110 — pending add/reduce funds on reload', () => {
           .resend,
       ).to.deep.equal([pendingAdd])
       expect(
-        splitPendingFunds([pendingAdd], [safetyOrder], 'addFundsId').resend,
+        splitPendingFunds([pendingAdd], [dcaOrder], 'addFundsId').resend,
       ).to.deep.equal([pendingAdd])
     })
     it('§2.3 a reduce entry matches on reduceFundsId only', () => {
@@ -235,7 +235,7 @@ describe('spec 110 — pending add/reduce funds on reload', () => {
     })
 
     it('§1.1 keep-orders reload with a resting limit add-funds places no second order', async () => {
-      const { bot, fullDeal } = buildBot([addOrder('NEW'), safetyOrder], {
+      const { bot, fullDeal } = buildBot([addOrder('NEW'), dcaOrder], {
         add: [pendingAdd],
       })
       bot.resendPendingFunds(fullDeal)
@@ -245,7 +245,7 @@ describe('spec 110 — pending add/reduce funds on reload', () => {
     })
 
     it('§1.2 the order was cancelled (user start / settings update): it is placed again', async () => {
-      const { bot, fullDeal } = buildBot([addOrder('CANCELED'), safetyOrder], {
+      const { bot, fullDeal } = buildBot([addOrder('CANCELED'), dcaOrder], {
         add: [pendingAdd],
       })
       bot.resendPendingFunds(fullDeal)
@@ -261,7 +261,7 @@ describe('spec 110 — pending add/reduce funds on reload', () => {
 
     it('§1.3 only the missing one of two entries is re-sent', async () => {
       const other = { ...pendingAdd, id: 'other-id', limitPrice: '0.1274' }
-      const { bot, fullDeal } = buildBot([addOrder('NEW'), safetyOrder], {
+      const { bot, fullDeal } = buildBot([addOrder('NEW'), dcaOrder], {
         add: [pendingAdd, other],
       })
       bot.resendPendingFunds(fullDeal)

@@ -5,7 +5,7 @@ process.env.NODE_ENV = 'testing'
  * hedge combo on spot fund themselves.
  *
  * Drives the REAL `placeBaseOrder` hedge branch, `fundHedgeLegEntry`,
- * `startFundedDeal`, `fundAddedSafetyOrders` and `processFilledOrder` of BOTH
+ * `startFundedDeal`, `fundAddedDcaOrders` and `processFilledOrder` of BOTH
  * the DCA helper and the combo helper (stacked on it, as in production), over
  * the REAL ladder, the REAL planner, the REAL `FundingReservation` and the
  * REAL `FundingLock`. No stack, DB, Redis or exchange: one shared fake account
@@ -33,7 +33,7 @@ import {
 const SYMBOL = 'SOLUSDT'
 const PRICE = 100
 
-/** 1 SOL base order, two 1 SOL safety orders 1% apart. */
+/** 1 SOL base order, two 1 SOL DCA orders 1% apart. */
 const LEG: any = {
   startOrderType: 'MARKET',
   orderSizeType: 'base',
@@ -331,7 +331,7 @@ const buildBot = (o: Setup) => {
       return dealId
     }
     async startDeal(order: any) {
-      // Still holding what the safety orders need while they are placed.
+      // Still holding what the DCA orders need while they are placed.
       this.started.push({
         order: { ...order },
         hold: findDeal.deal.fundingHold && { ...findDeal.deal.fundingHold },
@@ -697,7 +697,7 @@ describe('Spec 044 phase 3 — adversarial review pass 3', () => {
       }
 
     it('a buyDiff leg whose 0.02 SOL shortfall was raised to 0.051 opens on a 0.049 fill', async () => {
-      // Safety orders need 0.1 SOL (two 0.05 at the $5 minimum); 0.08 is held.
+      // DCA orders need 0.1 SOL (two 0.05 at the $5 minimum); 0.08 is held.
       const account = newAccount(0.08, 1000)
       const { bot, dealId, findDeal } = buildBot({
         account,
@@ -717,7 +717,7 @@ describe('Spec 044 phase 3 — adversarial review pass 3', () => {
       expect(bot.errors).to.deep.equal([])
       expect(r).to.equal('virtual')
       expect(bot.closed).to.have.length(0)
-      // Held 0.08 + bought 0.049 covers the 0.1 the safety orders need.
+      // Held 0.08 + bought 0.049 covers the 0.1 the DCA orders need.
       expect(findDeal.deal.fundingHold).to.deep.include({
         asset: 'base',
         committed: 0.1,
@@ -736,7 +736,7 @@ describe('Spec 044 phase 3 — adversarial review pass 3', () => {
       bot.getExchangeInfo = async () => KOR
       const trade = planFunding({
         needAsset: 'base',
-        // 2000 KOR of safety orders, 1500 held: a 500 KOR (≈ $0.31) shortfall.
+        // 2000 KOR of DCA orders, 1500 held: a 500 KOR (≈ $0.31) shortfall.
         required: 2000,
         held: 1500,
         price: 0.00062,

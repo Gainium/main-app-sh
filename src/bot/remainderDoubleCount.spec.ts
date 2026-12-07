@@ -71,7 +71,7 @@ const REMAINDER_ROW: any = {
   updateTime: 1789835380588,
 }
 
-const SAFETY_ORDER: any = {
+const DCA_ORDER: any = {
   clientOrderId: 'D-RO-BcI4udnwpAA86vgTXCo20RA60MBc2e',
   dealId: DEAL_ID,
   symbol: 'OP-USDC',
@@ -181,7 +181,7 @@ describe('a merged remainder counted twice in the deal average (spec 060)', () =
       const bot = makeBot([
         MERGED_BASE_ORDER,
         REMAINDER_ROW,
-        SAFETY_ORDER,
+        DCA_ORDER,
         TAKE_PROFIT,
       ])
       const { avg } = await bot.getAvgPrice(DEAL_ID)
@@ -189,19 +189,19 @@ describe('a merged remainder counted twice in the deal average (spec 060)', () =
     })
 
     it('no longer returns the average this deal actually stored', async () => {
-      const bot = makeBot([MERGED_BASE_ORDER, REMAINDER_ROW, SAFETY_ORDER])
+      const bot = makeBot([MERGED_BASE_ORDER, REMAINDER_ROW, DCA_ORDER])
       const { avg } = await bot.getAvgPrice(DEAL_ID)
       expect(avg).to.not.equal(STORED_AVG_PRICE)
     })
 
     it('is unchanged on a deal that never sent a remainder', async () => {
-      const bot = makeBot([MERGED_BASE_ORDER, SAFETY_ORDER, TAKE_PROFIT])
+      const bot = makeBot([MERGED_BASE_ORDER, DCA_ORDER, TAKE_PROFIT])
       const { avg } = await bot.getAvgPrice(DEAL_ID)
       expect(avg).to.equal(CORRECT_AVG_PRICE)
     })
 
     it('§5 carries the same correction into `display` when no deal is loaded', async () => {
-      const bot = makeBot([MERGED_BASE_ORDER, REMAINDER_ROW, SAFETY_ORDER])
+      const bot = makeBot([MERGED_BASE_ORDER, REMAINDER_ROW, DCA_ORDER])
       const { display } = await bot.getAvgPrice(DEAL_ID)
       expect(display).to.equal(CORRECT_AVG_PRICE)
     })
@@ -210,17 +210,17 @@ describe('a merged remainder counted twice in the deal average (spec 060)', () =
   describe('§4.2 futures', () => {
     it('does not fold the remainder into the position a second time', async () => {
       const withBr = makeBot(
-        [MERGED_BASE_ORDER, REMAINDER_ROW, SAFETY_ORDER],
+        [MERGED_BASE_ORDER, REMAINDER_ROW, DCA_ORDER],
         true,
       )
-      const withoutBr = makeBot([MERGED_BASE_ORDER, SAFETY_ORDER], true)
+      const withoutBr = makeBot([MERGED_BASE_ORDER, DCA_ORDER], true)
       const a = await withBr.getAvgPrice(DEAL_ID)
       const b = await withoutBr.getAvgPrice(DEAL_ID)
       expect(a.avg).to.equal(b.avg)
     })
 
     it('reaches the entry average, not one pulled toward the market fill', async () => {
-      const bot = makeBot([MERGED_BASE_ORDER, REMAINDER_ROW, SAFETY_ORDER], true)
+      const bot = makeBot([MERGED_BASE_ORDER, REMAINDER_ROW, DCA_ORDER], true)
       const { avg } = await bot.getAvgPrice(DEAL_ID)
       // `calculateAbstractPosition` rounds to `priceAssetPrecision` per step.
       expect(avg).to.equal(
@@ -231,10 +231,10 @@ describe('a merged remainder counted twice in the deal average (spec 060)', () =
 
   describe('§4.3 `rebalance` stays in the fold', () => {
     it('spot counts a balance-diff correction — it has no parent to duplicate', async () => {
-      const without = makeBot([MERGED_BASE_ORDER, SAFETY_ORDER])
+      const without = makeBot([MERGED_BASE_ORDER, DCA_ORDER])
       const withRebalance = makeBot([
         MERGED_BASE_ORDER,
-        SAFETY_ORDER,
+        DCA_ORDER,
         REBALANCE_ROW,
       ])
       const a = await without.getAvgPrice(DEAL_ID)
@@ -247,9 +247,9 @@ describe('a merged remainder counted twice in the deal average (spec 060)', () =
     })
 
     it('futures counts it too', async () => {
-      const without = makeBot([MERGED_BASE_ORDER, SAFETY_ORDER], true)
+      const without = makeBot([MERGED_BASE_ORDER, DCA_ORDER], true)
       const withRebalance = makeBot(
-        [MERGED_BASE_ORDER, SAFETY_ORDER, REBALANCE_ROW],
+        [MERGED_BASE_ORDER, DCA_ORDER, REBALANCE_ROW],
         true,
       )
       const a = await without.getAvgPrice(DEAL_ID)

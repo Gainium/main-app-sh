@@ -1,7 +1,7 @@
 process.env.NODE_ENV = 'testing'
 
 /**
- * A non-opening order (a grid level, a DCA safety order) that the Binance
+ * A non-opening order (a grid level, a DCA order) that the Binance
  * Futures Quantitative Rules pre-send gate soft-skips, and whose deferred
  * retry is then given up on, must not stay behind as a resting order.
  *

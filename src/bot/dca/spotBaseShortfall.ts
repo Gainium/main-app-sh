@@ -79,5 +79,5 @@ export const spotShortfallHeldMessage = ({
   (hedge
     ? `The short side of this hedge bot sells the same coin from the same account, and part of this coin was sold by it or moved outside the bot, so this deal is short by ${+(remaining - total).toPrecision(12)} ${asset} and its take profit cannot be placed. `
     : `Part of this coin was sold or moved outside the bot, so its take profit cannot be placed. `) +
-  `New take-profit and safety orders for this deal are paused; its stop loss and manual close still work. ` +
+  `New take-profit and DCA orders for this deal are paused; its stop loss and manual close still work. ` +
   `The deal resumes on its own once the account holds the deal's amount again, or close it manually.`

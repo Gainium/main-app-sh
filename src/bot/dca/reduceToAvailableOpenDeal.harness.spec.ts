@@ -27,7 +27,7 @@ const USER_ID = '000000000000000000000477'
 const PAIR = 'SYN-USDT'
 const PAIR_2 = 'ALT-USDT'
 const PRICE = 2
-/** Base order 100 USDT → 50 SYN at 2; no safety orders in this fixture. */
+/** Base order 100 USDT → 50 SYN at 2; no DCA orders in this fixture. */
 const REQUIRED = 100
 const AVAILABLE = 60
 

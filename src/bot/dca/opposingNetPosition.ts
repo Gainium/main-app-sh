@@ -169,17 +169,17 @@ export const opposingUnreadableRefusal = (params: {
   return `Not opening a ${side} deal on ${symbol} yet: the exchange position could not be read, and this one-way futures account also runs a ${other} bot on it, so the deal could trade against that bot's position. Trying again in ${OPPOSING_POSITION_RETRY_MS / 1000} s.`
 }
 
-/** Spec 285 §4.1.2: the warning for held safety orders. */
-export const safetyOrderHeldMessage = (params: {
+/** Spec 285 §4.1.2: the warning for held DCA orders. */
+export const dcaOrderHeldMessage = (params: {
   symbol: string
   side: NetSide
   hold: Extract<OpposingHold, { hold: true }>
   holder?: OpposingDealHolder | null
 }): string => {
   const { symbol, side, hold, holder } = params
-  const retry = `Safety orders are held and retried every ${OPPOSING_POSITION_RETRY_MS / 1000} s.`
+  const retry = `DCA orders are held and retried every ${OPPOSING_POSITION_RETRY_MS / 1000} s.`
   if (hold.why === 'unreadable') {
-    return `${side} safety order on ${symbol} not placed: the exchange position could not be read, and this one-way futures account also runs a ${side === 'LONG' ? 'SHORT' : 'LONG'} bot on it. ${retry}`
+    return `${side} DCA order on ${symbol} not placed: the exchange position could not be read, and this one-way futures account also runs a ${side === 'LONG' ? 'SHORT' : 'LONG'} bot on it. ${retry}`
   }
   if (hold.why === 'deal') {
     const deal = holder
@@ -188,10 +188,10 @@ export const safetyOrderHeldMessage = (params: {
           holder,
         )
       : `an open ${hold.heldSide} deal on it`
-    return `${side} safety order on ${symbol} not placed: this one-way futures account has ${deal}, and both share one net position on the exchange, so adding to the ${side} side would only net against it. ${retry} Close one of the two directions, or enable hedge mode on the exchange account.`
+    return `${side} DCA order on ${symbol} not placed: this one-way futures account has ${deal}, and both share one net position on the exchange, so adding to the ${side} side would only net against it. ${retry} Close one of the two directions, or enable hedge mode on the exchange account.`
   }
   const owner = holder
     ? ` It belongs to open deal ${holder.dealId}${holder.botName ? ` on bot "${holder.botName}"` : ''}.`
     : ''
-  return `${side} safety order on ${symbol} not placed: this one-way futures account holds a ${hold.heldSide} position on it, and both share one net position on the exchange, so the order would only reduce that position.${owner} ${retry} Close one of the two directions, or enable hedge mode on the exchange account.`
+  return `${side} DCA order on ${symbol} not placed: this one-way futures account holds a ${hold.heldSide} position on it, and both share one net position on the exchange, so the order would only reduce that position.${owner} ${retry} Close one of the two directions, or enable hedge mode on the exchange account.`
 }

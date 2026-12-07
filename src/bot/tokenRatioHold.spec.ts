@@ -50,7 +50,7 @@ describe('tokenRatioHold (spec 296)', () => {
   })
 
   it('§3.2 a crash that the bot averaged into is still not held (buys are subtracted)', () => {
-    // 1000 at baseline, safety orders bought 9000 more on the way down.
+    // 1000 at baseline, DCA orders bought 9000 more on the way down.
     const v = tokenRatioVerdict({
       avgPrice: 0.05,
       price: 0.01,

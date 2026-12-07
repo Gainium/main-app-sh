@@ -603,7 +603,7 @@ describe('spec 126 — REST bot update replaces indicators', () => {
     })
   })
 
-  describe('§2.8 safety-order indicators', () => {
+  describe('§2.8 DCA-order indicators', () => {
     const soIndicator = (uuid: string, minPercFromLast = '1.5') =>
       ({
         type: IndicatorEnum.rsi,
@@ -627,7 +627,7 @@ describe('spec 126 — REST bot update replaces indicators', () => {
         indicatorGroups: [soGroup],
       }) as unknown as DCABotSettings
 
-    it('replaces the safety-order indicators of a bot already on them, keeping minPercFromLast', () => {
+    it('replaces the DCA-order indicators of a bot already on them, keeping minPercFromLast', () => {
       const r = applyIndicatorSettingsUpdate(soBot(), {
         indicators: [soIndicator('new', '2.5')],
       })

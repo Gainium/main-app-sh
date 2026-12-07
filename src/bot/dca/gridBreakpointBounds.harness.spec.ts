@@ -10,7 +10,7 @@ process.env.NODE_ENV = 'testing'
  *
  * The fixture is the recorded deal: Kraken 0G/USD (tick 0.001), a 1% ladder
  * started at 0.315, raised to 35 levels. A one-second wick to 0.002 during a
- * burst of five safety-order fills stored `{0.258→0.002}` and `{0.255→0.002}`.
+ * burst of five DCA-order fills stored `{0.258→0.002}` and `{0.255→0.002}`.
  */
 import { describe, it, before } from 'mocha'
 import { expect } from 'chai'

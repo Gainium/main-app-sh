@@ -242,7 +242,7 @@ const makeLedgerBot = (deal: any) => {
     updateUsage() {}
     updateDealLastPrices() {}
     updateAssets() {}
-    sendSafetyOrderFilledAlert() {}
+    sendDcaOrderFilledAlert() {}
     handleLog() {}
     handleDebug() {}
     handleWarn() {}
@@ -267,7 +267,7 @@ describe('writes that must survive a saveDeal copy', () => {
     Helper = Helper ?? loadModule('../dcaHelper').default(FakeBase as any)
   })
 
-  it('a safety-order fill resets bestPrice on the live deal', async () => {
+  it('a DCA-order fill resets bestPrice on the live deal', async () => {
     const bot = makeLedgerBot(ledgerDeal())
     await bot.updateDeal(BOT_ID, {
       dealId: DEAL_ID,
@@ -361,7 +361,7 @@ describe('more writes that must survive a saveDeal copy', () => {
     expect(balancesFrom[0]?.deal.funds).to.have.length(1)
   })
 
-  it('a safety-order fill does not un-arm a stop loss armed meanwhile', async () => {
+  it('a DCA-order fill does not un-arm a stop loss armed meanwhile', async () => {
     const bot = makeLedgerBot(ledgerDeal())
     bot.getAvgPrice = async () => {
       // triggerStopLoss arms a close on the live entry during the fill.

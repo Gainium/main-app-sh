@@ -140,9 +140,9 @@ npm run indicators     # Technical indicators service
 ### Bot Types and Strategies
 
 #### 1. DCA (Dollar Cost Averaging) Bots
-- **Purpose**: Gradual position building with safety orders
+- **Purpose**: Gradual position building with DCA orders
 - **Worker Script**: `npm run bots:dca`
-- **Key Features**: Safety orders, take profit levels, custom indicators
+- **Key Features**: DCA orders, take profit levels, custom indicators
 - **File Structure**: `src/bot/dca/`
 
 #### 2. Grid Trading Bots

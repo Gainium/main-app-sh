@@ -336,7 +336,7 @@ describe('one-way futures: a base order is not re-sent against an opposite deal'
       }
     })
 
-    it('by default (bot start, safety-order hold) only `open` deals, as before', async () => {
+    it('by default (bot start, DCA-order hold) only `open` deals, as before', async () => {
       const queries = capture()
       await holderOf().findOpposingDealHolder(SYMBOL, StrategyEnum.short)
       for (const q of queries) expect(q.status).to.equal(DCADealStatusEnum.open)

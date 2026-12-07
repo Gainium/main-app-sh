@@ -455,7 +455,7 @@ describe('combo add / reduce funds through the engine (spec 047)', () => {
     expect(deal.funds).to.have.length(1)
     expect(deal.funds[0].qty).to.equal(4.1795)
     expect(deal.fundsScale[0].k).to.be.closeTo(1.5, 1e-4)
-    // Invariant: the funds fill is not a safety order.
+    // Invariant: the funds fill is not a DCA order.
     expect(deal.levels).to.deep.equal(levelsBefore)
     expect(bot.getMinigridByDealId({ dealId: DEAL_ID })).to.have.length(
       minigridsBefore,
@@ -1617,10 +1617,10 @@ describe('combo add funds: restart in the middle of the book rebuild (spec 047 ย
     // The fill handled again (its order looked unprocessed to the new worker).
     await r.createMinigrid(r.getDeal(DEAL_ID).deal, so2, false)
     expect(r.minigridCreates).to.equal(0)
-    const forSo2 = r
+    const forDca2 = r
       .getMinigridByDealId({ dealId: DEAL_ID })
       .filter((m: any) => m.schema.dcaOrderId === 'so2')
-    expect(forSo2).to.have.length(1)
+    expect(forDca2).to.have.length(1)
   })
 
   it('ยง2.3.9 two open minigrids already stored for one rung: the copy with no resting order and no trade is closed on load', async () => {
@@ -1652,10 +1652,10 @@ describe('combo add funds: restart in the middle of the book rebuild (spec 047 ย
     const { r, rows } = await restartOn(bot, db, snapshot)
     await r.loadOrders()
     rows.length = 0
-    const forSo2 = r
+    const forDca2 = r
       .getMinigridByDealId({ dealId: DEAL_ID })
       .filter((m: any) => m.schema.dcaOrderId === 'so2')
-    expect(forSo2.map((m: any) => `${m.schema._id}`)).to.deep.equal(['mg-dup'])
+    expect(forDca2.map((m: any) => `${m.schema._id}`)).to.deep.equal(['mg-dup'])
     expect(db.minigrids.get(`${first.schema._id}`).status).to.equal('closed')
     expect(db.minigrids.get('mg-dup').status).to.not.equal('closed')
   })
@@ -1830,7 +1830,7 @@ describe('combo add funds: restart in the middle of the book rebuild (spec 047 ย
     expect(db.deal.comboFundsRequest).to.equal(null)
   })
 
-  it('a funds order reported without its funds id is booked as the marked change, never as a safety level', async () => {
+  it('a funds order reported without its funds id is booked as the marked change, never as a DCA level', async () => {
     const { bot } = await restingBook()
     bot.processedFilled = new Map()
     bot.lastFilledOrderMap = new Map()
@@ -2193,7 +2193,7 @@ describe('spec 279: a Kraken Futures partial liquidation booked through the comb
 
   describe('booked late, after the deal bought again (F1488)', () => {
     // A Kraken ONDO long as recorded on prod (synthetic ids): 120 held when
-    // the venue liquidated 120 at 0.3254375, then six safety orders (118)
+    // the venue liquidated 120 at 0.3254375, then six DCA orders (118)
     // filled before the sweep booked it. The deal's average by then: 0.2913.
     const T0 = 1_794_640_777_000
     const T1 = 1_794_640_867_352

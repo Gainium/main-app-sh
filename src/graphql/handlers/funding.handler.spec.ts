@@ -36,8 +36,8 @@ const legs = (over: any[] = [{}, {}]) => [
     side: 'LONG',
     action: 'sellDiff',
     baseOrderQty: 1,
-    safetyQty: 2,
-    safetyQuote: 200,
+    dcaQty: 2,
+    dcaQuote: 200,
     useDca: true,
     ...over[0],
   },
@@ -45,8 +45,8 @@ const legs = (over: any[] = [{}, {}]) => [
     side: 'SHORT',
     action: 'buyDiff',
     baseOrderQty: 1,
-    safetyQty: 2,
-    safetyQuote: 200,
+    dcaQty: 2,
+    dcaQuote: 200,
     useDca: true,
     ...over[1],
   },
@@ -131,7 +131,7 @@ describe('previewHedgeFunding (main-app spec 044 §8)', () => {
       needAsset: 'SOL',
       reservedForEntry: 100,
     })
-    // Its quote covers base order + safety orders in either order: no
+    // Its quote covers base order + DCA orders in either order: no
     // funding trade, a real base order on held funds.
     expect(long).to.deep.include({
       side: 'LONG',
@@ -154,7 +154,7 @@ describe('previewHedgeFunding (main-app spec 044 §8)', () => {
     reserved = { quote: 0, base: 0 }
     const r: any = await previewHedgeFunding(
       user,
-      input(legs([{}, { comboGridLevel: 5, safetyLevels: 2 }])),
+      input(legs([{}, { comboGridLevel: 5, dcaLevels: 2 }])),
     )
     const short = r.data.legs.find((l: any) => l.side === 'SHORT')
     // 2 + 2 levels × 0.001 step × gridLevel 5
@@ -223,7 +223,7 @@ describe('previewHedgeFunding (main-app spec 044 §8)', () => {
         pair: 'SOLUSDT',
         mode: 'auto',
         baseOrderQty: 1,
-        safetyQty: 2,
+        dcaQty: 2,
         price: 100,
       })
       expect(single.status).to.equal(StatusEnum.notok)

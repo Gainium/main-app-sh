@@ -5,7 +5,7 @@ process.env.NODE_ENV = 'testing'
  * hedge combo on spot fund themselves.
  *
  * Drives the REAL `placeBaseOrder` hedge branch, `fundHedgeLegEntry`,
- * `startFundedDeal`, `fundAddedSafetyOrders` and `processFilledOrder` of BOTH
+ * `startFundedDeal`, `fundAddedDcaOrders` and `processFilledOrder` of BOTH
  * the DCA helper and the combo helper (stacked on it, as in production), over
  * the REAL ladder, the REAL planner, the REAL `FundingReservation` and the
  * REAL `FundingLock`. No stack, DB, Redis or exchange: one shared fake account
@@ -32,7 +32,7 @@ import {
 const SYMBOL = 'SOLUSDT'
 const PRICE = 100
 
-/** 1 SOL base order, two 1 SOL safety orders 1% apart. */
+/** 1 SOL base order, two 1 SOL DCA orders 1% apart. */
 const LEG: any = {
   startOrderType: 'MARKET',
   orderSizeType: 'base',
@@ -318,7 +318,7 @@ const buildBot = (o: Setup) => {
       return dealId
     }
     async startDeal(order: any) {
-      // Still holding what the safety orders need while they are placed.
+      // Still holding what the DCA orders need while they are placed.
       this.started.push({
         order: { ...order },
         pending: findDeal.deal.botFunding?.pendingOrders,
@@ -484,13 +484,13 @@ describe('Spec 044 phase 3 — adversarial review (engine)', () => {
   // cannot release anything. The expectation drops its "+ 1": under
   // coordinator decision 1 the unrested level's 1 SOL IS in `r.base` (the
   // short's `fundingHold`), so adding it again double-counted it.
-  it('short safety orders not rested at startDeal (activeOrdersCount < ordersCount) keep their hold, and the long leg cannot back its entry with that base', async () => {
+  it('short DCA orders not rested at startDeal (activeOrdersCount < ordersCount) keep their hold, and the long leg cannot back its entry with that base', async () => {
     const account = newAccount(0, 1000)
     const short = buildBot({
       account,
       settings: { activeOrdersCount: 1 },
     })
-    // startDeal rests only `activeOrdersCount` (1 of 2) safety sells: 1 SOL
+    // startDeal rests only `activeOrdersCount` (1 of 2) DCA sells: 1 SOL
     // moves to the book; the second level's 1 SOL stays free until a level fills.
     short.bot.startDeal = async () => {
       account.base -= 1
@@ -514,7 +514,7 @@ describe('Spec 044 phase 3 — adversarial review (engine)', () => {
       ActionsEnum.sellDiff,
     )
     // Free base must still cover what is reserved, which includes the
-    // short's unrested second safety sell (1 SOL).
+    // short's unrested second DCA sell (1 SOL).
     const r = account.reserved()
     expect(r.base).to.be.gte(1)
     expect(account.base + 1e-9).to.be.gte(r.base)
@@ -579,7 +579,7 @@ describe('Spec 044 phase 3 — adversarial review (engine)', () => {
     it('control: with the lock available, cutting a phase-2 funded short to 1 level needs no trade and applies', async () => {
       const { bot, findDeal, dealId } = funded(newAccount(0, 1000))
       expect(
-        await bot.fundAddedSafetyOrders(findDeal, dealId, { ordersCount: 1 }),
+        await bot.fundAddedDcaOrders(findDeal, dealId, { ordersCount: 1 }),
       ).to.equal(true)
       expect(bot.sent).to.have.length(0)
     })
@@ -589,7 +589,7 @@ describe('Spec 044 phase 3 — adversarial review (engine)', () => {
       try {
         const { bot, findDeal, dealId } = funded(newAccount(0, 1000))
         expect(
-          await bot.fundAddedSafetyOrders(findDeal, dealId, {
+          await bot.fundAddedDcaOrders(findDeal, dealId, {
             ordersCount: 1,
           }),
         ).to.equal(true)

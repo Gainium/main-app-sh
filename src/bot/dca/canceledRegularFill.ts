@@ -2,7 +2,7 @@ import { DCADealStatusEnum, TypeOrderEnum } from '../../../types'
 import { executedFillQty, type ExecutableOrderRow } from './executedFill'
 
 /**
- * A safety order or an add-funds order (`dealRegular`) that ended CANCELED
+ * A DCA order or an add-funds order (`dealRegular`) that ended CANCELED
  * with part of it executed. Spec `216`.
  *
  * The part that executed is a position the account holds. `processCanceledOrder`

@@ -64,7 +64,7 @@ class FakeBase {
 const loadModule = createRequire(__filename)
 let Helper: any
 
-/** An open deal on `symbol` that has filled `filled` safety orders. */
+/** An open deal on `symbol` that has filled `filled` DCA orders. */
 const deal = (symbol: string, filled: number) => ({
   deal: {
     _id: `deal-${symbol}`,

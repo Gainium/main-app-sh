@@ -253,7 +253,7 @@ describe('restart deal vs the not-enough-balance cooldown (spec 150)', () => {
     )
   })
 
-  // Spec 338. A close has its own guard: refused grid and safety orders of the
+  // Spec 338. A close has its own guard: refused grid and DCA orders of the
   // same pair and side never stand in its way.
   const CLOSE_KEY = `${KEY}@close`
   const CLOSE_COOLDOWN = `nb:cd:${BOT_ID}:${CLOSE_KEY}`

@@ -335,7 +335,7 @@ describe('a flat combo deal re-sending refused grid buy-backs (spec 175)', () =>
       await refuse(bot, gridOrder('SELL'))
       expect(bot.probes).to.equal(0)
     })
-    it('for a safety order', async () => {
+    it('for a DCA order', async () => {
       const { bot } = buildBot()
       await refuse(bot, gridOrder('BUY', TypeOrderEnum.dealRegular))
       expect(bot.probes).to.equal(0)

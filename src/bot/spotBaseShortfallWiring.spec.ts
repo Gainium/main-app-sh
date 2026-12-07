@@ -321,7 +321,7 @@ describe('spec 298 — spot close refused, account holds less than the deal', ()
     expect(rec.fillReads).to.equal(0)
   })
   describe('#1999 — a spot hedge LONG leg whose coins its SHORT leg sold', () => {
-    /** The SHORT leg's own safety sells: bot orders, so never outside evidence. */
+    /** The SHORT leg's own DCA sells: bot orders, so never outside evidence. */
     const shortLegSells = [
       outsideSell(20, 5, { clientOrderId: 'x-BKSVA3NTD-RO-a' }),
       outsideSell(14.35, 6, { clientOrderId: 'x-BKSVA3NTD-RO-b' }),

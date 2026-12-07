@@ -3,7 +3,7 @@ process.env.NODE_ENV = 'testing'
 /**
  * Spec 296 §4 — the hold reaches the four places that trade an open deal:
  * order placement, the missing-TP re-send, automatic closes and the
- * DCA-by-market safety order. A manual or API close still runs, and a crash
+ * DCA-by-market DCA order. A manual or API close still runs, and a crash
  * with an unchanged balance trades exactly as before.
  *
  * Run: `npm test` (mocha) from core/. No network or DB: drives the real
@@ -263,9 +263,9 @@ describe('spec 296 — token ratio hold wiring', () => {
     expect(rec.closeReached).to.deep.equal([DCACloseTriggerEnum.sl])
   })
 
-  it('§4.4 no DCA-by-market safety order into a held pair', async () => {
+  it('§4.4 no DCA-by-market DCA order into a held pair', async () => {
     const { b, rec } = split()
-    b.holdSafetyOrderAgainstOpposingPosition = async () => false
+    b.holdDcaOrderAgainstOpposingPosition = async () => false
     Object.defineProperty(b, 'isLong', { get: () => true })
     let marketSent = 0
     b.getExchangeInfo = async () => {

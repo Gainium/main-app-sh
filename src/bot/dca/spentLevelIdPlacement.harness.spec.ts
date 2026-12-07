@@ -1,7 +1,7 @@
 process.env.NODE_ENV = 'testing'
 
 /**
- * A safety-order level whose order the venue cancelled must be re-placed under
+ * A DCA-order level whose order the venue cancelled must be re-placed under
  * an id the venue has never seen, and a level that already has a live or
  * FILLED replacement must not be placed again.
  *
@@ -199,7 +199,7 @@ const place = (bot: any, grids: any[]) =>
     cancel: [],
   })
 
-describe('a cancelled safety-order level is never re-sent under a spent id (spec 161)', () => {
+describe('a cancelled DCA-order level is never re-sent under a spent id (spec 161)', () => {
   before(function () {
     // One ts-node compile of a 25k-line module.
     this.timeout(180000)

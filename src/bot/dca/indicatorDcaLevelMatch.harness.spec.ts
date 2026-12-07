@@ -12,7 +12,7 @@ process.env.NODE_ENV = 'testing'
  *   D-BO-fDllGjO…   dealStart    FILLED  0.198 @ 101.58
  *   D-ROA-8V0Wnw…   dealRegular  FILLED  0.098 @ 101.53   addFundsId ac5fd9fc-…
  *
- *   levels 1/4 -> 2/4 across that one addition, with NO safety order consumed.
+ *   levels 1/4 -> 2/4 across that one addition, with NO DCA order consumed.
  *
  * Signal 1 arrives as `index` 0 and tests `levels.complete === 1`; signal 2 as
  * `index` 1 and tests `=== 2`. So the addition alone hands the deal to the
@@ -251,7 +251,7 @@ describe('indicator DCA level match after add funds (spec 032)', () => {
       expect(await fireSignal(deal(), 1)).to.deep.equal([])
     })
 
-    it('after one safety fill it answers signal 2 with level 2', async () => {
+    it('after one DCA fill it answers signal 2 with level 2', async () => {
       const d = deal({ levels: { all: 4, complete: 2 } })
       expect(await fireSignal(d, 1)).to.deep.equal([2])
       expect(
@@ -296,7 +296,7 @@ describe('indicator DCA level match after add funds (spec 032)', () => {
       expect(await fireSignal(d, 2)).to.deep.equal([])
     })
 
-    it('an addition on top of a real safety fill lands on signal 2', async () => {
+    it('an addition on top of a real DCA fill lands on signal 2', async () => {
       const d = deal({
         levels: { all: 4, complete: 3 },
         funds: [{ price: 101.53, qty: 0.098 }],

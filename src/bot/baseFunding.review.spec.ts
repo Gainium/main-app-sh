@@ -18,16 +18,16 @@ const SHORT = {
   isLong: false,
   action: ActionsEnum.buyDiff,
   baseOrderQty: 1,
-  safetyQty: 2,
-  safetyQuote: 0,
+  dcaQty: 2,
+  dcaQuote: 0,
   useDca: true,
 }
 const LONG = {
   isLong: true,
   action: ActionsEnum.sellDiff,
   baseOrderQty: 1,
-  safetyQty: 0,
-  safetyQuote: 197,
+  dcaQty: 0,
+  dcaQuote: 197,
   useDca: true,
 }
 
@@ -114,7 +114,7 @@ describe('Spec 044 phase 3 — adversarial review (planner)', () => {
       const planned = planHedgeFundingJointly({
         legs: [
           { ...LONG, action: actL, baseOrderQty: +(rnd() * 2).toFixed(3) },
-          { ...SHORT, action: actS, safetyQty: +(rnd() * 3).toFixed(3) },
+          { ...SHORT, action: actS, dcaQty: +(rnd() * 3).toFixed(3) },
         ],
         freeBase,
         freeQuote,

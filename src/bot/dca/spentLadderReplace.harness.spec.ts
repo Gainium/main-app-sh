@@ -1,12 +1,12 @@
 process.env.NODE_ENV = 'testing'
 
 /**
- * End-to-end check for spec `115` — once every configured safety order of a
+ * End-to-end check for spec `115` — once every configured DCA order of a
  * DCA deal has filled, rebuilding the deal's orders (a deal-settings edit)
- * must not place a safety order again.
+ * must not place a DCA order again.
  *
  * Shape of the reproduction (prod, 2026-09-27): a SHORT spot deal, TIA-USDT,
- * `ordersCount: 6`, all six safety sells FILLED, the last at 0.4925. The user
+ * `ordersCount: 6`, all six DCA sells FILLED, the last at 0.4925. The user
  * edited the deal's TP; `updateDealSettings` rebuilt the ladder, which put
  * level 6 one tick away at 0.4926, and ran `createCurrentDealOrders @ 0.4925`
  * (the deal's `lastPrice`). With `left === 0` the method took its "no count"
@@ -105,7 +105,7 @@ const initialOrders = (f: Fixture): any[] =>
     dcaLevel: i + 1,
   }))
 
-/** The base order plus the first `filled` safety orders, FILLED. */
+/** The base order plus the first `filled` DCA orders, FILLED. */
 const filledRows = (f: Fixture, filled: number): any[] => [
   {
     clientOrderId: 'D-BO-base',
@@ -208,7 +208,7 @@ const buildBot = (f: Fixture, filled: number) => {
     async getLatestPrice() {
       return f.lastPrice
     }
-    /** The TP is appended after the safety-order selection this suite pins. */
+    /** The TP is appended after the DCA-order selection this suite pins. */
     async getTPOrder() {
       return []
     }
@@ -245,7 +245,7 @@ const buildBot = (f: Fixture, filled: number) => {
   return new TestBot()
 }
 
-const currentSafetyPrices = async (f: Fixture, filled: number) => {
+const currentDcaPrices = async (f: Fixture, filled: number) => {
   const bot: any = buildBot(f, filled)
   const current = await bot.createCurrentDealOrders(
     f.symbol,
@@ -274,11 +274,11 @@ describe('a spent DCA ladder is not placed again (spec 115)', () => {
     ['LONG', LONG],
   ] as const) {
     describe(name, () => {
-      it('§1.1 all levels FILLED: createCurrentDealOrders keeps no safety order', async () => {
-        expect(await currentSafetyPrices(f, 6)).to.deep.equal([])
+      it('§1.1 all levels FILLED: createCurrentDealOrders keeps no DCA order', async () => {
+        expect(await currentDcaPrices(f, 6)).to.deep.equal([])
       })
 
-      it('§1.1 all levels FILLED: updateDealSettings({tpPerc, trailingTp}) places no safety order', async () => {
+      it('§1.1 all levels FILLED: updateDealSettings({tpPerc, trailingTp}) places no DCA order', async () => {
         const bot: any = buildBot(f, 6)
         await bot.updateDealSettings(DEAL_ID, {
           tpPerc: '25',
@@ -295,7 +295,7 @@ describe('a spent DCA ladder is not placed again (spec 115)', () => {
 
       it('§4.2 control: one level unfilled is still placed', async () => {
         const f5 = { ...f, lastPrice: f.fills[4] }
-        expect(await currentSafetyPrices(f5, 5)).to.deep.equal([
+        expect(await currentDcaPrices(f5, 5)).to.deep.equal([
           f.ladder[5].price,
         ])
       })

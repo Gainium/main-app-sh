@@ -2,7 +2,7 @@
  * Spec 347 — the two DCA legs of a Signal Bot, built from one settings block.
  *
  * The user edits one form; the server mirrors it into a long and a short leg
- * and forces everything a Signal Bot must not have (safety orders,
+ * and forces everything a Signal Bot must not have (DCA orders,
  * indicators, timers, cooldowns, several deals per pair). Pure.
  */
 import {
@@ -404,7 +404,7 @@ export function buildSignalLegSettings(
       ? CloseConditionEnum.tp
       : CloseConditionEnum.webhook,
     dealCloseConditionSL: CloseConditionEnum.tp,
-    // No safety orders (out of scope v1): the ladder fields are inert.
+    // No DCA orders (out of scope v1): the ladder fields are inert.
     useDca: false,
     orderSize: `${s.baseOrderSize}`,
     step: '1',

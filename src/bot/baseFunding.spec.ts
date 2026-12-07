@@ -113,7 +113,7 @@ describe('planFunding (main-app spec 044)', () => {
 })
 
 describe('planHedgeLegFunding (main-app spec 044 §6.5)', () => {
-  // Two safety orders and the TP row createInitialDealOrders returns for DCA.
+  // Two DCA orders and the TP row createInitialDealOrders returns for DCA.
   const orders = [
     { qty: 0.01, price: 110, type: TypeOrderEnum.dealRegular },
     { qty: 0.02, price: 120, type: TypeOrderEnum.dealRegular },
@@ -135,7 +135,7 @@ describe('planHedgeLegFunding (main-app spec 044 §6.5)', () => {
     expect(r?.trade?.affordable).to.equal(true)
   })
 
-  it('short buyForAll: the safety orders only — the TP row is excluded', () => {
+  it('short buyForAll: the DCA orders only — the TP row is excluded', () => {
     const r = planHedgeLegFunding({
       ...common,
       isLong: false,
@@ -148,7 +148,7 @@ describe('planHedgeLegFunding (main-app spec 044 §6.5)', () => {
   })
 
   it('long sellDiff: sells base worth the quote shortfall', () => {
-    // Safety quote = 0.01×110 + 0.02×120 = 3.5; free 1.5 → short 2 → 0.02 base
+    // DCA quote = 0.01×110 + 0.02×120 = 3.5; free 1.5 → short 2 → 0.02 base
     const r = planHedgeLegFunding({
       ...common,
       isLong: true,
@@ -160,7 +160,7 @@ describe('planHedgeLegFunding (main-app spec 044 §6.5)', () => {
     expect(r?.trade?.baseQty).to.equal(0.02)
   })
 
-  it('long sellForAll: base worth the whole safety quote', () => {
+  it('long sellForAll: base worth the whole DCA quote', () => {
     const r = planHedgeLegFunding({
       ...common,
       isLong: true,
@@ -203,10 +203,10 @@ describe('planHedgeLegFunding (main-app spec 044 §6.5)', () => {
 })
 
 describe('planShortSpotDealFunding (main-app spec 044 §2.1)', () => {
-  // Base order 1, safety orders 2, at 100: the reserve is 100 quote.
+  // Base order 1, DCA orders 2, at 100: the reserve is 100 quote.
   const deal = {
     baseOrderQty: 1,
-    safetyQty: 2,
+    dcaQty: 2,
     price: 100,
     basePrecision: 3,
   }
@@ -235,7 +235,7 @@ describe('planShortSpotDealFunding (main-app spec 044 §2.1)', () => {
     ).to.equal('held')
   })
 
-  it('auto with no base: virtual base order, buys every safety order', () => {
+  it('auto with no base: virtual base order, buys every DCA order', () => {
     const d = planShortSpotDealFunding({
       ...deal,
       mode: BaseFundingEnum.auto,
@@ -252,7 +252,7 @@ describe('planShortSpotDealFunding (main-app spec 044 §2.1)', () => {
     expect(d.sourcedByBot).to.equal(true)
   })
 
-  it('auto with some base: it goes to the safety orders, the rest is bought', () => {
+  it('auto with some base: it goes to the DCA orders, the rest is bought', () => {
     const d = planShortSpotDealFunding({
       ...deal,
       mode: BaseFundingEnum.auto,
@@ -265,7 +265,7 @@ describe('planShortSpotDealFunding (main-app spec 044 §2.1)', () => {
     expect(d.sourcedByBot).to.equal(false)
   })
 
-  it('auto with base covering the safety orders only: no trade, virtual entry', () => {
+  it('auto with base covering the DCA orders only: no trade, virtual entry', () => {
     const d = planShortSpotDealFunding({
       ...deal,
       mode: BaseFundingEnum.auto,
@@ -329,7 +329,7 @@ describe('reservations in the existing plans (main-app spec 044 §8)', () => {
     const d = planShortSpotDealFunding({
       mode: BaseFundingEnum.auto,
       baseOrderQty: 1,
-      safetyQty: 2,
+      dcaQty: 2,
       price: 100,
       freeBase: 3,
       freeQuote: 1000,
@@ -379,8 +379,8 @@ describe('reservations in the existing plans (main-app spec 044 §8)', () => {
 describe('planHedgeLegDealFunding (main-app spec 044 §8)', () => {
   const leg = {
     baseOrderQty: 1,
-    safetyQty: 2,
-    safetyQuote: 200,
+    dcaQty: 2,
+    dcaQuote: 200,
     price: 100,
     basePrecision: 3,
   }
@@ -422,7 +422,7 @@ describe('planHedgeLegDealFunding (main-app spec 044 §8)', () => {
     expect(d.sourcedByBot).to.equal(false)
   })
 
-  it('short buyForAll: buys every safety order even with base held', () => {
+  it('short buyForAll: buys every DCA order even with base held', () => {
     const d = planHedgeLegDealFunding({
       ...leg,
       isLong: false,
@@ -528,8 +528,8 @@ describe('planHedgeLegDealFunding (main-app spec 044 §8)', () => {
 describe('held path and non-funding legs (main-app spec 044 §8, decision 5)', () => {
   const leg = {
     baseOrderQty: 1,
-    safetyQty: 2,
-    safetyQuote: 200,
+    dcaQty: 2,
+    dcaQuote: 200,
     price: 100,
     basePrecision: 3,
   }
@@ -588,7 +588,7 @@ describe('held path and non-funding legs (main-app spec 044 §8, decision 5)', (
     ).to.equal('fund')
   })
 
-  it('useBalance consumes base order + safety orders, or is refused', () => {
+  it('useBalance consumes base order + DCA orders, or is refused', () => {
     const ok = planHedgeLegDealFunding({
       ...leg,
       isLong: true,
@@ -686,16 +686,16 @@ describe('planHedgeFundingInOrder / planHedgeFundingJointly (main-app spec 044 �
     isLong: false,
     action: ActionsEnum.buyDiff,
     baseOrderQty: 1,
-    safetyQty: 2,
-    safetyQuote: 200,
+    dcaQty: 2,
+    dcaQuote: 200,
     useDca: true,
   }
   const long = {
     isLong: true,
     action: ActionsEnum.sellDiff,
     baseOrderQty: 1,
-    safetyQty: 2,
-    safetyQuote: 200,
+    dcaQty: 2,
+    dcaQuote: 200,
     useDca: true,
   }
   const common = { price: 100, basePrecision: 3 }

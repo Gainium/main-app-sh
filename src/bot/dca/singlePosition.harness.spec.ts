@@ -401,7 +401,7 @@ describe('spec 139 §8 — a server-side backtest simulates single position', ()
     expect(input.prices).to.deep.equal(prices)
   })
 
-  it('§8.2 the backtest runs: one position per pair, entries, no safety orders', async () => {
+  it('§8.2 the backtest runs: one position per pair, entries, no DCA orders', async () => {
     const r = await backtest(requestData())
     expect(r.deals.length).to.be.greaterThan(0)
     const sorted = [...r.deals].sort((a, b) => a.startTime - b.startTime)
@@ -419,7 +419,7 @@ describe('spec 139 §8 — a server-side backtest simulates single position', ()
     for (const d of r.deals) {
       expect(
         d.filledOrders.filter((o) => o.type === DCAOrderTypeEnum.dca),
-        'safety orders are off',
+        'DCA orders are off',
       ).to.have.length(0)
     }
   })

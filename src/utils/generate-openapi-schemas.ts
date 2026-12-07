@@ -157,12 +157,12 @@ const fieldMetadata: Record<
   },
   allowRaiseToExchangeMin: {
     description:
-      'Raise base/safety orders to the exchange minimum when the configured size is below it. When false (default), a deal whose orders would be raised is not opened on that pair and a notification is sent',
+      'Raise base/DCA orders to the exchange minimum when the configured size is below it. When false (default), a deal whose orders would be raised is not opened on that pair and a notification is sent',
     example: false,
   },
   reduceToAvailableBalance: {
     description:
-      'When the free balance cannot fund the whole deal (base order plus all safety orders), open it scaled down to the available balance instead of skipping it. Base and safety orders shrink by the same ratio. Fixed order sizes (base, quote, usd) only',
+      'When the free balance cannot fund the whole deal (base order plus all DCA orders), open it scaled down to the available balance instead of skipping it. Base and DCA orders shrink by the same ratio. Fixed order sizes (base, quote, usd) only',
     example: false,
   },
   reduceToAvailableMinSize: {
@@ -172,7 +172,7 @@ const fieldMetadata: Record<
   },
   baseFunding: {
     description:
-      'Short spot DCA / combo bots: what to do when the free base does not cover the deal. require (default): skip the deal. auto: use the free base and buy only the shortfall for the safety orders at market; the base order is recorded at the current price without a trade, and its quote stays reserved until the deal closes. botOnly: never use the free base; the bot buys what the safety orders need',
+      'Short spot DCA / combo bots: what to do when the free base does not cover the deal. require (default): skip the deal. auto: use the free base and buy only the shortfall for the DCA orders at market; the base order is recorded at the current price without a trade, and its quote stays reserved until the deal closes. botOnly: never use the free base; the bot buys what the DCA orders need',
     example: 'require',
   },
 
@@ -199,7 +199,7 @@ const fieldMetadata: Record<
   maxDealsPerPair: { description: 'Max deals per trading pair', example: '2' },
   singlePosition: {
     description:
-      'Single position per pair (DCA bots only): at most one open deal per pair. A start signal on a pair that already holds an open deal adds an entry to it (sized like the base order) instead of opening a second deal. Safety orders are off while it is on. With start condition ASAP it needs a dynamic price filter or a cooldown after deal start. Switching it on while a pair has more than one open deal requires adoptOpenDeals: true on the update',
+      'Single position per pair (DCA bots only): at most one open deal per pair. A start signal on a pair that already holds an open deal adds an entry to it (sized like the base order) instead of opening a second deal. DCA orders are off while it is on. With start condition ASAP it needs a dynamic price filter or a cooldown after deal start. Switching it on while a pair has more than one open deal requires adoptOpenDeals: true on the update',
     example: false,
   },
   maxPositionEntries: {

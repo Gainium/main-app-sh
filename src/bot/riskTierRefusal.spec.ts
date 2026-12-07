@@ -1,7 +1,7 @@
 process.env.NODE_ENV = 'testing'
 
 /**
- * A safety order the venue refuses because the contract's risk tier is full
+ * A DCA order the venue refuses because the contract's risk tier is full
  * must not be re-sent on every ladder rebuild.
  *
  * Bybit linear, combo bot: the deal's DCA level `BUY LIMIT 77533 @ 0.02841` was
@@ -233,7 +233,7 @@ const makeBot = (venue: Venue, opts: { futures?: boolean } = {}) => {
   return bot
 }
 
-describe('risk-tier refusal of a safety order is not re-sent in a loop', () => {
+describe('risk-tier refusal of a DCA order is not re-sent in a loop', () => {
   // `RedisClient.getInstance` is one static shared by every spec file in
   // this mocha process: borrow it for this file's cases and hand it back, or
   // the stub leaks into whichever file mocha runs next.

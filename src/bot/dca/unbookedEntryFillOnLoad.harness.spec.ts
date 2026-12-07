@@ -1,13 +1,13 @@
 process.env.NODE_ENV = 'testing'
 
 /**
- * Tests for spec `367`. A safety-order fill that the reconnect sweep wrote
+ * Tests for spec `367`. A DCA-order fill that the reconnect sweep wrote
  * FILLED, and that the process stopped before booking, is booked when the
  * bot loads the deal again.
  *
- * Production shape: a spot SHORT deal. Its first safety order filled while
+ * Production shape: a spot SHORT deal. Its first DCA order filled while
  * the user stream was down; the sweep wrote the row FILLED, then a deploy
- * restart stopped the process before the sweep booked it. A later safety
+ * restart stopped the process before the sweep booked it. A later DCA
  * order was booked normally, so average price and levels were re-derived
  * from rows and looked right, but the ledger never got the missing sale. The
  * take-profit bought back the whole position and the deal closed showing
@@ -212,7 +212,7 @@ const makeBot = (opts: {
       this.saveDeal(f, { assets: {} })
     }
     updateDealLastPrices() {}
-    sendSafetyOrderFilledAlert() {}
+    sendDcaOrderFilledAlert() {}
     async getLeverageMultipler() {
       return 1
     }
@@ -281,13 +281,13 @@ const expectLedger = (bot: any, want: { base: number; quote: number }) => {
   )
 }
 
-describe('spec 367: a FILLED safety order the ledger lacks is booked on load', () => {
+describe('spec 367: a FILLED DCA order the ledger lacks is booked on load', () => {
   before(function () {
     this.timeout(180000)
     Helper = loadModule('../dcaHelper').default(FakeBase as any)
   })
 
-  it('§1.1.2 the missing safety order is booked once, after loading', async () => {
+  it('§1.1.2 the missing DCA order is booked once, after loading', async () => {
     const { bot, logs } = makeBot({
       book: [BO, SO_1, SO_2],
       ledger: ledgerOf([BO, SO_2]),

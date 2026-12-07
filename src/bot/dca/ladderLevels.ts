@@ -5,7 +5,7 @@
  * its order as `dealRegular` too — a point-in-time top-up the user asked for
  * OUTSIDE the ladder, which grows `levels.all` rather than spending one of the
  * bot's `ordersCount` slots. Counting those rows as ladder levels retires a
- * configured safety order per addition: spec `031`.
+ * configured DCA order per addition: spec `031`.
  *
  * Both answers below are one expression each, and both were inlined in methods
  * that also talk to the venue, so neither could be exercised without a stack.
@@ -48,12 +48,12 @@ export type LadderOrderRow = {
 }
 
 /**
- * Is this row one of the bot's configured safety orders?
+ * Is this row one of the bot's configured DCA orders?
  *
  * The default is keyed on `addFundsId`, the same discriminator `main.ts` picks
  * over `typeOrder` for the quant-rules retry budget, and NOT on the `D-ROA`
  * client-order-id prefix: `getOrderId` strips the dashes on OKX, so an ordinary
- * `D-RO-A…` safety order arrives as `…DROA…` and a prefix test reads it as an
+ * `D-RO-A…` DCA order arrives as `…DROA…` and a prefix test reads it as an
  * addition roughly once in sixty orders.
  *
  * `executeNextDcaLevel` relies on the default holding for a row that carries
@@ -76,11 +76,11 @@ export function isLadderOrder(order: LadderOrderRow): boolean {
  * The complement of {@link isLadderOrder}, from the same field, and it must
  * stay that way: `updateDeal` used to ask the CLIENT ORDER ID instead
  * (`clientOrderId.indexOf('ROA') !== -1`), and on OKX that is not a question
- * the id can answer. `getOrderId` mints `<broker>D-RO-<tail>` for a safety
+ * the id can answer. `getOrderId` mints `<broker>D-RO-<tail>` for a DCA
  * order and `<broker>D-ROA-<tail>` for an addition, then strips every dash for
- * OKX — so a safety order whose random tail begins with `A` becomes
+ * OKX — so a DCA order whose random tail begins with `A` becomes
  * `<broker>DROA…`, character for character an addition, to the same length.
- * Measured at 1 in 60.8 safety orders on OKX, and an anchored test scores the
+ * Measured at 1 in 60.8 DCA orders on OKX, and an anchored test scores the
  * same: the distinction is destroyed at generation, not merely obscured.
  * Spec `033` §2.
  *
@@ -109,10 +109,10 @@ export type LadderPosition = {
 }
 
 /**
- * The 1-based number of the next safety order the deal has NOT consumed.
+ * The 1-based number of the next DCA order the deal has NOT consumed.
  *
  * `levels.complete` counts the base order as 1 and `createInitialDealOrders`
- * numbers safety orders from 1, so the next level IS `levels.complete` — but
+ * numbers DCA orders from 1, so the next level IS `levels.complete` — but
  * only on a deal that has never taken add funds, because `updateDeal`'s
  * add-funds branch increments the same counter. `deal.funds` records exactly
  * those fills and is append-only (`reduceDealFunds` books a `dealTP` and never
@@ -135,7 +135,7 @@ export function nextLadderLevel(deal: LadderPosition): number {
  * and used to decide that with `levels.complete === levels.all`. Those two
  * counters treat additions differently — `complete` counts them, and on an
  * indicator ladder `all` does not — so on that path they meet after enough
- * additions alone, and a deal that had fired no safety order at all reported
+ * additions alone, and a deal that had fired no DCA order at all reported
  * that it would never spend again. Spec `034` §2.
  *
  * `ladderSize` is `dcaLadderSize(settings)`: `ordersCount`, the custom-step

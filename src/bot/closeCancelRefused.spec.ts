@@ -34,7 +34,7 @@ const RATE_LIMIT = 'Too many requests'
 const HONEY_DEAL = 'aaaaaaaaaaaaaaaaaaaa0170'
 const POND_DEAL = 'bbbbbbbbbbbbbbbbbbbb0170'
 
-/** §2.1 — the HONEY-USDC safety order the close sweep could not cancel. */
+/** §2.1 — the HONEY-USDC DCA order the close sweep could not cancel. */
 function honeyOrder(over: Record<string, unknown> = {}) {
   return {
     symbol: 'HONEY-USDC',

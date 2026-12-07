@@ -12,7 +12,7 @@ process.env.NODE_ENV = 'testing'
  *
  * The deal's 22 genuinely executed fills net -0.145 base and +4.4255 quote. The
  * ledger production carried was `{base: 26.417, quote: 454.7128275}` — the same
- * sum plus three CANCELED safety rows that never reached a venue
+ * sum plus three CANCELED DCA rows that never reached a venue
  * (`orderId: '-1'`, `executedQty === origQty`: +24.923 base, -450.0051 quote)
  * and one `FILLED` row reporting `executedQty: '0'` at `price: '0'`, counted at
  * its planned 1.639. `closeDeal` marked the inflated base at `lastPrice` and
@@ -123,7 +123,7 @@ const TP_ORDER: any = o(
 )
 
 /**
- * The deal's five planned safety orders, as `initialOrders` — `initialBalances`
+ * The deal's five planned DCA orders, as `initialOrders` — `initialBalances`
  * is re-derived from these plus the base order, and none of them is a fill.
  */
 const INITIAL_ORDERS: any[] = [
@@ -302,7 +302,7 @@ describe('deal ledger counts orders that never executed (spec 029)', () => {
 
   it('§4.1/§4.2 the rebuilt ledger holds only what the deal really filled', async () => {
     // Production derived +26.417 base / -445.5796 quote here: the real fills
-    // plus three never-placed safety rows and one zero-fill row's planned size.
+    // plus three never-placed DCA rows and one zero-fill row's planned size.
     const net = await rebuild()
     expect(net.base).to.be.closeTo(REAL_LEDGER.base - INITIAL.base, 1e-9)
     expect(net.quote).to.be.closeTo(REAL_LEDGER.quote - INITIAL.quote, 1e-9)

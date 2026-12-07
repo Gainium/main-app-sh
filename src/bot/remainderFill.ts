@@ -44,7 +44,7 @@ export function isVenueCanceledRemainderFill(
 }
 
 /**
- * Whether a short `FILLED` row is a safety order that was CANCELLED, not one the
+ * Whether a short `FILLED` row is a DCA order that was CANCELLED, not one the
  * venue under-filled — so its remainder must not be bought at market.
  *
  * Only **kucoin** spot. Its stream reports a cancelled order that had fills
@@ -55,7 +55,7 @@ export function isVenueCanceledRemainderFill(
  * cancel as `CANCELED`, which `buyRemainder` does not act on. MARKET orders keep
  * their top-up, and so do the base entry and the take-profit. Spec `156`.
  */
-export function isCancelledLimitSafetyOrder(order: {
+export function isCancelledLimitDcaOrder(order: {
   exchange?: string | null
   type?: string | null
   typeOrder?: string | null

@@ -360,8 +360,8 @@ const makeBot = (
   return new (TestBot as any)()
 }
 
-/** The safety order whose fill opens the minigrid. */
-const safetyOrder = (price: number, qty: number, long: boolean) => ({
+/** The DCA order whose fill opens the minigrid. */
+const dcaOrder = (price: number, qty: number, long: boolean) => ({
   clientOrderId: 'CMB-RO-048',
   symbol: SYMBOL,
   dealId: DEAL_ID,
@@ -386,7 +386,7 @@ const open = async (bot: any, long = true) => {
   await bot.calculateDealBalances()
   const grids = await bot.createMinigrid(
     bot.deal.deal,
-    safetyOrder(2500, OPEN_QTY, long),
+    dcaOrder(2500, OPEN_QTY, long),
     false,
   )
   for (const g of grids) {
@@ -562,7 +562,7 @@ describe('combo minigrid exits held to what it holds across refills (main-app sp
     expect(gap, bot.trail.join('\n')).to.be.at.least(0).and.at.most(0.003)
   })
 
-  it("§8 a short safety level whose lower level's sell rounds onto its price opens as buy-backs only (§3.3)", async () => {
+  it("§8 a short DCA level whose lower level's sell rounds onto its price opens as buy-backs only (§3.3)", async () => {
     // Local E2E SOL short: level 105.04's displaced sell is 105.08, the
     // fill price; anchored on the sell side the ladder opened 1 buy-back and
     // 2 more sells for the 1.42 it sold.
@@ -577,7 +577,7 @@ describe('combo minigrid exits held to what it holds across refills (main-app sp
     await bot.calculateDealBalances()
     const grids = await bot.createMinigrid(
       bot.deal.deal,
-      safetyOrder(105.08, 1.42, false),
+      dcaOrder(105.08, 1.42, false),
       false,
     )
     expect(

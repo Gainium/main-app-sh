@@ -185,7 +185,7 @@ const buildBot = (
       return Promise.resolve()
     }
     async placeBaseOrder() {}
-    async fundAddedSafetyOrders() {
+    async fundAddedDcaOrders() {
       return true
     }
     async afterDealUpdate() {}

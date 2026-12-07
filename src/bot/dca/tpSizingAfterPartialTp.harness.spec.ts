@@ -67,7 +67,7 @@ const TP_ID = 'D-TP-TNTUXFh6ohYEWhi6dK8cYPufQgEYqj'
 
 /** Gross base the deal took on, and what it has already sold. */
 const BASE_ORDER_FILL = 204177
-const SAFETY_FILLS = [
+const DCA_FILLS = [
   68055, 72188, 76579, 81245, 86206, 91480, 97087, 103050, 109392,
 ]
 const CLOSED = 54103
@@ -104,7 +104,7 @@ const BASE_ORDER = {
   updateTime: 1,
 }
 
-const SAFETY_ORDERS = SAFETY_FILLS.map((qty, i) => ({
+const DCA_ORDERS = DCA_FILLS.map((qty, i) => ({
   clientOrderId: `D-RO-fixture${i}`,
   dealId: DEAL_ID,
   typeOrder: 'dealRegular',
@@ -247,7 +247,7 @@ const tpQty = async (orders: any[]) => {
   return { qty: tps?.[0]?.qty, logs: bot.logs as string[] }
 }
 
-const ENTRY_ROWS = [BASE_ORDER, ...SAFETY_ORDERS]
+const ENTRY_ROWS = [BASE_ORDER, ...DCA_ORDERS]
 
 describe('getTPOrder after a partial take-profit (spec 026, issue #717)', () => {
   before(function () {
@@ -275,7 +275,7 @@ describe('getTPOrder after a partial take-profit (spec 026, issue #717)', () => 
     expect(qty, `${qty} against ${HELD} held`).to.be.at.most(HELD)
   })
 
-  it('§1.2 the complete order map is not read as a missing safety order', async () => {
+  it('§1.2 the complete order map is not read as a missing DCA order', async () => {
     // The `position` branch (#702) exists for a SHORT order map. Every entry row
     // is present here, so it must stay inert — it fired on this deal only
     // because `grossEntry` was over by the closed quantity, which it is by
@@ -285,7 +285,7 @@ describe('getTPOrder after a partial take-profit (spec 026, issue #717)', () => 
   })
 
   it('§017 regression: a genuinely short order map still covers the position', async () => {
-    // Spec 017 (#702) must keep working. With the safety rows absent the deal
+    // Spec 017 (#702) must keep working. With the DCA rows absent the deal
     // document is the only record of the entry volume: 989459 gross, 54103
     // closed. 934118 rather than 934119 — one whole B3 — because `deal.size` is
     // stored `989458.9999999998` and the resolver floors that residue to the

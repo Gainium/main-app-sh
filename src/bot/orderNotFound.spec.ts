@@ -3,7 +3,7 @@ process.env.NODE_ENV = 'testing'
 /**
  * Regression tests for the reconcile path's reading of "order not found".
  *
- * On a bot-worker restart, three filled Kraken spot safety orders were
+ * On a bot-worker restart, three filled Kraken spot DCA orders were
  * reported as "Order not found in open orders" — the connector's fallback
  * wording after its exact QueryOrders lookup had failed transiently — and the
  * restart probe, having no retry, read that as the venue denying the orders

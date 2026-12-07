@@ -11,7 +11,7 @@ process.env.NODE_ENV = 'testing'
  * later the engine was reading 100.4 again, because the venue's cancel report
  * had been converted BEFORE the merge, blocked on the per-order mutex, and was
  * then written back over the merged row. `getAvgPrice` dropped the base entry
- * entirely (it filters on `FILLED`) and priced the deal off its one safety
+ * entirely (it filters on `FILLED`) and priced the deal off its one DCA
  * order: 0.0298 stored against 0.030025 owed, and `levels.complete` 1 against
  * the two orders the deal used.
  *
@@ -44,7 +44,7 @@ const BOT_ID = '000000000000000000000b88'
 const USER_ID = '000000000000000000000488'
 const SYMBOL = 'BIO-USDC'
 const BASE_ID = 'D-BO-0000000000000000000000000088'
-const SAFETY_ID = 'D-RO-0000000000000000000000000088'
+const DCA_ID = 'D-RO-0000000000000000000000000088'
 
 /** The entry as the venue last reported it on the book: 100.4 of 3334.9. */
 const bookFill = (over: Record<string, unknown> = {}) =>
@@ -70,11 +70,11 @@ const bookFill = (over: Record<string, unknown> = {}) =>
     ...over,
   }) as any
 
-/** The safety order that filled twelve minutes later, at 0.0298. */
-const safetyFill = () =>
+/** The DCA order that filled twelve minutes later, at 0.0298. */
+const dcaFill = () =>
   ({
     ...bookFill(),
-    clientOrderId: SAFETY_ID,
+    clientOrderId: DCA_ID,
     orderId: 'DDDDDD-EEEEE-FFFFFF',
     typeOrder: TypeOrderEnum.dealRegular,
     price: '0.0298',
@@ -88,8 +88,8 @@ const safetyFill = () =>
 
 /** The average the deal's entry actually cost: 132.52617 / 4413.9. */
 const CORRECT_AVG = (3306.5 * 0.0301 + 1107.4 * 0.0298) / (3306.5 + 1107.4)
-/** What the deal stored instead: the safety order's own price. */
-const SAFETY_ONLY_AVG = 0.0298
+/** What the deal stored instead: the DCA order's own price. */
+const DCA_ONLY_AVG = 0.0298
 
 class FakeBase {
   botId = BOT_ID
@@ -335,21 +335,21 @@ describe('a topped-up base entry is erased by its own cancel report (spec 088)',
   })
 
   describe('§1.2 what the deal is then priced and counted off', () => {
-    it('the average is the whole entry, not the safety order alone', async () => {
+    it('the average is the whole entry, not the DCA order alone', async () => {
       const { bot } = await replayProductionSequence()
-      bot.setOrder(safetyFill())
+      bot.setOrder(dcaFill())
       const { avg } = await bot.getAvgPrice(DEAL_ID)
       expect(avg).to.be.closeTo(CORRECT_AVG, 1e-9)
       expect(+avg.toFixed(6)).to.equal(0.030025)
       expect(
-        Math.abs(avg - SAFETY_ONLY_AVG),
-        'not the safety order price',
+        Math.abs(avg - DCA_ONLY_AVG),
+        'not the DCA order price',
       ).to.be.greaterThan(1e-4)
     })
 
     it("`levels.complete` counts both of the deal's entry orders", async () => {
       const { bot } = await replayProductionSequence()
-      bot.setOrder(safetyFill())
+      bot.setOrder(dcaFill())
       // The predicate `updateDeal`'s `dealRegular` branch recomputes with.
       const complete = bot
         .getOrdersByStatusAndDealId({

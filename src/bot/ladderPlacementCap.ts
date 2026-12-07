@@ -8,7 +8,7 @@ const sideOf = (side: string) =>
     : OrderSideEnum.sell
 
 /**
- * The restart reconcile's last word on how many safety orders a deal may
+ * The restart reconcile's last word on how many DCA orders a deal may
  * hold. Spec 107.
  *
  * The rebuilt ladder is the engine's own statement of how many `dealRegular`

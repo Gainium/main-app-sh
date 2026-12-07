@@ -5,7 +5,7 @@ process.env.NODE_ENV = 'testing'
  * funds itself.
  *
  * Drives the REAL `fundShortSpotEntry`, `checkBalance` and
- * `fundAddedSafetyOrders` over the REAL `createInitialDealOrders` ladder and
+ * `fundAddedDcaOrders` over the REAL `createInitialDealOrders` ladder and
  * the REAL planner. No stack, DB, Redis or exchange: balances, the reserved
  * quote, order sends and the lot write are recorders.
  *
@@ -28,7 +28,7 @@ const DEAL_ID = 'deal-1'
 const SYMBOL = 'SOLUSDT'
 const PRICE = 100
 
-/** Short, 1 SOL base order, two 1 SOL safety orders 1% apart. */
+/** Short, 1 SOL base order, two 1 SOL DCA orders 1% apart. */
 const SHORT: any = {
   strategy: 'SHORT',
   baseFunding: BaseFundingEnum.auto,
@@ -280,7 +280,7 @@ describe('Short spot deal funded by the bot (main-app spec 044 phase 2)', () => 
   })
 
   describe('deal open — fundShortSpotEntry', () => {
-    it('no base: base order filled virtually, safety orders bought upfront', async () => {
+    it('no base: base order filled virtually, DCA orders bought upfront', async () => {
       const { bot, findDeal } = buildBot({ freeBase: 0, freeQuote: 1000 })
       const base = marketBase()
       expect(await bot.fundShortSpotEntry(SYMBOL, DEAL_ID, base)).to.equal(
@@ -330,7 +330,7 @@ describe('Short spot deal funded by the bot (main-app spec 044 phase 2)', () => 
       expect(findDeal.deal.botFunding.sourcedByBot).to.equal(false)
     })
 
-    it('botOnly buys every safety order even with base held', async () => {
+    it('botOnly buys every DCA order even with base held', async () => {
       const { bot, findDeal } = buildBot({
         settings: { baseFunding: BaseFundingEnum.botOnly },
         freeBase: 50,
@@ -490,8 +490,8 @@ describe('Short spot deal funded by the bot (main-app spec 044 phase 2)', () => 
     })
   })
 
-  describe('add DCA levels — fundAddedSafetyOrders', () => {
-    // Two 1 SOL safety orders resting; the edit raises the ladder to 4.
+  describe('add DCA levels — fundAddedDcaOrders', () => {
+    // Two 1 SOL DCA orders resting; the edit raises the ladder to 4.
     const resting = [1, 2].map((i) => ({
       clientOrderId: `D-RO-${i}`,
       dealId: DEAL_ID,
@@ -510,7 +510,7 @@ describe('Short spot deal funded by the bot (main-app spec 044 phase 2)', () => 
         resting,
       })
       expect(
-        await bot.fundAddedSafetyOrders(bot.getDeal(DEAL_ID), DEAL_ID, {
+        await bot.fundAddedDcaOrders(bot.getDeal(DEAL_ID), DEAL_ID, {
           ordersCount: 4,
         }),
       ).to.equal(true)
@@ -526,7 +526,7 @@ describe('Short spot deal funded by the bot (main-app spec 044 phase 2)', () => 
         freeQuote: 1000,
         resting,
       })
-      await bot.fundAddedSafetyOrders(bot.getDeal(DEAL_ID), DEAL_ID, {
+      await bot.fundAddedDcaOrders(bot.getDeal(DEAL_ID), DEAL_ID, {
         ordersCount: 4,
       })
       expect(+bot.sent[0].origQty).to.equal(0.75)
@@ -540,7 +540,7 @@ describe('Short spot deal funded by the bot (main-app spec 044 phase 2)', () => 
         resting,
       })
       expect(
-        await bot.fundAddedSafetyOrders(bot.getDeal(DEAL_ID), DEAL_ID, {
+        await bot.fundAddedDcaOrders(bot.getDeal(DEAL_ID), DEAL_ID, {
           ordersCount: 4,
         }),
       ).to.equal(false)
@@ -564,7 +564,7 @@ describe('Short spot deal funded by the bot (main-app spec 044 phase 2)', () => 
         bot.getDeal = (id: string) => (id === DEAL_ID ? fresh : undefined)
         return r
       }
-      await bot.fundAddedSafetyOrders(findDeal, DEAL_ID, { ordersCount: 4 })
+      await bot.fundAddedDcaOrders(findDeal, DEAL_ID, { ordersCount: 4 })
       expect(fresh.deal.botFunding?.lotIds).to.have.length(1)
       expect(findDeal.deal.botFunding).to.equal(undefined)
     })
@@ -576,7 +576,7 @@ describe('Short spot deal funded by the bot (main-app spec 044 phase 2)', () => 
         freeQuote: 1000,
       })
       expect(
-        await bot.fundAddedSafetyOrders(bot.getDeal(DEAL_ID), DEAL_ID, {
+        await bot.fundAddedDcaOrders(bot.getDeal(DEAL_ID), DEAL_ID, {
           tpPerc: '3',
         }),
       ).to.equal(true)
@@ -590,7 +590,7 @@ describe('Short spot deal funded by the bot (main-app spec 044 phase 2)', () => 
         freeQuote: 1000,
         resting,
       })
-      await bot.fundAddedSafetyOrders(bot.getDeal(DEAL_ID), DEAL_ID, {
+      await bot.fundAddedDcaOrders(bot.getDeal(DEAL_ID), DEAL_ID, {
         ordersCount: 2,
       })
       expect(bot.sent).to.have.length(0)

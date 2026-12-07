@@ -2,10 +2,10 @@ process.env.NODE_ENV = 'testing'
 
 /**
  * Tests for spec `122`. An add-funds fill that lands in the same tick as a
- * safety-order fill must still count toward the deal's cost.
+ * DCA-order fill must still count toward the deal's cost.
  *
  * Production shape: a part-filled LIMIT base order rested its remainder as a
- * LIMIT add-funds order (spec `111`). The remainder and two safety orders
+ * LIMIT add-funds order (spec `111`). The remainder and two DCA orders
  * filled in the same millisecond. The deal's balances came out holding the
  * remainder's coins but not what was paid for them, so cost, size and
  * unrealized P&L left the remainder out.
@@ -86,7 +86,7 @@ const BASE = row('D-BO-122', 'dealStart', '311.64024', '0.06938', {
   status: 'CANCELED',
   executedQty: '100',
 })
-/** The rested remainder, and two safety orders, all filled in one tick. */
+/** The rested remainder, and two DCA orders, all filled in one tick. */
 const REMAINDER = row('D-ROA-122', 'dealRegular', '211.64024', '0.06938', {
   addFundsId: ENTRY_ID,
 })
@@ -213,7 +213,7 @@ const makeBot = () => {
       this.saveDeal(f, { assets: {} })
     }
     updateDealLastPrices() {}
-    sendSafetyOrderFilledAlert() {}
+    sendDcaOrderFilledAlert() {}
     async getLeverageMultipler() {
       await io()
       return 1
@@ -278,7 +278,7 @@ const expectMatchesFills = (bot: any, book: any[]) => {
   expect(deal.cost, 'cost').to.be.closeTo(spent(filled), 1e-9)
 }
 
-describe('spec 122: an add-funds fill in the same tick as a safety order', () => {
+describe('spec 122: an add-funds fill in the same tick as a DCA order', () => {
   before(function () {
     this.timeout(180000)
     Helper = loadModule('../dcaHelper').default(FakeBase as any)
@@ -294,9 +294,9 @@ describe('spec 122: an add-funds fill in the same tick as a safety order', () =>
     expectMatchesFills(bot, book)
   })
 
-  it('§1.1.1 remainder and a safety order in one tick: cost includes the remainder', async () => {
-    // The production order: the remainder and one safety order arrive
-    // together, the second safety order on the next tick.
+  it('§1.1.1 remainder and a DCA order in one tick: cost includes the remainder', async () => {
+    // The production order: the remainder and one DCA order arrive
+    // together, the second DCA order on the next tick.
     io = macro
     const { bot, book } = makeBot()
     bot.fill(REMAINDER)
@@ -307,7 +307,7 @@ describe('spec 122: an add-funds fill in the same tick as a safety order', () =>
     expectMatchesFills(bot, book)
   })
 
-  it('§1.1.2 three fills back to back: no safety order is counted twice', async () => {
+  it('§1.1.2 three fills back to back: no DCA order is counted twice', async () => {
     io = micro
     const { bot, book } = makeBot()
     bot.fill(REMAINDER)

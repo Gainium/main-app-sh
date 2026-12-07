@@ -1,7 +1,7 @@
 process.env.NODE_ENV = 'testing'
 
 /**
- * Spec 252: a Combo safety order whose stored quantity is the level's PRICE.
+ * Spec 252: a Combo DCA order whose stored quantity is the level's PRICE.
  *
  * `dcaHelper.afterUpdateExchangeInfo` used to re-round `price` into `qty`
  * whenever a venue lowered a pair's base precision, and the Redis snapshot
@@ -192,7 +192,7 @@ const buildBot = () => {
   return { bot, full, notices }
 }
 
-describe('combo safety orders sized by their price (spec 252)', () => {
+describe('combo DCA orders sized by their price (spec 252)', () => {
   before(function () {
     this.timeout(300000)
     Combo = createRequire(__filename)('../comboHelper').default()
@@ -221,7 +221,7 @@ describe('combo safety orders sized by their price (spec 252)', () => {
       ),
     )
     expect(notices).to.have.length(1)
-    expect(notices[0]).to.match(/6 safety order\(s\).*recalculated/)
+    expect(notices[0]).to.match(/6 DCA order\(s\).*recalculated/)
   })
 
   it('§2.3 a healthy restored ladder is returned untouched, with no message', async () => {
@@ -240,7 +240,7 @@ describe('combo safety orders sized by their price (spec 252)', () => {
     const diff = await bot.getDiffForCheckOrders(full, [])
     expect(diff.new).to.deep.equal([ok])
     expect(notices).to.have.length(1)
-    expect(notices[0]).to.match(/refused 1 safety order/)
+    expect(notices[0]).to.match(/refused 1 DCA order/)
   })
 
   it('§2.5 a level raised to the exchange minimum is never out of budget', () => {

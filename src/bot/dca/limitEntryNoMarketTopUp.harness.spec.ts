@@ -194,7 +194,7 @@ describe('a part-filled base entry buys its remainder once (spec 235)', () => {
       expect(b.rested[0].total).to.equal('11278.9777')
     })
 
-    it('§2.3 a safety order is still topped up as before', async () => {
+    it('§2.3 a DCA order is still topped up as before', async () => {
       const b = buildBot({})
       await b.fillPartiallyFilledOrder(
         shortEntry({

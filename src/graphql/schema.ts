@@ -791,8 +791,8 @@ export const UserSchema = /* GraphQL */ `
     mode: String!
     # The deal's base order in base; 0 for an add-DCA preview.
     baseOrderQty: Float!
-    # Safety orders the deal commits to, in base (add-DCA: its unfilled levels after the edit).
-    safetyQty: Float!
+    # DCA orders the deal commits to, in base (add-DCA: its unfilled levels after the edit).
+    dcaQty: Float!
     price: Float!
     # Add-DCA preview: the deal whose resting sells already cover part of it.
     dealId: String
@@ -809,7 +809,7 @@ export const UserSchema = /* GraphQL */ `
     # Deal open: base order recorded at the current price without a trade, and the quote it holds.
     virtualEntryQty: Float
     quoteReserved: Float
-    # Free base counted toward the safety orders.
+    # Free base counted toward the DCA orders.
     heldUsed: Float
     quoteNeeded: Float
     # The upfront market buy.
@@ -836,14 +836,14 @@ export const UserSchema = /* GraphQL */ `
     action: String!
     # base qty of the leg's base order
     baseOrderQty: Float!
-    # Σ base qty of the leg's safety orders (dealRegular), as rendered
-    safetyQty: Float!
-    # Σ qty*price of the leg's safety orders
-    safetyQuote: Float!
+    # Σ base qty of the leg's DCA orders (dealRegular), as rendered
+    dcaQty: Float!
+    # Σ qty*price of the leg's DCA orders
+    dcaQuote: Float!
     useDca: Boolean!
-    # Combo only (optional): bot gridLevel and the leg's safety-level count — short-leg padding (base step × gridLevel per level)
+    # Combo only (optional): bot gridLevel and the leg's DCA-level count — short-leg padding (base step × gridLevel per level)
     comboGridLevel: Float
-    safetyLevels: Int
+    dcaLevels: Int
     # Combo only (optional): the bot places a fee order at deal open
     feeOrder: Boolean
   }
@@ -1454,7 +1454,7 @@ export const BotSchema = /* GraphQL */ `
     execution: OrderExecutionInput
   }
   """
-  Execute a DCA deal's next safety order immediately, at market.
+  Execute a DCA deal's next DCA order immediately, at market.
   expectedLevel is the level the dashboard showed the user; the engine refuses
   if the deal has moved on since, so a confirmation can never execute a
   different level than the one it quoted.
@@ -1467,7 +1467,7 @@ export const BotSchema = /* GraphQL */ `
     missedLevel: Int
   }
   """
-  Cancel and re-place one deal's orders (safety orders and take profit)
+  Cancel and re-place one deal's orders (DCA orders and take profit)
   without restarting the bot. Combo deals pass combo: true.
   """
   input restartDealInput {
@@ -3759,7 +3759,7 @@ export const BotSchema = /* GraphQL */ `
     closeExecution: OrderExecutionInput
   }
   # Spec 347 — the one settings block mirrored into both legs. Everything a
-  # Signal Bot must not have (safety orders, indicators, timers, cooldowns,
+  # Signal Bot must not have (DCA orders, indicators, timers, cooldowns,
   # several deals per pair) is forced by the server.
   input signalBotSettingsInput {
     baseOrderSize: String!

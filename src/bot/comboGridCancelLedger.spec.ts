@@ -123,7 +123,7 @@ const buildBot = (opts: {
   ladder?: any[]
   /** Rows the live-order index still holds. */
   live?: any[]
-  /** Entries on the deal ladder (safety orders). */
+  /** Entries on the deal ladder (DCA orders). */
   dealOrders?: any[]
   /** Starting `deal.assets`, i.e. what the deal believed before the cancel. */
   assets?: any
@@ -225,7 +225,7 @@ const buildBot = (opts: {
     getOrdersByStatusAndDealId({ dealId }: { dealId?: string }) {
       return dealId === DEAL_ID ? live : []
     }
-    // The regular (safety-order) ladder — none on this deal, so `used` is the
+    // The regular (DCA-order) ladder — none on this deal, so `used` is the
     // minigrids' ladder alone, which is what spec 077 is about.
     async createCurrentDealOrders() {
       return []

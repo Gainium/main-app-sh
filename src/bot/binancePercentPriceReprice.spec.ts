@@ -133,8 +133,8 @@ const makeBot = (openOrder: (req: any) => Promise<any>) => {
   return bot
 }
 
-/** The refused safety order from the report: DOGEUSDT BUY at 0.06726. */
-const safetyOrder = () => ({
+/** The refused DCA order from the report: DOGEUSDT BUY at 0.06726. */
+const dcaOrder = () => ({
   clientOrderId: 'RO-percentPriceLvl1',
   symbol: 'DOGEUSDT',
   side: 'BUY',
@@ -161,7 +161,7 @@ const accepted = async (req: any) => ({
   status: StatusEnum.ok,
   reason: null,
   data: {
-    ...safetyOrder(),
+    ...dcaOrder(),
     clientOrderId: req.newClientOrderId,
     price: `${req.price}`,
     orderId: '900001',
@@ -172,11 +172,11 @@ const accepted = async (req: any) => ({
 })
 
 describe('a Binance PERCENT_PRICE refusal of a passed level is re-sent at the market (spec 251)', () => {
-  it('§2.1 a safety order the price ran through is re-sent once at the market, level kept', async () => {
+  it('§2.1 a DCA order the price ran through is re-sent once at the market, level kept', async () => {
     const bot = makeBot(async (req: any) =>
       +req.price === 0.06726 ? refused(PERCENT)() : accepted(req),
     )
-    const order = safetyOrder()
+    const order = dcaOrder()
     await bot.sendOrderToExchange(order)
     expect(bot.venueCalls.map((c: any) => +c.price)).to.deep.equal([
       0.06726, MARKET,
@@ -187,7 +187,7 @@ describe('a Binance PERCENT_PRICE refusal of a passed level is re-sent at the ma
 
   it('§2.2 refused again after the re-price -> a visible error, not silence', async () => {
     const bot = makeBot(refused(PERCENT))
-    await bot.sendOrderToExchange(safetyOrder())
+    await bot.sendOrderToExchange(dcaOrder())
     expect(bot.venueCalls).to.have.length(2)
     expect(bot.reports.map((r: any) => r.subType)).to.deep.equal([
       unplaceableGridOrderSubType,
@@ -199,7 +199,7 @@ describe('a Binance PERCENT_PRICE refusal of a passed level is re-sent at the ma
     const bot = makeBot(async (req: any) =>
       +req.price === 0.06726 ? refused(PERCENT)() : accepted(req),
     )
-    await bot.sendOrderToExchange({ ...safetyOrder(), typeOrder: 'dealGrid' })
+    await bot.sendOrderToExchange({ ...dcaOrder(), typeOrder: 'dealGrid' })
     expect(bot.venueCalls.map((c: any) => +c.price)).to.deep.equal([
       0.06726, MARKET,
     ])
@@ -211,7 +211,7 @@ describe('a Binance PERCENT_PRICE refusal of a passed level is re-sent at the ma
         ? refused('Buy order price cannot be higher than 0.05500USDT.')()
         : accepted(req),
     )
-    await bot.sendOrderToExchange(safetyOrder())
+    await bot.sendOrderToExchange(dcaOrder())
     expect(bot.venueCalls.map((c: any) => +c.price)).to.deep.equal([
       0.06726, MARKET,
     ])
@@ -224,7 +224,7 @@ describe('a Binance PERCENT_PRICE refusal of a passed level is re-sent at the ma
   ]) {
     it(`§2.4 ${other} is never re-priced`, async () => {
       const bot = makeBot(refused(other))
-      await bot.sendOrderToExchange(safetyOrder())
+      await bot.sendOrderToExchange(dcaOrder())
       expect(bot.venueCalls).to.have.length(1)
       expect(bot.reports).to.have.length(0)
     })

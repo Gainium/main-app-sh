@@ -2,14 +2,14 @@ process.env.NODE_ENV = 'testing'
 
 /**
  * Regression tests for spec
- * `106.a-dca-reload-duplicates-a-safety-order-whose-ladder-price-moved`.
+ * `106.a-dca-reload-duplicates-a-dca-order-whose-ladder-price-moved`.
  *
  * Drives the REAL restart branch of `checkOrders` and through it the REAL DCA
  * `getDiffForCheckOrders` → `findDiff`. The exchange lookups, `placeOrders`
  * and the cancel are recorded, not run. Harness shape from
  * `comboReloadLadderDuplicate.spec.ts` (spec 105).
  *
- * The prices are the production ones: an ETH-USD deal whose safety orders
+ * The prices are the production ones: an ETH-USD deal whose DCA orders
  * rest at 2589.9 / 2505.2 / 2407.8 / 2295.8 / 2167 / 2018.9 under the old
  * per-level rounding. After a reload the same deal's rebuilt ladder is
  * 2589.9 / 2505.2 / 2407.9 / 2295.9 / 2167.2 / 2019.1. DCA orders carry no
@@ -178,7 +178,7 @@ describe('a DCA reload whose rebuilt ladder moved by a tick (spec 106)', () => {
     Helper = createRequire(__filename)('./dcaHelper').default()
   })
 
-  it('§1.1.1 places nothing next to a resting safety order', async () => {
+  it('§1.1.1 places nothing next to a resting DCA order', async () => {
     const bot = buildBot({
       resting: RESTING.map((r, i) => restingOrder(r, i)),
       ladder: REBUILT.map((g, i) => ladderGrid(g, i)),

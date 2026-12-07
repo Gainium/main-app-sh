@@ -1,7 +1,7 @@
 process.env.NODE_ENV = 'testing'
 
 /**
- * Spec `216.a-venue-cancelled-part-filled-safety-or-add-funds-order-is-never-booked`.
+ * Spec `216.a-venue-cancelled-part-filled-dca-or-add-funds-order-is-never-booked`.
  *
  * Drives the REAL `dcaHelper` — `processCanceledOrder`, `updateDeal`,
  * `getAvgPrice`, `updateDealBalances`, `updateUsage` — over the recorded
@@ -244,7 +244,7 @@ const buildBot = (deal: any, orders: any[], own: string[] = []) => {
     calculateBotUsage() {}
     sendEightyAlert() {}
     async sendHundredAlert() {}
-    sendSafetyOrderFilledAlert() {}
+    sendDcaOrderFilledAlert() {}
     updateDealLastPrices() {}
     updateAssets() {}
     armNextPositionEntry() {}
@@ -320,7 +320,7 @@ describe('part-filled dealRegular cancelled by the venue (spec 216)', () => {
     close(deal.size, ENTRY_BASE + ADD_EXECUTED)
   })
 
-  it('§1.1.2 a safety order cancelled part filled is booked like a filled one', async () => {
+  it('§1.1.2 a DCA order cancelled part filled is booked like a filled one', async () => {
     const deal = freshDeal()
     deal.pendingAddFunds = []
     deal.initialBalances.quote = ENTRY_QUOTE

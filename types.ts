@@ -1116,7 +1116,7 @@ export type DCACustom = {
 /**
  * One indicator-DCA ladder level as it stood when the deal opened. Level N is
  * the N-th `startDca` level (bot/dca/indicatorLevels). Frozen per deal so a bot-settings save cannot
- * resize or move the safety orders of a deal that is already running.
+ * resize or move the DCA orders of a deal that is already running.
  */
 export type DCAIndicatorLevel = {
   orderSize?: string
@@ -1349,7 +1349,7 @@ export interface DCABotSettings extends BaseSettings {
   maxDealsOverPerSymbol?: string
   maxDealsUnderPerSymbol?: string
   /**
-   * Let the bot raise a Base/Safety Order to the exchange minimum when the
+   * Let the bot raise a Base/DCA Order to the exchange minimum when the
    * configured size is below it. Off or missing: the deal is not opened on that
    * pair and the user is notified. Bots that existed before this default were
    * backfilled `true`. Regular DCA bots only.
@@ -1357,8 +1357,8 @@ export interface DCABotSettings extends BaseSettings {
   allowRaiseToExchangeMin?: boolean
   /**
    * When the free balance cannot fund the whole deal (base order plus every
-   * safety order), open it anyway, scaled down to what is available: the base
-   * order and each safety order shrink by the same ratio, so the ladder keeps
+   * DCA order), open it anyway, scaled down to what is available: the base
+   * order and each DCA order shrink by the same ratio, so the ladder keeps
    * its shape. Off or missing: the deal is skipped, as before. Regular DCA bots
    * with a fixed order size (base / quote / usd) only.
    */
@@ -1378,7 +1378,7 @@ export interface DCABotSettings extends BaseSettings {
   /**
    * At most one open deal per pair (spec 139). A start signal on a pair that
    * already holds an open deal adds an entry to it instead of opening a
-   * second deal; safety orders are off while it is on. DCA bots only.
+   * second deal; DCA orders are off while it is on. DCA bots only.
    * Missing means off.
    */
   singlePosition?: boolean
@@ -2999,7 +2999,7 @@ export interface MainBot<T = BaseSettings> extends SchemaI {
      *  is `symbol@side`, which deliberately collapses orders of very different
      *  notionals onto one counter, so affordability has to be carried
      *  separately: a 5 USD grid order succeeding says nothing about the 35 USD
-     *  safety order the venue keeps refusing. */
+     *  DCA order the venue keeps refusing. */
     refusedRequired?: Record<string, number>
     /** LARGEST order size the VENUE has refused for funds on each counter key.
      *  `refusedRequired` (the smallest) is the right floor for deciding what to
@@ -3007,7 +3007,7 @@ export interface MainBot<T = BaseSettings> extends SchemaI {
      *  for deciding what may CLEAR the guard, because the smallest refusal is
      *  itself just a transient dip: once a ~37 USD grid order has been refused
      *  once, every ordinary ~37 USD grid fill on that key clears a counter that
-     *  only the 262 USD safety order can raise. Retiring the guard takes proof
+     *  only the 262 USD DCA order can raise. Retiring the guard takes proof
      *  at the size that is actually being refused, so that decision reads this
      *  one. Additive-only field. */
     refusedRequiredMax?: Record<string, number>
