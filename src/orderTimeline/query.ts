@@ -218,7 +218,8 @@ export const toTimelineRow = (
   const avg = num(o.avgPrice)
   const price = avg > 0 ? avg : num(o.price)
   const quote = num(o.cummulativeQuoteQty) || num(o.cumQuote)
-  const fee = o.feePaid !== undefined && o.feePaid !== '' ? num(o.feePaid) : null
+  const fee =
+    o.feePaid !== undefined && o.feePaid !== '' ? num(o.feePaid) : null
   const feeAsset =
     o.feeAsset ||
     (o.feeSide === 'base'

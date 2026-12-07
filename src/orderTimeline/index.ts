@@ -103,9 +103,9 @@ export class OrderTimelineService {
         userId,
       }
       const [hd, hc] = await Promise.all([
-        models.hedgeDcaBot.find(pq, { kind: 1 }).lean<
-          { _id: unknown; kind?: 'hedge' | 'signal' }[]
-        >(),
+        models.hedgeDcaBot
+          .find(pq, { kind: 1 })
+          .lean<{ _id: unknown; kind?: 'hedge' | 'signal' }[]>(),
         models.hedgeComboBot.find(pq, { _id: 1 }).lean<{ _id: unknown }[]>(),
       ])
       hd.forEach((p) => parentKind.set(String(p._id), p.kind ?? 'hedge'))
