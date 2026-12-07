@@ -13,6 +13,7 @@ import { Types } from 'mongoose'
 import models from '../db/model'
 import logger from '../utils/logger'
 import { BotType } from '../../types'
+import { tradingCosts } from '../graphql/handlers/tradingCosts.handler'
 import {
   CSV_HEADER,
   TIMELINE_PROJECTION,
@@ -26,6 +27,7 @@ import {
   timelineBranches,
   toTimelineRow,
   type TimelineBotInfo,
+  type TimelineCosts,
   type TimelineCursor,
   type TimelineOrderDoc,
   type TimelineRange,
@@ -56,6 +58,51 @@ const isHintError = (e: unknown) =>
   /hint provided does not correspond to an existing index/i.test(
     String((e as Error)?.message ?? e),
   )
+
+const NO_COSTS: TimelineCosts = {
+  feeQuote: null,
+  feeEstimated: null,
+  feeConverted: null,
+  slippageBps: null,
+  slippageQuote: null,
+  slippageSource: null,
+}
+
+/**
+ * Fee in quote and MARKET slippage per fill, from the same read-time service
+ * that prices deals (no read for a venue-reported fee; the stored rate once
+ * per user; fee-token prices one candle day per pair, cached). A failure
+ * blanks the costs, never the rows.
+ */
+const costsOf = async (
+  docs: TimelineOrderDoc[],
+  userId: string,
+  paperContext: boolean,
+): Promise<TimelineCosts[]> => {
+  const tc = tradingCosts()
+  return Promise.all(
+    docs.map(async (d) => {
+      const o = { ...d, userId, paperContext }
+      try {
+        const [fee, slip] = await Promise.all([
+          tc.orderFee(o as never),
+          tc.orderSlippage(o as never),
+        ])
+        return {
+          feeQuote: fee.feeQuote,
+          feeEstimated: fee.feeEstimated,
+          feeConverted: fee.feeConverted ?? null,
+          slippageBps: slip?.bps ?? null,
+          slippageQuote: slip?.quote ?? null,
+          slippageSource: slip?.source ?? null,
+        }
+      } catch (e) {
+        logger.warn(`${logPrefix} trading costs failed: ${e}`)
+        return NO_COSTS
+      }
+    }),
+  )
+}
 
 type BotDoc = {
   _id: unknown
@@ -126,6 +173,7 @@ export class OrderTimelineService {
         out.set(String(b._id), {
           name: b.settings?.name ?? '',
           kind,
+          ...(b.settings?.strategy && { strategy: b.settings.strategy }),
           ...(parentId && { parentId, leg: b.settings?.strategy }),
         })
       })
@@ -183,9 +231,12 @@ export class OrderTimelineService {
       id: String(d._id),
       time: Number(d.updateTime) || 0,
     }))
-    const rows = docs
+    const fills = docs
       .filter(isFill)
-      .map((d) => toTimelineRow(d, bots.get(d.botId ?? '')))
+    const costs = await costsOf(fills, userId, paperContext)
+    const rows = fills.map((d, i) =>
+      toTimelineRow(d, bots.get(d.botId ?? ''), costs[i]),
+    )
     return {
       rows,
       next: more ? nextCursor(read, cursor) : null,
@@ -201,6 +252,7 @@ export class OrderTimelineService {
     paperContext: boolean,
     range: TimelineRange,
     res: Response,
+    format: 'csv' | 'json' = 'csv',
   ): Promise<boolean> {
     if (
       this.exportsByUser.has(userId) ||
@@ -258,17 +310,29 @@ export class OrderTimelineService {
         )
         found.forEach((v, k) => bots.set(k, v))
       }
+      const fills = batch.filter(isFill)
+      const costs = await costsOf(fills, userId, paperContext)
       let chunk = ''
-      for (const d of batch) {
-        if (!isFill(d)) continue
+      fills.forEach((d, i) => {
         const b = bots.get(d.botId ?? '')
-        chunk += `${csvLine(toTimelineRow(d, b?.name ? b : undefined))}\r\n`
+        const row = toTimelineRow(d, b?.name ? b : undefined, costs[i])
+        chunk +=
+          format === 'json'
+            ? `${rowsOut ? ',' : ''}\n${JSON.stringify({
+                timeUtc: row.time ? new Date(row.time).toISOString() : null,
+                ...row,
+              })}`
+            : `${csvLine(row)}\r\n`
         rowsOut++
-      }
+      })
       if (chunk) await write(chunk)
     }
     try {
-      await write(`﻿${CSV_HEADER.map(csvField).join(',')}\r\n`)
+      await write(
+        format === 'json'
+          ? '['
+          : `﻿${CSV_HEADER.map(csvField).join(',')}\r\n`,
+      )
       let batch: TimelineOrderDoc[] = []
       const heads = await Promise.all(cursors.map((c) => c.next()))
       for (;;) {
@@ -285,6 +349,7 @@ export class OrderTimelineService {
         }
       }
       if (!aborted && batch.length) await flush(batch)
+      if (!aborted && format === 'json') await write('\n]\n')
     } catch (e) {
       aborted = true
       logger.error(`${logPrefix} export failed | user ${userId} | ${e}`)
@@ -331,9 +396,15 @@ export const orderTimelineExportHandler =
     }
     const paperContext = req.headers['paper-context'] === 'true'
     const range = rangeFromQuery(req.query)
-    const name = `gainium-fills-${new Date().toISOString().slice(0, 10)}.csv`
+    const format = req.query.format === 'json' ? 'json' : 'csv'
+    const name = `gainium-fills-${new Date().toISOString().slice(0, 10)}.${format}`
     res.status(200)
-    res.setHeader('Content-Type', 'text/csv; charset=utf-8')
+    res.setHeader(
+      'Content-Type',
+      format === 'json'
+        ? 'application/json; charset=utf-8'
+        : 'text/csv; charset=utf-8',
+    )
     res.setHeader('Content-Disposition', `attachment; filename="${name}"`)
     res.setHeader('Cache-Control', 'no-store')
     const ran = await OrderTimelineService.getInstance().exportCsv(
@@ -341,6 +412,7 @@ export const orderTimelineExportHandler =
       paperContext,
       range,
       res,
+      format,
     )
     if (!ran) {
       res.removeHeader('Content-Disposition')

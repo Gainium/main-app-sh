@@ -39,6 +39,8 @@ export type TimelineBotInfo = {
   kind: TimelineBotKind
   /** LONG / SHORT for a hedge or signal leg */
   leg?: string
+  /** the bot's own settings.strategy (LONG / SHORT / NEUTRAL), when set */
+  strategy?: string
   /** the hedge or signal container, for links */
   parentId?: string
 }
@@ -61,12 +63,31 @@ export type TimelineOrderDoc = {
   feePaid?: string
   feeAsset?: string
   feeSide?: string
+  feeBreakdown?: { asset?: string; amount?: string }[]
+  origPrice?: string
+  origQty?: string
+  refPrice?: string
+  fundingSource?: string
+  transactTime?: number
   exchange?: string
   exchangeUUID?: string
   botId?: string
   dealId?: string
   positionSide?: string
   reduceOnly?: boolean
+  /** set by the service, not read: the trading-cost lookups key on them */
+  userId?: string
+  paperContext?: boolean
+}
+
+/** Fee in quote and MARKET slippage, as `tradingCosts()` states them. */
+export type TimelineCosts = {
+  feeQuote: number | null
+  feeEstimated: boolean | null
+  feeConverted: boolean | null
+  slippageBps: number | null
+  slippageQuote: number | null
+  slippageSource: string | null
 }
 
 export type TimelineRow = {
@@ -76,6 +97,7 @@ export type TimelineRow = {
   botName: string
   botKind: TimelineBotKind | null
   leg: string | null
+  strategy: string | null
   parentBotId: string | null
   dealId: string | null
   symbol: string
@@ -91,6 +113,16 @@ export type TimelineRow = {
   value: number
   fee: number | null
   feeAsset: string | null
+  /** fee in the pair's quote: venue-reported, converted, or estimated */
+  feeQuote: number | null
+  feeEstimated: boolean | null
+  /** paid in a third asset (exchange token), valued at the fill's minute */
+  feeConverted: boolean | null
+  /** MARKET orders only; positive = adverse */
+  slippageBps: number | null
+  slippageQuote: number | null
+  /** recorded | reconstructed */
+  slippageSource: string | null
   exchange: string
   exchangeUUID: string
 }
@@ -113,6 +145,12 @@ export const TIMELINE_PROJECTION = {
   feePaid: 1,
   feeAsset: 1,
   feeSide: 1,
+  feeBreakdown: 1,
+  origPrice: 1,
+  origQty: 1,
+  refPrice: 1,
+  fundingSource: 1,
+  transactTime: 1,
   exchange: 1,
   exchangeUUID: 1,
   botId: 1,
@@ -213,6 +251,7 @@ export const isFill = (o: TimelineOrderDoc): boolean =>
 export const toTimelineRow = (
   o: TimelineOrderDoc,
   bot: TimelineBotInfo | undefined,
+  costs?: TimelineCosts,
 ): TimelineRow => {
   const qty = num(o.executedQty)
   const avg = num(o.avgPrice)
@@ -234,6 +273,7 @@ export const toTimelineRow = (
     botName: bot?.name ?? '',
     botKind: bot?.kind ?? null,
     leg: bot?.leg ?? null,
+    strategy: bot?.strategy ?? null,
     parentBotId: bot?.parentId ?? null,
     dealId: o.dealId || null,
     symbol: o.symbol ?? '',
@@ -249,6 +289,13 @@ export const toTimelineRow = (
     value: quote > 0 ? quote : qty * price,
     fee,
     feeAsset: fee === null ? null : (feeAsset ?? null),
+    feeQuote: costs?.feeQuote ?? null,
+    feeEstimated: costs?.feeQuote == null ? null : (costs.feeEstimated ?? null),
+    feeConverted:
+      costs?.feeQuote == null ? null : (costs.feeConverted ?? false),
+    slippageBps: costs?.slippageBps ?? null,
+    slippageQuote: costs?.slippageQuote ?? null,
+    slippageSource: costs?.slippageSource ?? null,
     exchange: o.exchange ?? '',
     exchangeUUID: o.exchangeUUID ?? '',
   }
@@ -325,7 +372,7 @@ export const CSV_HEADER = [
   'Time (UTC)',
   'Bot',
   'Bot type',
-  'Leg',
+  'Strategy',
   'Pair',
   'Side',
   'Role',
@@ -338,6 +385,10 @@ export const CSV_HEADER = [
   'Quote asset',
   'Fee',
   'Fee asset',
+  'Fee in quote',
+  'Fee estimated',
+  'Slippage (bps)',
+  'Slippage (quote)',
   'Exchange',
   'Deal ID',
   'Bot ID',
@@ -358,7 +409,7 @@ export const csvLine = (r: TimelineRow): string =>
     r.time ? new Date(r.time).toISOString() : '',
     r.botName,
     r.botKind ? KIND_LABEL[r.botKind] : '',
-    r.leg ?? '',
+    r.strategy ?? '',
     r.baseAsset && r.quoteAsset ? `${r.baseAsset}/${r.quoteAsset}` : r.symbol,
     r.side,
     ROLE_LABEL[r.typeOrder] ?? r.typeOrder,
@@ -371,6 +422,10 @@ export const csvLine = (r: TimelineRow): string =>
     r.quoteAsset,
     plainNumber(r.fee),
     r.feeAsset ?? '',
+    plainNumber(r.feeQuote),
+    r.feeEstimated === null ? '' : r.feeEstimated ? 'yes' : 'no',
+    r.slippageBps === null ? '' : r.slippageBps.toFixed(2),
+    plainNumber(r.slippageQuote),
     r.exchange,
     r.dealId ?? '',
     r.botId,

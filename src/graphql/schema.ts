@@ -6907,6 +6907,7 @@ export const BotSchema = /* GraphQL */ `
     botKind: String
     "LONG / SHORT for a hedge or signal leg."
     leg: String
+    strategy: String
     parentBotId: String
     dealId: String
     symbol: String
@@ -6923,6 +6924,16 @@ export const BotSchema = /* GraphQL */ `
     value: Float
     fee: Float
     feeAsset: String
+    # fee in the pair's quote: venue-reported, converted from a fee token at
+    # the fill's minute, or the stored-rate estimate (feeEstimated true)
+    feeQuote: Float
+    feeEstimated: Boolean
+    feeConverted: Boolean
+    # MARKET orders only; positive = adverse
+    slippageBps: Float
+    slippageQuote: Float
+    # recorded | reconstructed
+    slippageSource: String
     exchange: String
     exchangeUUID: String
   }
