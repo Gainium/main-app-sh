@@ -231,8 +231,7 @@ export class OrderTimelineService {
       id: String(d._id),
       time: Number(d.updateTime) || 0,
     }))
-    const fills = docs
-      .filter(isFill)
+    const fills = docs.filter(isFill)
     const costs = await costsOf(fills, userId, paperContext)
     const rows = fills.map((d, i) =>
       toTimelineRow(d, bots.get(d.botId ?? ''), costs[i]),
@@ -329,9 +328,7 @@ export class OrderTimelineService {
     }
     try {
       await write(
-        format === 'json'
-          ? '['
-          : `﻿${CSV_HEADER.map(csvField).join(',')}\r\n`,
+        format === 'json' ? '[' : `﻿${CSV_HEADER.map(csvField).join(',')}\r\n`,
       )
       let batch: TimelineOrderDoc[] = []
       const heads = await Promise.all(cursors.map((c) => c.next()))
