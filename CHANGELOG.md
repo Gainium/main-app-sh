@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.141.0] - 2026-12-07
+
+### Changed
+
+- DCA orders are called DCA orders everywhere: the fill alert type is now dcaOrderFilled with %dcaOrderNumber% / %totalDcaOrders% placeholders, the funding preview fields are dcaQty / dcaQuote / dcaLevels, and the order timeline labels a DCA order as DCA.
+
 ## [1.140.1] - 2026-12-07
 
 ### Added
