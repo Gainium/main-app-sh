@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.139.45] - 2026-12-07
+
+### Security
+
+- Updated the realtime socket server and its WebSocket transport to releases that fix memory-exhaustion and upgrade-error denial-of-service advisories, and updated mongoose to a release that hardens projection and filter sanitization
+
 ## [1.139.44] - 2026-12-06
 
 ### Fixed
