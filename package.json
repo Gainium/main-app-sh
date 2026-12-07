@@ -97,11 +97,11 @@
     "js-yaml": "^4.1.0",
     "jsonwebtoken": "^9.0.3",
     "moment-timezone": "^0.6.0",
-    "mongoose": "^9.11.4",
+    "mongoose": "^9.12.2",
     "node-cron": "^4.2.1",
     "node-kraken-api": "^2.2.2",
     "redis": "^5.10.0",
-    "socket.io": "^4.8.3",
+    "socket.io": "^4.8.4",
     "socket.io-client": "^4.8.3",
     "swagger-ui-express": "^5.0.1",
     "uuid": "^13.0.0"
@@ -112,7 +112,9 @@
     "@scalar/types": {
       "zod": "^4.6.6"
     },
-    "@graphql-tools/utils@12": "~12.0.2"
+    "@graphql-tools/utils@12": "~12.0.2",
+    "engine.io": "^6.6.13",
+    "ws": "^8.23.0"
   },
   "version": "1.139.44"
 }
