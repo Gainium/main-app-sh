@@ -16,13 +16,13 @@
 
 ### Fixed
 
-- The deal's MARKET TP BUY (origQty 29.51) filled only 29.34 (
+- Regression test: a Bitget spot short's market take profit that fills short and is completed by its remainder sweep is not closed a second time
 
 ## [1.139.41] - 2026-12-06
 
 ### Changed
 
-- Every closing order the DCA over-close bound cuts or refuses is now recorded with its full breakdown, so platform monitoring raises it without anyone reading bot logs
+- Every closing order the DCA over-close bound cuts or refuses is now recorded with its full breakdown
 
 ## [1.139.40] - 2026-12-06
 
