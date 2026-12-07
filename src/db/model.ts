@@ -242,7 +242,17 @@ export const syncIndexes = async (user = true) => {
   await models.favoriteIndicators.syncIndexes()
   await models.favoritePair.syncIndexes()
   await models.fee.syncIndexes()
-  await models.order.syncIndexes()
+  // MongoDB before 6.0 refuses `$in` in a partial filter, so the order
+  // timeline's partial-cancel index cannot be built there (the timeline then
+  // queries unhinted). Logged rather than thrown so it cannot skip the sync of
+  // every collection after it.
+  await models.order
+    .syncIndexes()
+    .catch((e) =>
+      logger.error(
+        `syncIndexes | orders: ${(e as Error)?.message ?? e} — an index on orders could not be built; the queries it serves run unindexed`,
+      ),
+    )
   await models.pair.syncIndexes()
   await models.snapshot.syncIndexes()
   await models.transaction.syncIndexes()
