@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.141.1] - 2026-12-07
+
+### Fixed
+
+- An order index the database cannot build no longer stops the index sync of every collection after it
+
 ## [1.141.0] - 2026-12-07
 
 ### Changed
