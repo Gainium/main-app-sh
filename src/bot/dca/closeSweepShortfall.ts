@@ -81,8 +81,9 @@ export const canceledRemainderMessage = (p: {
 
 /**
  * Spec `368` §1.2 / spec `369` §1.1.1. A spot SHORT's remainder buy-back that
- * did not fill (cancelled, refused or unanswered),
- * and the account does not hold the quote to buy it back again.
+ * did not fill (cancelled, refused, unanswered or never sent),
+ * and the account does not hold the quote to buy it back again. The text
+ * states only what is recorded: it never claims a buy was sent.
  */
 export const unaffordableShortRemainderMessage = (p: {
   dealId: string
@@ -95,13 +96,13 @@ export const unaffordableShortRemainderMessage = (p: {
 }) =>
   `Deal ${p.dealId} (${p.symbol}) closed with ${fmt(p.unbought)} ${
     p.baseAsset
-  } not bought back: the market buy of the rest of the short did not fill. Buying it back needs about ${fmt(
+  } not bought back: no fill is recorded for their buy-back. Buying it back needs about ${fmt(
     p.need,
   )} ${p.quoteAsset}, the account has ${fmt(Math.max(p.free, 0))} ${
     p.quoteAsset
   } free, ${fmt(p.need - Math.max(p.free, 0))} ${
     p.quoteAsset
-  } short. The short is still open on the account for those coins, not in this deal's profit, and no bot manages it.`
+  } short. By this deal's records those coins are still owed on the account; they are not in this deal's profit, and no bot manages them.`
 
 /**
  * Spec `375`. A spot SHORT deal's stop loss fired, but its market buy-back was
@@ -139,7 +140,7 @@ export const canceledShortRemainderMessage = (p: {
 }) =>
   `Deal ${p.dealId} (${p.symbol}) closed with ${fmt(p.unbought)} ${
     p.baseAsset
-  } not bought back: the exchange cancelled the market buy of the rest of the short twice without filling. The short is still open on the account for those coins, not in this deal's profit, and no bot manages it.`
+  } not bought back: the exchange cancelled the market buy of the rest of the short twice without filling. By this deal's records those coins are still owed on the account; they are not in this deal's profit, and no bot manages them.`
 
 /**
  * Spec `293`. A close the venue refused for part of the position can leave a

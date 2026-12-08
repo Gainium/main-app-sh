@@ -63,5 +63,5 @@ export const closeFoundLessPositionMessage = (params: {
     venue === null
       ? ''
       : ` The exchange position on ${symbol} after the close was ${venue} ${baseAsset}.`
-  return `Deal ${dealId} closed with less position on the exchange than on its books: it held ${booked} ${baseAsset}, the take profit closed ${sold}, and the exchange refused the remaining ${missing} ${baseAsset} because there was no position left to close.${venuePart} Something else closed part of this position: another bot trading ${symbol} on the same one-way account, or a manual close. Check the position on the exchange.`
+  return `Deal ${dealId} closed with less position on the exchange than on its books: it held ${booked} ${baseAsset}, the take profit closed ${sold}, and the exchange refused the remaining ${missing} ${baseAsset} because there was no position left to close.${venuePart} Check the position on the exchange.`
 }

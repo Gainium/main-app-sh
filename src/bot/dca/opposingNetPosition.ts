@@ -82,7 +82,7 @@ export const opposingNewDealRefusal = (params: {
 }): string => {
   const { symbol, side, heldSide, holder } = params
   if (holder) {
-    return `Not opening a ${side} deal on ${symbol}: this one-way futures account has ${openDealPhrase(heldSide, holder)}, and both share one net position on the exchange, so a ${side} deal would only net against it. Close that deal first, or enable hedge mode on the exchange account.`
+    return `Not opening a ${side} deal on ${symbol}: on this one-way futures account our records show ${openDealPhrase(heldSide, holder)}, and both directions share one net position on the exchange. Close that deal first, or enable hedge mode on the exchange account.`
   }
   return `Not opening a ${side} deal on ${symbol}: this one-way futures account already holds a ${heldSide} position on it, and both share one net position on the exchange. Close that position on the exchange first, or enable hedge mode on the exchange account.`
 }
@@ -109,7 +109,7 @@ export const closeHeldAgainstMessage = (params: {
   reason: string
 }): string => {
   const { dealId, symbol, side, heldSide, reason } = params
-  return `Close of ${side} deal ${dealId} refused by the exchange (${reason}): the account's net position on ${symbol} is ${heldSide}, not flat, so the deal was not booked closed. On a one-way account opposite-direction bots share one net position; close the ${heldSide} side or settle this deal manually.`
+  return `Close of ${side} deal ${dealId} refused by the exchange (${reason}): the exchange reports the account's net position on ${symbol} as ${heldSide}, not flat, so the deal was not booked closed. Check the position on the exchange; close the ${heldSide} side or settle this deal manually.`
 }
 
 /**
@@ -188,7 +188,7 @@ export const dcaOrderHeldMessage = (params: {
           holder,
         )
       : `an open ${hold.heldSide} deal on it`
-    return `${side} DCA order on ${symbol} not placed: this one-way futures account has ${deal}, and both share one net position on the exchange, so adding to the ${side} side would only net against it. ${retry} Close one of the two directions, or enable hedge mode on the exchange account.`
+    return `${side} DCA order on ${symbol} not placed: on this one-way futures account our records show ${deal}, and both directions share one net position on the exchange. ${retry} Close one of the two directions, or enable hedge mode on the exchange account.`
   }
   const owner = holder
     ? ` It belongs to open deal ${holder.dealId}${holder.botName ? ` on bot "${holder.botName}"` : ''}.`

@@ -11134,7 +11134,7 @@ class MainBot<T extends IMainBot> {
     // that sends a second close for coins the first one already moved.
     const overClose = await this.closingOrderOverClose(order)
     if (overClose === 'refuse') {
-      const reason = `Closing order refused: the deal has nothing left to close. Order ${order.clientOrderId} ${order.symbol} qty ${order.origQty}, price ${order.price}, side ${order.side}`
+      const reason = `Closing order refused: this deal's records show nothing left to close. Order ${order.clientOrderId} ${order.symbol} qty ${order.origQty}, price ${order.price}, side ${order.side}`
       await this.handleOrderErrors(
         reason,
         order,
