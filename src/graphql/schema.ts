@@ -5072,6 +5072,7 @@ export const BotSchema = /* GraphQL */ `
   }
   type dcaDeal {
     startBlocked: dealStartBlock
+    orderBlocked: dealOrderBlock
     paperContext: Boolean
     parentBotId: String
     positionEntries: Float
@@ -5147,6 +5148,21 @@ export const BotSchema = /* GraphQL */ `
   # or one of our pre-send guards held it back on the venue's behalf. Present
   # only while the deal is still unstarted; cleared as soon as an opening order
   # is accepted. Descriptive - the deal is NOT in an error state.
+  type dealOrderBlock {
+    # User-facing reason the exchange refuses one of the open deal's orders.
+    reason: String
+    # Bot-error subType, e.g. "Not enough balance".
+    subType: String
+    # The refused order's role: DCA, grid, take profit…
+    orderType: String
+    side: String
+    price: Float
+    # ms epoch of the first refusal while any level stayed refused.
+    since: Date
+    # ms epoch of the most recent refusal.
+    lastAttempt: Date
+    attempts: Int
+  }
   type dealStartBlock {
     # User-facing reason the opening order was not accepted.
     reason: String
@@ -5208,6 +5224,7 @@ export const BotSchema = /* GraphQL */ `
   }
   type comboDeal {
     startBlocked: dealStartBlock
+    orderBlocked: dealOrderBlock
     paperContext: Boolean
     parentBotId: String
     flags: [String]

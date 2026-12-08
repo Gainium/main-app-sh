@@ -117,6 +117,7 @@ import {
   RRSlTypeEnum,
   ComboBotSchema,
   DealStartBlock,
+  DealOrderBlock,
   ClearPairsSchema,
   OrderAdditionalParams,
 } from '../../types'
@@ -211,6 +212,11 @@ import {
   DealFunding,
 } from '../../types'
 import { ExchangeIntervals } from '../../types'
+import {
+  addDealOrderBlock,
+  blocksOpenDeal,
+  clearDealOrderBlock,
+} from './dealOrderBlock'
 import {
   addProfitCorrection,
   invalidProfitCorrection,
@@ -2102,6 +2108,73 @@ function createDCABotHelper<
         // explained.
         this.handleWarn(
           `markDealStartBlocked failed for deal ${dealId}: ${
+            (e as Error)?.message ?? e
+          }`,
+        )
+      }
+    }
+
+    /**
+     * Spec 396: keep the deal's `orderBlocked` record in step with a refusal
+     * (`reason`) or a resolved level (`null`). Only an OPEN deal: the opening
+     * order has `startBlocked`, and a closed deal has nothing left to place.
+     * Writes only when the record changes, so the clear on every accepted
+     * order costs a map lookup.
+     */
+    protected override async markDealOrderBlocked(
+      order: Order,
+      reason: string | null,
+      subType?: string,
+    ): Promise<void> {
+      if (!blocksOpenDeal(order)) {
+        return
+      }
+      const dealId = `${order.dealId}`
+      const fullDeal = this.getDeal(dealId)
+      if (!fullDeal) {
+        return
+      }
+      const deal = fullDeal.deal
+      const prev = deal.orderBlocked
+      let next: DealOrderBlock | undefined
+      if (reason === null) {
+        if (!prev) {
+          return
+        }
+        next = clearDealOrderBlock(prev, order)
+        if (next === prev) {
+          return
+        }
+      } else {
+        if (deal.status !== DCADealStatusEnum.open) {
+          return
+        }
+        next = addDealOrderBlock(
+          prev,
+          order,
+          reason,
+          subType ?? this.getErrorSubType(reason),
+          Date.now(),
+        )
+      }
+      try {
+        if (next) {
+          deal.orderBlocked = next
+        } else {
+          delete deal.orderBlocked
+        }
+        await this.dealsDb.updateData(
+          { _id: dealId } as any,
+          (next
+            ? { $set: { orderBlocked: next } }
+            : { $unset: { orderBlocked: 1 } }) as any,
+        )
+        this.setDeal(fullDeal, false)
+        this.emit('bot deal update', deal)
+      } catch (e) {
+        // Never let an explanation break the order path.
+        this.handleWarn(
+          `markDealOrderBlocked failed for deal ${dealId}: ${
             (e as Error)?.message ?? e
           }`,
         )

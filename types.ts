@@ -2068,6 +2068,16 @@ export interface DCADealsSchema extends SchemaI {
    */
   startBlocked?: DealStartBlock
   /**
+   * An order of this OPEN deal the exchange keeps refusing, and that the bot
+   * keeps trying to place (spec 396). The deal-level counterpart of the bot's
+   * `error` status: a multi-pair bot's error otherwise did not say which deal
+   * it was about, and the deal itself read as healthy. Set by
+   * `markDealOrderBlocked`; cleared level by level as each refused level is
+   * accepted, given up or no longer wanted. Descriptive only: it never
+   * changes deal status.
+   */
+  orderBlocked?: DealOrderBlock
+  /**
    * A trailing TAKE PROFIT close the exchange refused, and what the engine is
    * doing about it. Spec `050`.
    *
@@ -2183,6 +2193,31 @@ export type DealStartBlock = {
   scope?: string
   /** Restriction level where the venue grades one (Binance QR 1 | 2 | 3). */
   level?: number
+}
+
+/**
+ * An order of an open deal the exchange refuses (spec 396). Descriptive only —
+ * see `DCADealsSchema['orderBlocked']`.
+ */
+export type DealOrderBlock = {
+  /** User-facing reason (the bot message for the most recent refusal). */
+  reason: string
+  /** Bot-error subType, e.g. `Not enough balance`. */
+  subType?: string
+  /** The refused order's role: `DCA`, `grid`, `take profit`, … */
+  orderType?: string
+  /** BUY | SELL of the most recent refusal. */
+  side?: string
+  /** Limit price of the most recent refusal, when it has one. */
+  price?: number
+  /** ms epoch of the first refusal while any level stayed refused. */
+  since: number
+  /** ms epoch of the most recent refusal. */
+  lastAttempt: number
+  /** Refusals counted since `since`. */
+  attempts: number
+  /** The refused levels still outstanding (internal keys). */
+  levels: string[]
 }
 
 export enum AddFundsTypeEnum {

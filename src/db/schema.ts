@@ -2345,6 +2345,26 @@ const startBlocked = {
 }
 
 /**
+ * An open deal's order the venue keeps refusing — see `DealOrderBlock` in
+ * `types.ts`. Spec 396. A plain value object, not a sub-document.
+ */
+const orderBlocked = {
+  type: {
+    reason: String,
+    subType: String,
+    orderType: String,
+    side: String,
+    price: Number,
+    since: Number,
+    lastAttempt: Number,
+    attempts: Number,
+    levels: [String],
+  },
+  _id: false,
+  required: false,
+}
+
+/**
  * A refused trailing take-profit close and its retry — see
  * `TrailingCloseRetry` in `types.ts`. `_id: false` for the same reason as
  * `startBlocked`: a plain value object, not a sub-document.
@@ -2392,6 +2412,7 @@ const dealFundingHold = {
 
 const dcaDealSchema: Schema<DCADealsSchema> = new Schema({
   startBlocked,
+  orderBlocked,
   trailingClose,
   // Spec 375 §1.5: a refused spot SHORT stop-loss buy-back awaiting its retry.
   slRefusedAt: {
@@ -2655,6 +2676,7 @@ const dcaDealSchema: Schema<DCADealsSchema> = new Schema({
 
 const comboDealSchema: Schema<ComboDealsSchema> = new Schema({
   startBlocked,
+  orderBlocked,
   // Combo inherits the trail, and the retry with it, through the DCA mixin.
   trailingClose,
   feeSizingFallback,

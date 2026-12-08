@@ -2514,6 +2514,10 @@ class MainBot<T extends IMainBot> {
       try {
         if (await this.replaceVenueCanceled(o)) {
           placed++
+        } else {
+          // Not wanted any more, or already resting: either way not refused.
+          // Spec 396.
+          this.markDealOrderBlocked(o, null).catch(() => undefined)
         }
       } catch (e) {
         this.handleWarn(
@@ -2691,6 +2695,7 @@ class MainBot<T extends IMainBot> {
       this.handleLog(
         `Order ${order.clientOrderId} (${order.typeOrder}) refused for balance since ${new Date(spell.firstAt).toISOString()}, giving up on level ${order.ladderLevel ?? order.origPrice}`,
       )
+      this.markDealOrderBlocked(order, null).catch(() => undefined)
       this.giveUpBalanceRefusedLevel(order).catch((e) =>
         this.handleWarn(
           `Cannot record level ${order.origPrice} as skipped: ${(e as Error)?.message ?? e}`,
@@ -5732,6 +5737,11 @@ class MainBot<T extends IMainBot> {
     // above). Quote it: the figures before it are our stored balance row,
     // which can disagree with what the venue counts as spendable.
     message = `${message}, exchange reply - ${errorString}`
+    // Spec 396: say on the deal itself which of its orders is refused. Not
+    // awaited: an explanation must never hold up the order path.
+    if (setError && order.typeOrder !== TypeOrderEnum.stab) {
+      this.markDealOrderBlocked(order, message, subType).catch(() => undefined)
+    }
     if (order.typeOrder !== TypeOrderEnum.stab) {
       if (setError || sendError) {
         this.botEventDb
@@ -9756,6 +9766,20 @@ class MainBot<T extends IMainBot> {
   ): Promise<void> {}
 
   /**
+   * Record on an OPEN deal that the exchange refuses one of its orders, or
+   * (`reason: null`) that a refused level is resolved: accepted, given up, or
+   * no longer wanted. Spec 396. The deal-level face of the bot's `error`:
+   * on a multi-pair bot the error alone did not say which deal it was about,
+   * and the deal read as healthy. Descriptive only, never changes deal
+   * status. No-op on bot types without deals; `dcaHelper` overrides it.
+   */
+  protected async markDealOrderBlocked(
+    _order: Order,
+    _reason: string | null,
+    _subType?: string,
+  ): Promise<void> {}
+
+  /**
    * Schedule a bounded, deduped re-send of an order soft-skipped by a Binance
    * Quantitative Rules (-4400) cooldown. The order was NOT sent to the exchange
    * (delay, don't fail), so nothing else will re-place it reliably during normal
@@ -10999,6 +11023,11 @@ class MainBot<T extends IMainBot> {
           this.emit('bot settings update', update)
         }
       })
+    this.markDealOrderBlocked(
+      order,
+      message,
+      unplaceableGridOrderSubType,
+    ).catch(() => undefined)
     await this.processError(
       this.botId,
       unplaceableGridOrderSubType,
@@ -12711,6 +12740,7 @@ class MainBot<T extends IMainBot> {
         if (request.status === StatusEnum.ok) {
           this.priceBandRepriced?.delete(order.clientOrderId)
           this.clearGridOrderStuck(order)
+          this.markDealOrderBlocked(order, null).catch(() => undefined)
           this.dropHeldTakeProfits(order)
           processedOrder = request.data
           // The answer is about the order this request named, whatever client
