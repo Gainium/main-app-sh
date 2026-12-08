@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.142.0] - 2026-12-08
+
+### Added
+
+- Deals record an order the exchange keeps refusing (reason, level, attempts) and expose it over GraphQL
+
 ## [1.141.7] - 2026-12-08
 
 ### Fixed
