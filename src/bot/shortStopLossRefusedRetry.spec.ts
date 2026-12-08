@@ -96,6 +96,10 @@ const buildBot = (
     botSlPerc?: string
     /** The deal's SL reference price (its average). */
     avg?: number
+    /** `dealCloseConditionSL` (default `tp`, a price stop loss). */
+    slCondition?: string
+    /** A fixed stop-loss price (`useFixedSLPrices` + `fixedSlPrice`). */
+    fixedSl?: number
   } = {},
 ) => {
   const deal: any = {
@@ -162,7 +166,10 @@ const buildBot = (
     async getAggregatedSettings(deal?: any) {
       return {
         useSl: true,
-        dealCloseConditionSL: 'tp',
+        dealCloseConditionSL: opts.slCondition ?? 'tp',
+        ...(opts.fixedSl !== undefined
+          ? { useFixedSLPrices: true, fixedSlPrice: `${opts.fixedSl}` }
+          : {}),
         useMultiSl: !!opts.multiSl,
         multiSl: opts.multiSl
           ? [
@@ -480,11 +487,17 @@ describe('a refused stop loss that moveSL moved into profit (spec 397)', () => {
   const markerSaves = (bot: any) =>
     bot.saves.filter((p: any) => 'slRefusedAt' in p)
   /** Safe side of the level, then a real crossing that the venue refuses. */
-  const crossAndRefuse = async (botSlPerc: string | null = '-10') => {
+  const crossAndRefuse = async (
+    botSlPerc: string | null = '-10',
+    slCondition?: string,
+    fixedSl?: number,
+  ) => {
     const built = buildBot({
       movedSl: true,
       botSlPerc: botSlPerc ?? undefined,
       avg: AVG,
+      slCondition,
+      fixedSl,
     })
     built.bot.price = SL_LEVEL - 1
     await tick(built.bot)
@@ -621,6 +634,102 @@ describe('a refused stop loss that moveSL moved into profit (spec 397)', () => {
     expect(full.deal.moveSlArmed).to.equal(true)
     bot.price = SL_LEVEL - 1
     await tick(bot)
+    expect(bot.sent).to.have.length(1)
+  })
+
+  it('§2.7 SHORT webhook stop loss: refusal, then the price runs past slPerc: no close', async () => {
+    const { bot, full } = await crossAndRefuse('-10', 'webhook')
+    bot.answer = 'accept'
+    bot.price = AVG * 1.12
+    for (let i = 0; i < 4; i++) {
+      await clock.tickAsync(15 * MIN)
+      await tick(bot)
+    }
+    expect(bot.sent).to.have.length(1)
+    expect(full.closeBySl).to.equal(false)
+  })
+
+  it('§2.7 SHORT webhook stop loss: back on the safe side re-arms; the next crossing fires the moved stop', async () => {
+    const { bot, full } = await crossAndRefuse('-10', 'webhook')
+    bot.price = SL_LEVEL - 1
+    await tick(bot)
+    expect(full.deal.slRefusedAt).to.equal(undefined)
+    expect(full.deal.moveSlArmed).to.equal(true)
+    await clock.tickAsync(MIN)
+    bot.price = PRICE
+    await tick(bot)
+    expect(bot.sent).to.have.length(2)
+  })
+
+  it('§2.7 LONG webhook stop loss: refusal, then the price runs past slPerc: no close', async () => {
+    const { bot, full } = buildBot({
+      long: true,
+      movedSl: true,
+      botSlPerc: '-10',
+      avg: AVG_LONG,
+      slCondition: 'webhook',
+    })
+    bot.answer = 'accept'
+    full.deal.slRefusedAt = { at: 1, next: 2, attempt: 1 }
+    bot.price = AVG_LONG * 0.88
+    for (let i = 0; i < 4; i++) {
+      await clock.tickAsync(15 * MIN)
+      await tick(bot)
+    }
+    expect(bot.sent).to.deep.equal([])
+    expect(full.closeBySl).to.equal(false)
+  })
+
+  it('§2.8 SHORT fixed stop-loss price: the fallback is fixedSlPrice, not slPerc', async () => {
+    const fixed = AVG * 1.05
+    const { bot, full } = await crossAndRefuse('-10', undefined, fixed)
+    bot.price = AVG * 1.04
+    for (let i = 0; i < 4; i++) {
+      await clock.tickAsync(15 * MIN)
+      await tick(bot)
+    }
+    expect(bot.sent).to.have.length(1)
+    bot.price = AVG * 1.0501
+    bot.answer = 'accept'
+    await tick(bot)
+    expect(bot.sent).to.have.length(2)
+    expect(full.closeBySl).to.equal(true)
+    expect(
+      bot.logs.some((l: string) =>
+        l.includes(`stop loss from before the move ${fixed}`),
+      ),
+    ).to.equal(true)
+  })
+
+  it('§2.8 LONG fixed stop-loss price: the fallback is fixedSlPrice, not slPerc', async () => {
+    const fixed = AVG_LONG * 0.95
+    const { bot, full } = buildBot({
+      long: true,
+      movedSl: true,
+      botSlPerc: '-10',
+      avg: AVG_LONG,
+      fixedSl: fixed,
+    })
+    full.deal.slRefusedAt = { at: 1, next: 2, attempt: 1 }
+    bot.answer = 'accept'
+    bot.price = AVG_LONG * 0.96
+    await clock.tickAsync(15 * MIN)
+    await tick(bot)
+    expect(bot.sent).to.deep.equal([])
+    bot.price = AVG_LONG * 0.9499
+    await tick(bot)
+    expect(bot.sent).to.have.length(1)
+    expect(bot.sent[0].side).to.equal('SELL')
+  })
+
+  it('§2.8 a fixed stop-loss price not further on the loss side than the moved level gives no fallback', async () => {
+    const { bot } = await crossAndRefuse('-10', undefined, SL_LEVEL * 0.99)
+    bot.answer = 'accept'
+    bot.price = AVG * 1.5
+    for (let i = 0; i < 4; i++) {
+      await clock.tickAsync(15 * MIN)
+      await tick(bot)
+    }
     expect(bot.sent).to.have.length(1)
   })
 

@@ -34925,20 +34925,29 @@ function createDCABotHelper<
      * Spec 397: the stop loss the bot had before moveSL moved it into profit,
      * from the bot's own `slPerc` (the deal's was overwritten by the move).
      * `undefined` unless it is a real level further on the loss side than the
-     * moved one.
+     * moved one, and unless that stop loss closed on price at all: with any
+     * other close condition (a webhook, an indicator) `slPerc` was never a
+     * level the deal would have closed at. A valid fixed stop-loss price is
+     * used as is, as `getDealStopLossPrice` does.
      */
     private async originalSlLevel(
       d: FullDeal<ExcludeDoc<Deal>>,
       movedLevel: number,
       avgPrice: number | undefined,
     ): Promise<number | undefined> {
-      const { slPerc, useFixedSLPrices } = await this.getAggregatedSettings()
-      const level = await this.slPercLevel(
-        d.deal,
-        slPerc,
-        avgPrice,
-        !!useFixedSLPrices,
-      )
+      const { dealCloseConditionSL, useFixedSLPrices, fixedSlPrice } =
+        await this.getAggregatedSettings(d.deal)
+      if (dealCloseConditionSL !== CloseConditionEnum.tp) {
+        return undefined
+      }
+      const { slPerc } = await this.getAggregatedSettings()
+      const level =
+        useFixedSLPrices &&
+        fixedSlPrice &&
+        !isNaN(+fixedSlPrice) &&
+        isFinite(+fixedSlPrice)
+          ? +fixedSlPrice
+          : await this.slPercLevel(d.deal, slPerc, avgPrice, !!useFixedSLPrices)
       if (
         level === undefined ||
         !Number.isFinite(level) ||
