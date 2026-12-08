@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.141.7] - 2026-12-08
+
+### Fixed
+
+- Combo bots place a grid order refused for insufficient balance again on a back-off, so the bot's error clears once funds are added instead of staying until a restart
+- "Not enough balance" alerts name the pair and the deal
+
 ## [1.141.6] - 2026-12-08
 
 ### Fixed
