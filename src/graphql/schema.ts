@@ -1452,6 +1452,12 @@ export const BotSchema = /* GraphQL */ `
     split. Chasing limit and split are for adding to DCA deals only.
     """
     execution: OrderExecutionInput
+    """
+    Wait until price reaches this before adding / reducing: nothing is placed
+    on the exchange or reserved until then. Market, chasing limit or split
+    only (not with a limit). DCA deals only.
+    """
+    triggerPrice: String
   }
   """
   Execute a DCA deal's next DCA order immediately, at market.
@@ -5126,6 +5132,7 @@ export const BotSchema = /* GraphQL */ `
     reduceFunds: [dealFunds]
     pendingAddFunds: [pendingAddFunds]
     pendingReduceFunds: [pendingAddFunds]
+    fundsTriggers: [fundsTrigger]
     blockOrders: [blockOrders]
     cost: Float
     value: Float
@@ -5176,6 +5183,22 @@ export const BotSchema = /* GraphQL */ `
     id: String
     baseRemainder: Boolean
     baseTotal: String
+  }
+  """
+  An add / reduce funds the bot holds until price reaches triggerPrice:
+  nothing is on the exchange and no balance is reserved until then.
+  direction: down fires at or below the price, up at or above it.
+  """
+  type fundsTrigger {
+    id: String
+    kind: String
+    triggerPrice: Float
+    direction: String
+    createdAt: Float
+    qty: String
+    asset: String
+    type: String
+    executionMode: String
   }
   type dealFunds {
     price: Float
@@ -5249,6 +5272,9 @@ export const BotSchema = /* GraphQL */ `
     reduceFunds: [dealFunds]
     pendingAddFunds: [pendingAddFunds]
     pendingReduceFunds: [pendingAddFunds]
+    # DCA deals only; always empty on a Combo deal. Kept on this type so one
+    # deal selection serves both.
+    fundsTriggers: [fundsTrigger]
   }
   type comboTransactions {
     buy: Float

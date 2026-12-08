@@ -1904,6 +1904,8 @@ export interface DCADealsSchema extends SchemaI {
   allowBaseProcess?: boolean
   pendingAddFunds?: (AddFundsSettings & { id: string })[]
   pendingReduceFunds?: (AddFundsSettings & { id: string })[]
+  /** Add / reduce funds waiting for a price; nothing is on the exchange. */
+  fundsTriggers?: FundsTrigger[]
   /**
    * Single position (spec 139): entries the deal holds, counting the base
    * order and one per adopted deal. Missing means 1.
@@ -2216,6 +2218,26 @@ export type AddFundsSettings = {
   execution?: OrderExecution | null
   /** Set by the slice runner on the orders it sends. Never stored. */
   slice?: boolean
+  /**
+   * Add / reduce funds that waits for a price instead of resting on the
+   * exchange: nothing is reserved until price reaches it, then the funds are
+   * added with `execution` (market, chasing limit or split). Not with a limit.
+   */
+  triggerPrice?: string
+}
+
+/**
+ * An add / reduce funds held by the bot until price reaches `triggerPrice`.
+ * `direction` is fixed when it is armed: `down` fires at or below the price,
+ * `up` at or above it, so a dip buy and a breakout buy are told apart.
+ */
+export type FundsTrigger = {
+  id: string
+  kind: 'add' | 'reduce'
+  triggerPrice: number
+  direction: 'down' | 'up'
+  createdAt: number
+  settings: AddFundsSettings
 }
 
 export interface ComboDealsSchema extends DCADealsSchema {

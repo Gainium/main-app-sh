@@ -200,6 +200,7 @@ import {
   MAResult,
   UnPromise,
   AddFundsSettings,
+  FundsTrigger,
   PositionInBot,
   DealStopLossCombo,
   CleanMainBot,
@@ -680,11 +681,16 @@ export type MergeDealsOptions = {
  * change, a share of the balance) and has no meaning for a merged deal.
  */
 /**
- * Pending-retry records on a deal: spec 375's `slRefusedAt` and spec 050's
- * `trailingClose`. `saveDeal` writes a clear of one (`{ key: undefined }`) as
- * `$unset`, and drops both when the deal closes or cancels.
+ * Pending records on a deal: spec 375's `slRefusedAt`, spec 050's
+ * `trailingClose`, and add / reduce funds waiting for a price
+ * (`fundsTriggers`). `saveDeal` writes a clear of one (`{ key: undefined }`)
+ * as `$unset`, and drops them all when the deal closes or cancels.
  */
-const clearedOnDealEnd = ['slRefusedAt', 'trailingClose'] as const
+const clearedOnDealEnd = [
+  'slRefusedAt',
+  'trailingClose',
+  'fundsTriggers',
+] as const
 
 /**
  * Deal settings that only shape the take profit. A deal edit that changes
@@ -1646,6 +1652,14 @@ function createDCABotHelper<
     dealsForStopLossCombo: Map<string, DealStopLossCombo> = new Map()
     dealsDCALevelCheck: Map<string, number> = new Map()
     dealsDCAByMarket: Map<string, number> = new Map()
+    /**
+     * Add / reduce funds waiting for a price, by deal. Checked on every tick of
+     * the deal's symbol, ahead of the price-band gate: a trigger is rare and
+     * cheap to compare, and keeping it out of the gate leaves that untouched.
+     */
+    fundsTriggerWatch: Map<string, FundsTrigger[]> = new Map()
+    /** Trigger ids handed to add / reduce funds and not yet finished. */
+    fundsTriggerFiring: Set<string> = new Set()
     dealsByMarketProcessing: Set<string> = new Set()
     /** Spec 296: dealId → the last token-ratio verdict and what it was for. */
     tokenRatioHolds: Map<
@@ -35103,6 +35117,7 @@ function createDCABotHelper<
       this.dealsForTPLevelCheck.delete(dealId)
       this.closingByTpLogged?.delete(`${dealId}`)
       this.dealsDCAByMarket.delete(dealId)
+      this.fundsTriggerWatch.delete(dealId)
       this.dealsByMarketProcessing.forEach((key) => {
         if (key.includes(dealId)) {
           this.dealsByMarketProcessing.delete(key)
@@ -35118,6 +35133,10 @@ function createDCABotHelper<
       this.checkDealsForDCALevelCheck()
       await this.checkDealsForDCAByMarketCheck()
       await this.checkDealsForTPLevelCheck()
+      this.fundsTriggerWatch = new Map()
+      for (const d of this.allDealsData) {
+        this.setDealForFundsTriggers(d)
+      }
     }
     async isDealForDCAByMarketCheck(d: FullDeal<ExcludeDoc<Deal>>) {
       const settings = await this.getAggregatedSettings(d.deal)
@@ -35630,6 +35649,7 @@ function createDCABotHelper<
       this.setDealForDCALevelCheck(deal)
       await this.setDealForDCAByMarketCheck(deal)
       await this.setDealForTPLevelCheck(deal)
+      this.setDealForFundsTriggers(deal)
     }
 
     async checkDealsAllowedMethods() {
@@ -37552,6 +37572,165 @@ function createDCABotHelper<
       }
     }
 
+    /** Watch a deal's funds triggers, or stop watching when it has none. */
+    setDealForFundsTriggers(deal: FullDeal<ExcludeDoc<Deal>>) {
+      const triggers = deal.deal.fundsTriggers ?? []
+      if (
+        !this.combo &&
+        deal.deal.status === DCADealStatusEnum.open &&
+        triggers.length
+      ) {
+        this.fundsTriggerWatch.set(`${deal.deal._id}`, triggers)
+      } else {
+        this.fundsTriggerWatch.delete(`${deal.deal._id}`)
+      }
+    }
+
+    /**
+     * Hold an add / reduce funds until price reaches `settings.triggerPrice`.
+     * Nothing goes to the exchange and no balance is reserved: when price gets
+     * there, the request runs as if it had been sent then, with the execution
+     * it was given (market, chasing limit or split).
+     *
+     * Returns false when the price is already at the trigger, so the caller
+     * goes on and sends it now.
+     */
+    async armFundsTrigger(
+      deal: FullDeal<ExcludeDoc<Deal>>,
+      kind: 'add' | 'reduce',
+      settings: AddFundsSettings,
+    ): Promise<boolean> {
+      const symbol = deal.deal.symbol.symbol
+      let triggerPrice = +(settings.triggerPrice ?? 0)
+      if (!Number.isFinite(triggerPrice) || triggerPrice <= 0) {
+        this.handleErrors(
+          `${kind === 'add' ? 'Add' : 'Reduce'} funds trigger price must be greater than zero`,
+          '',
+          '',
+          false,
+        )
+        return true
+      }
+      const precision = (await this.getExchangeInfo(symbol))
+        ?.priceAssetPrecision
+      if (precision !== undefined) {
+        triggerPrice = this.math.round(triggerPrice, precision)
+      }
+      const current = await this.getLatestPrice(symbol)
+      if (!current) {
+        this.handleErrors(
+          `${kind === 'add' ? 'Add' : 'Reduce'} funds trigger not set: cannot get the current price`,
+          '',
+          '',
+          false,
+        )
+        return true
+      }
+      if (current === triggerPrice) {
+        return false
+      }
+      const { triggerPrice: _t, ...rest } = settings
+      const trigger: FundsTrigger = {
+        id: v4(),
+        kind,
+        triggerPrice,
+        // Fixed now: the side of the current price the trigger sits on.
+        direction: triggerPrice < current ? 'down' : 'up',
+        createdAt: +new Date(),
+        settings: rest,
+      }
+      const live = this.getDeal(`${deal.deal._id}`) ?? deal
+      const fundsTriggers = [...(live.deal.fundsTriggers ?? []), trigger]
+      live.deal.fundsTriggers = fundsTriggers
+      await this.saveDeal(live, { fundsTriggers })
+      this.setDealForFundsTriggers(this.getDeal(`${deal.deal._id}`) ?? live)
+      this.handleLog(
+        `Deal ${deal.deal._id}: ${kind} funds waits for price ${trigger.direction === 'down' ? '<=' : '>='} ${triggerPrice} (now ${current})`,
+      )
+      return true
+    }
+
+    /** Drop one trigger from its deal. True when it was there. */
+    async removeFundsTrigger(dealId: string, triggerId: string) {
+      const deal = this.getDeal(dealId)
+      if (!deal) {
+        this.fundsTriggerWatch.delete(dealId)
+        return false
+      }
+      const before = deal.deal.fundsTriggers ?? []
+      const fundsTriggers = before.filter((t) => t.id !== triggerId)
+      if (fundsTriggers.length === before.length) {
+        return false
+      }
+      deal.deal.fundsTriggers = fundsTriggers
+      await this.saveDeal(
+        deal,
+        fundsTriggers.length ? { fundsTriggers } : { fundsTriggers: undefined },
+      )
+      this.setDealForFundsTriggers(this.getDeal(dealId) ?? deal)
+      return true
+    }
+
+    /**
+     * Send every add / reduce funds whose trigger price this tick reached.
+     * The trigger is removed and saved before the request is sent, so a
+     * restart or a second tick can never send it twice. Runs whatever the
+     * bot's status: like a market DCA order, it belongs to an open deal.
+     */
+    async checkFundsTriggers(price: number, symbol: string) {
+      for (const [dealId, triggers] of [...this.fundsTriggerWatch]) {
+        const deal = this.getDeal(dealId)
+        if (!deal || deal.deal.status !== DCADealStatusEnum.open) {
+          this.fundsTriggerWatch.delete(dealId)
+          continue
+        }
+        if (deal.deal.symbol.symbol !== symbol) {
+          continue
+        }
+        for (const t of triggers) {
+          const reached =
+            t.direction === 'down'
+              ? price <= t.triggerPrice
+              : price >= t.triggerPrice
+          if (!reached || this.fundsTriggerFiring.has(t.id)) {
+            continue
+          }
+          this.fundsTriggerFiring.add(t.id)
+          try {
+            if (!(await this.removeFundsTrigger(dealId, t.id))) {
+              this.fundsTriggerFiring.delete(t.id)
+              continue
+            }
+            this.handleLog(
+              `Deal ${dealId}: ${t.kind} funds trigger ${t.triggerPrice} reached at ${price}`,
+            )
+            const send =
+              t.kind === 'add'
+                ? this.addDealFunds(this.botId, dealId, t.settings)
+                : this.reduceDealFunds(this.botId, dealId, t.settings)
+            send
+              .catch((e) =>
+                this.handleErrors(
+                  `${t.kind === 'add' ? 'Add' : 'Reduce'} funds at trigger ${t.triggerPrice} failed: ${(e as Error)?.message ?? e}`,
+                  'checkFundsTriggers',
+                  '',
+                  false,
+                ),
+              )
+              .finally(() => this.fundsTriggerFiring.delete(t.id))
+          } catch (e) {
+            this.fundsTriggerFiring.delete(t.id)
+            this.handleErrors(
+              `Funds trigger ${t.id} on deal ${dealId}: ${(e as Error)?.message ?? e}`,
+              'checkFundsTriggers',
+              '',
+              false,
+            )
+          }
+        }
+      }
+    }
+
     @IdMute(mutex, (botId: string) => `${botId}checkDCAByMarketLevel`)
     public async checkDCAByMarketLevel(
       _botId: string,
@@ -38734,6 +38913,9 @@ function createDCABotHelper<
       this.setLastStreamData(msg.symbol, { price: msg.price, time })
       if (msg.price === lastStreamData?.price) {
         return
+      }
+      if (this.fundsTriggerWatch.size) {
+        await this.checkFundsTriggers(msg.price, msg.symbol)
       }
       const hasAllowed = this.hasAllowedStopLossMethods()
       const lastCheck =
@@ -42056,6 +42238,13 @@ function createDCABotHelper<
           true,
         )
       }
+      if (
+        settings.triggerPrice &&
+        (await this.armFundsTrigger(deal, 'add', settings))
+      ) {
+        this.endMethod(_id)
+        return
+      }
       let price = 0
       if (settings.useLimitPrice && settings.limitPrice) {
         price = +settings.limitPrice
@@ -42317,6 +42506,13 @@ function createDCABotHelper<
           false,
           true,
         )
+      }
+      if (
+        settings.triggerPrice &&
+        (await this.armFundsTrigger(deal, 'reduce', settings))
+      ) {
+        this.endMethod(_id)
+        return
       }
       let price = 0
       if (settings.useLimitPrice && settings.limitPrice) {
@@ -42709,6 +42905,13 @@ function createDCABotHelper<
           `Cannot find deal to cancel order in deal with status open`,
           '',
         )
+      }
+      // A funds trigger has no exchange order: cancelling it is dropping it.
+      if ((deal.deal.fundsTriggers ?? []).some((t) => t.id === orderId)) {
+        await this.removeFundsTrigger(dealId, orderId)
+        this.handleLog(`Deal ${dealId}: funds trigger ${orderId} cancelled`)
+        this.endMethod(_id)
+        return
       }
       let reduce = false
       let order = (deal.deal.pendingAddFunds ?? []).find(

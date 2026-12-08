@@ -61,6 +61,7 @@ import {
   HedgeComboBacktestingResult,
   HedgeDCABacktestingResult,
   OrderExecution,
+  FundsTrigger,
 } from '../../types'
 import BotInstance from '../bot'
 import {
@@ -140,6 +141,7 @@ import {
 import { withTerminalMoveGuard } from './handlers/terminalMove'
 import {
   fundsExecutionError,
+  fundsTriggerError,
   validateOrderExecution,
 } from '../bot/dca/orderExecution'
 import { backtestNotFound, dealNotFound, errorAccess } from './errorResponse'
@@ -429,6 +431,14 @@ export const typeResolvers = {
   comboDeal: {
     updatedAt: (deal: { updated?: Date | null }) => deal?.updated ?? null,
     ...dealCostFields,
+  },  // An add / reduce funds waiting for a price: the request it will send is
+  // stored whole under `settings`; the dashboard reads these four.
+  fundsTrigger: {
+    qty: (t: FundsTrigger) => t.settings?.qty ?? null,
+    asset: (t: FundsTrigger) => t.settings?.asset ?? null,
+    type: (t: FundsTrigger) => t.settings?.type ?? null,
+    executionMode: (t: FundsTrigger) =>
+      t.settings?.execution?.mode ?? 'market',
   },
 }
 
@@ -5874,6 +5884,7 @@ const resolvers = <
           botId: string
           combo?: boolean
           execution?: OrderExecution | null
+          triggerPrice?: string
         }
       },
       { token, req, paperContext }: InputRequest,
@@ -5886,7 +5897,9 @@ const resolvers = <
         return user
       }
       const { botId, dealId, combo, ...rest } = input
-      const fundsError = fundsExecutionError(input.execution, combo === true)
+      const fundsError =
+        fundsTriggerError(input) ??
+        fundsExecutionError(input.execution, combo === true)
       if (fundsError) {
         return { status: StatusEnum.notok, reason: fundsError, data: null }
       }
@@ -5973,6 +5986,7 @@ const resolvers = <
           botId: string
           combo?: boolean
           execution?: OrderExecution | null
+          triggerPrice?: string
         }
       },
       { token, req, paperContext }: InputRequest,
@@ -5985,6 +5999,10 @@ const resolvers = <
         return user
       }
       const { botId, dealId, combo, execution, ...rest } = input
+      const triggerError = fundsTriggerError(input)
+      if (triggerError) {
+        return { status: StatusEnum.notok, reason: triggerError, data: null }
+      }
       const mode = execution?.mode
       if (mode === 'chase' || mode === 'split') {
         return {

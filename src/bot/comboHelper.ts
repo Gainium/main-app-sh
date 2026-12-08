@@ -5182,6 +5182,16 @@ function createComboBotHelper<
       if (!this.data) {
         return
       }
+      // A trigger price is DCA-only: sending it now at market would be the
+      // opposite of what was asked, so refuse it instead.
+      if (settings.triggerPrice) {
+        return this.handleErrors(
+          `${label} refused: Combo deals add and reduce funds at market, without a trigger price`,
+          '',
+          '',
+          false,
+        )
+      }
       // Only a user's request scales a Combo deal; the DCA-only uses of
       // `addDealFunds` (base remainder, single-position entry) never apply.
       if (settings.baseRemainder || settings.positionEntry) {

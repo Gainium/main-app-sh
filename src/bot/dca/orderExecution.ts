@@ -707,6 +707,34 @@ export const fundsExecutionError = (
   return null
 }
 
+/**
+ * Why an add / reduce funds with a trigger price is refused, or null. A trigger
+ * holds the request in the bot until price reaches it; a limit already waits
+ * at its own price on the exchange, so the two do not combine. Combo deals
+ * scale every level and have no trigger.
+ */
+export const fundsTriggerError = (input: {
+  triggerPrice?: string | null
+  useLimitPrice?: boolean
+  execution?: { mode?: string } | null
+  combo?: boolean
+}): string | null => {
+  if (input.triggerPrice === undefined || input.triggerPrice === null) {
+    return null
+  }
+  const price = Number(input.triggerPrice)
+  if (!Number.isFinite(price) || price <= 0) {
+    return 'Trigger price must be a number greater than zero'
+  }
+  if (input.combo) {
+    return 'Combo deals add and reduce funds at market, without a trigger price'
+  }
+  if (input.useLimitPrice || input.execution?.mode === 'limit') {
+    return 'A limit order already waits at its own price; a trigger price is for market, chasing limit or split'
+  }
+  return null
+}
+
 /** Shown when a limit / chasing close ends without closing the deal. */
 export const closeExecutionEndedMessage = (
   symbol: string | undefined,

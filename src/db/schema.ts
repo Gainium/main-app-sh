@@ -2303,6 +2303,18 @@ const funds = [
   },
 ]
 
+// Add / reduce funds waiting for a price (no exchange order yet).
+const fundsTriggers = [
+  {
+    id: String,
+    kind: { type: String, enum: ['add', 'reduce'] },
+    triggerPrice: Number,
+    direction: { type: String, enum: ['down', 'up'] },
+    createdAt: Number,
+    settings: Schema.Types.Mixed,
+  },
+]
+
 const filledFunds = [
   {
     price: Number,
@@ -2593,6 +2605,7 @@ const dcaDealSchema: Schema<DCADealsSchema> = new Schema({
   allowBaseProcess: Boolean,
   pendingAddFunds: funds,
   pendingReduceFunds: funds,
+  fundsTriggers,
   // Spec 139: single position.
   positionEntries: Number,
   adoptedIds: [String],
