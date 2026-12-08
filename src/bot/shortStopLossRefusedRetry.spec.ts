@@ -92,6 +92,10 @@ const buildBot = (
     multiSl?: boolean
     /** A stop loss moveSL has already moved into profit (slPerc = moveSLValue > 0). */
     movedSl?: boolean
+    /** The bot's own stop loss %, from before the move (spec 397). */
+    botSlPerc?: string
+    /** The deal's SL reference price (its average). */
+    avg?: number
   } = {},
 ) => {
   const deal: any = {
@@ -149,7 +153,13 @@ const buildBot = (
     async isStoredSlUnarmedDefault() {
       return false
     }
-    async getAggregatedSettings() {
+    async getUserFee() {
+      return { taker: 0, maker: 0 }
+    }
+    async getDealSlRefPrice() {
+      return opts.avg ?? PRICE
+    }
+    async getAggregatedSettings(deal?: any) {
       return {
         useSl: true,
         dealCloseConditionSL: 'tp',
@@ -162,6 +172,8 @@ const buildBot = (
           : [],
         useMultiTp: false,
         ...(opts.movedSl ? { moveSL: true, slPerc: '1', moveSLValue: '1' } : {}),
+        // The bot-level view (no deal) still carries the pre-move stop loss.
+        ...(opts.movedSl && !deal ? { slPerc: opts.botSlPerc } : {}),
       }
     }
     async stopLossCloseType() {
@@ -429,7 +441,18 @@ describe('a refused spot SHORT stop-loss buy-back is retried without a restart (
   })
 })
 
-describe('a refused stop loss that moveSL moved into profit keeps being retried', () => {
+/**
+ * Spec 397. The moved level is SL_LEVEL (100), +1.5% into profit for a short
+ * averaged at AVG; the bot's own stop loss is -10%, so 10% past AVG. These
+ * mirror the reported deal: a short whose moved stop was refused, then the
+ * price ran to +6.8% past its average.
+ */
+const AVG = SL_LEVEL / 0.985
+const ORIGINAL_SHORT = AVG * 1.1
+const AVG_LONG = SL_LEVEL / 1.015
+const ORIGINAL_LONG = AVG_LONG * 0.9
+
+describe('a refused stop loss that moveSL moved into profit (spec 397)', () => {
   let clock: sinon.SinonFakeTimers
 
   before(function () {
@@ -454,9 +477,15 @@ describe('a refused stop loss that moveSL moved into profit keeps being retried'
       await clock.tickAsync(10)
     }
   }
+  const markerSaves = (bot: any) =>
+    bot.saves.filter((p: any) => 'slRefusedAt' in p)
   /** Safe side of the level, then a real crossing that the venue refuses. */
-  const crossAndRefuse = async () => {
-    const built = buildBot({ movedSl: true })
+  const crossAndRefuse = async (botSlPerc: string | null = '-10') => {
+    const built = buildBot({
+      movedSl: true,
+      botSlPerc: botSlPerc ?? undefined,
+      avg: AVG,
+    })
     built.bot.price = SL_LEVEL - 1
     await tick(built.bot)
     expect(built.full.deal.moveSlArmed).to.equal(true)
@@ -464,33 +493,135 @@ describe('a refused stop loss that moveSL moved into profit keeps being retried'
     await tick(built.bot)
     expect(built.bot.sent).to.have.length(1)
     expect(built.full.deal.slRefusedAt.attempt).to.equal(1)
+    expect(built.full.deal.moveSlArmed).to.equal(false)
     return built
   }
 
-  it('crossing → refusal → price stays past the level → the next window fires the close again', async () => {
+  it('§2.1 SHORT: crossing, refusal, price runs to +6.8%: no close; to +10%: closes at the original stop loss', async () => {
     const { bot, full } = await crossAndRefuse()
-    // Inside the window: nothing.
-    await tick(bot)
+    bot.price = AVG * 1.068
+    for (let i = 0; i < 6; i++) {
+      await clock.tickAsync(15 * MIN)
+      await tick(bot)
+    }
     expect(bot.sent).to.have.length(1)
+    expect(full.deal.slRefusedAt).to.not.equal(undefined)
+    bot.price = AVG * 1.1001
+    bot.answer = 'accept'
+    await tick(bot)
+    expect(bot.sent).to.have.length(2)
+    expect(bot.sent[1].side).to.equal('BUY')
+    expect(full.closeBySl).to.equal(true)
+    expect(
+      bot.logs.some((l: string) =>
+        l.includes(`stop loss from before the move ${ORIGINAL_SHORT}`),
+      ),
+    ).to.equal(true)
+  })
+
+  it('§2.1 the original stop loss refused again keeps retrying at that level', async () => {
+    const { bot, full } = await crossAndRefuse()
+    bot.price = AVG * 1.12
     await clock.tickAsync(MIN)
     await tick(bot)
     expect(bot.sent).to.have.length(2)
     expect(full.deal.slRefusedAt.attempt).to.equal(2)
-    // And again after the next (longer) window.
     await clock.tickAsync(2 * MIN)
-    bot.answer = 'accept'
     await tick(bot)
     expect(bot.sent).to.have.length(3)
-    expect(full.closeBySl).to.equal(true)
   })
 
-  it('a deal already stuck that way (marker set, disarmed, price past) fires when the window opens', async () => {
-    const { bot, full } = buildBot({ movedSl: true })
-    // As the worker reloads it: refused long ago, moveSlArmed false, past.
-    full.deal.slRefusedAt = { at: 1, next: 2, attempt: 3 }
+  it('§2.2 a price back on the safe side clears slRefusedAt and re-arms; the next crossing fires', async () => {
+    const { bot, full } = await crossAndRefuse()
+    bot.price = SL_LEVEL - 1
+    await tick(bot)
+    expect(full.deal.moveSlArmed).to.equal(true)
+    expect(full.deal.slRefusedAt).to.equal(undefined)
+    const clear = markerSaves(bot).pop()
+    expect(clear).to.deep.equal({ moveSlArmed: true, slRefusedAt: undefined })
+    await clock.tickAsync(MIN)
+    bot.price = PRICE
+    await tick(bot)
+    expect(bot.sent).to.have.length(2)
+  })
+
+  it('§2.3 a refused moved stop still at its level keeps retrying: a crossing inside the window fires when it opens', async () => {
+    const { bot, full } = await crossAndRefuse()
+    bot.price = SL_LEVEL - 1
+    await tick(bot)
+    // Crossing again inside the 1-minute window: held, not used up.
+    bot.price = PRICE
     await tick(bot)
     expect(bot.sent).to.have.length(1)
-    expect(full.deal.slRefusedAt.attempt).to.equal(1)
+    expect(full.deal.moveSlArmed).to.equal(true)
+    await clock.tickAsync(MIN)
+    await tick(bot)
+    expect(bot.sent).to.have.length(2)
+  })
+
+  it('§2.1 a deal already stuck that way (marker set, disarmed, price past) waits for the original stop loss', async () => {
+    const { bot, full } = buildBot({ movedSl: true, botSlPerc: '-10', avg: AVG })
+    // As the worker reloads it: refused long ago, moveSlArmed false, past.
+    full.deal.slRefusedAt = { at: 1, next: 2, attempt: 3 }
+    bot.price = AVG * 1.068
+    await tick(bot)
+    expect(bot.sent).to.deep.equal([])
+    bot.price = AVG * 1.1001
+    await tick(bot)
+    expect(bot.sent).to.have.length(1)
+  })
+
+  it('§2.4 no usable original stop loss: the refused moved stop does not fire past its level', async () => {
+    const { bot } = await crossAndRefuse(null)
+    bot.price = AVG * 1.5
+    for (let i = 0; i < 4; i++) {
+      await clock.tickAsync(15 * MIN)
+      await tick(bot)
+    }
+    expect(bot.sent).to.have.length(1)
+  })
+
+  it('§2.5 LONG mirror: a refused moved stop waits for the original stop loss below', async () => {
+    const { bot, full } = buildBot({
+      long: true,
+      movedSl: true,
+      botSlPerc: '-10',
+      avg: AVG_LONG,
+    })
+    // A long's moved stop refused (e.g. a close that did not fill, spec 377).
+    full.deal.slRefusedAt = { at: 1, next: 2, attempt: 1 }
+    bot.price = AVG_LONG * 0.932
+    for (let i = 0; i < 3; i++) {
+      await clock.tickAsync(15 * MIN)
+      await tick(bot)
+    }
+    expect(bot.sent).to.deep.equal([])
+    bot.price = AVG_LONG * 0.8999
+    await tick(bot)
+    expect(bot.sent).to.have.length(1)
+    expect(bot.sent[0].side).to.equal('SELL')
+    expect(
+      bot.logs.some((l: string) =>
+        l.includes(`stop loss from before the move ${ORIGINAL_LONG}`),
+      ),
+    ).to.equal(true)
+  })
+
+  it('§2.5 LONG mirror: back above the level clears the refusal and re-arms', async () => {
+    const { bot, full } = buildBot({
+      long: true,
+      movedSl: true,
+      botSlPerc: '-10',
+      avg: AVG_LONG,
+    })
+    full.deal.slRefusedAt = { at: 1, next: 2, attempt: 1 }
+    bot.price = SL_LEVEL + 1
+    await tick(bot)
+    expect(full.deal.slRefusedAt).to.equal(undefined)
+    expect(full.deal.moveSlArmed).to.equal(true)
+    bot.price = SL_LEVEL - 1
+    await tick(bot)
+    expect(bot.sent).to.have.length(1)
   })
 
   it('#450 kept: a moved stop never seen on its safe side does not fire with the price already past it', async () => {

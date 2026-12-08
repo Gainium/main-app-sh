@@ -34898,6 +34898,58 @@ function createDCABotHelper<
         : deal.initialPrice
     }
 
+    /**
+     * The price a percentage stop loss sits at: `slPerc` (negative = loss
+     * side) plus the round-trip taker fee, measured from the deal's SL
+     * reference price. `undefined` when the percentage is not a number.
+     */
+    private async slPercLevel(
+      deal: ExcludeDoc<Deal>,
+      slPerc: string | undefined,
+      avgPrice: number | undefined,
+      noFee: boolean,
+    ): Promise<number | undefined> {
+      const sl =
+        parseFloat(slPerc ?? '0') / 100 +
+        (noFee
+          ? 0
+          : ((await this.getUserFee(deal.symbol.symbol))?.taker ?? 0) * 2)
+      if (isNaN(sl) || slPerc === undefined) {
+        return undefined
+      }
+      const ref = await this.getDealSlRefPrice(deal, avgPrice)
+      return this.isLong ? ref * (sl + 1) : ref * (1 - sl)
+    }
+
+    /**
+     * Spec 397: the stop loss the bot had before moveSL moved it into profit,
+     * from the bot's own `slPerc` (the deal's was overwritten by the move).
+     * `undefined` unless it is a real level further on the loss side than the
+     * moved one.
+     */
+    private async originalSlLevel(
+      d: FullDeal<ExcludeDoc<Deal>>,
+      movedLevel: number,
+      avgPrice: number | undefined,
+    ): Promise<number | undefined> {
+      const { slPerc, useFixedSLPrices } = await this.getAggregatedSettings()
+      const level = await this.slPercLevel(
+        d.deal,
+        slPerc,
+        avgPrice,
+        !!useFixedSLPrices,
+      )
+      if (
+        level === undefined ||
+        !Number.isFinite(level) ||
+        level <= 0 ||
+        (this.isLong ? level >= movedLevel : level <= movedLevel)
+      ) {
+        return undefined
+      }
+      return level
+    }
+
     async getDealStopLossPrice(d: FullDeal<ExcludeDoc<Deal>>): Promise<number> {
       const settings = await this.getAggregatedSettings(d.deal)
       const {
@@ -34988,15 +35040,13 @@ function createDCABotHelper<
           }
           return +fixedSlPrice as number
         } else {
-          const sl =
-            parseFloat(slPerc ?? '0') / 100 +
-            (useFixedSLPrices
-              ? 0
-              : ((await this.getUserFee(d.deal.symbol.symbol))?.taker ?? 0) * 2)
-
-          if (!isNaN(sl) && slPerc !== undefined) {
-            const ref = await this.getDealSlRefPrice(d.deal, avgPrice)
-            const price = this.isLong ? ref * (sl + 1) : ref * (1 - sl)
+          const price = await this.slPercLevel(
+            d.deal,
+            slPerc,
+            avgPrice,
+            !!useFixedSLPrices,
+          )
+          if (price !== undefined) {
             if (get !== price) {
               this.handleDebug(
                 `Set new stop loss price for ${d.deal._id} ${get} to ${price}`,
@@ -36763,25 +36813,31 @@ function createDCABotHelper<
         const levelHit =
           (this.isLong && last <= priceToClose) ||
           (!this.isLong && last >= priceToClose)
-        // A pending refusal (`slRefusedAt`, spec 375) was written by a close
-        // this level really fired, so it counts as armed: the retry fires when
-        // its window opens even though the price never came back, and a tick
-        // past the level does not disarm it. A move of the level drops the
-        // marker with the arming (`triggerMoveSl`, the deal settings edit).
+        // Spec 397: a moved stop whose close was refused (`slRefusedAt`, spec
+        // 375/377/380) does not fire again at whatever price the market has
+        // run to. While the price stays past the moved level, the deal is held
+        // to the bot's stop loss from before the move, and closes only when
+        // that level is hit. A price back on the safe side clears the refusal
+        // and re-arms the moved stop, so its next crossing fires it again.
+        const refusedMovedSl = slMovedIntoProfit && !!d.deal.slRefusedAt
+        const originalSl =
+          refusedMovedSl && levelHit
+            ? await this.originalSlLevel(d, priceToClose, avgPrice)
+            : undefined
+        const originalSlHit =
+          originalSl !== undefined &&
+          ((this.isLong && last <= originalSl) ||
+            (!this.isLong && last >= originalSl))
         const close = slMovedIntoProfit
-          ? levelHit && (!!d.deal.moveSlArmed || !!d.deal.slRefusedAt)
+          ? levelHit &&
+            (refusedMovedSl ? originalSlHit : !!d.deal.moveSlArmed)
           : levelHit
-        if (
-          slMovedIntoProfit &&
-          !!d.deal.moveSlArmed === levelHit &&
-          !(levelHit && d.deal.slRefusedAt)
-        ) {
-          d.deal.moveSlArmed = !levelHit
-          await this.saveDeal(d, { moveSlArmed: d.deal.moveSlArmed }, false)
-        }
         // Spec 375: a stop loss whose buy-back was just refused for balance
         // waits out its retry window instead of firing again every tick.
         // Spec 380: likewise a close refused under Hyperliquid's minimum.
+        // Checked before the moved stop is disarmed below, so a crossing that
+        // lands inside the window is not used up: it fires when the window
+        // opens if the price is still past the level.
         if (
           close &&
           ((await slCloseBackoff.check([this.botId, `${dealId}`])).suppressed ||
@@ -36789,6 +36845,24 @@ function createDCABotHelper<
               .suppressed)
         ) {
           continue
+        }
+        if (slMovedIntoProfit) {
+          if (!levelHit && (!d.deal.moveSlArmed || d.deal.slRefusedAt)) {
+            d.deal.moveSlArmed = true
+            const dropRefusal = d.deal.slRefusedAt
+              ? { slRefusedAt: undefined }
+              : {}
+            Object.assign(d.deal, dropRefusal)
+            await this.saveDeal(d, { moveSlArmed: true, ...dropRefusal }, false)
+          } else if (levelHit && d.deal.moveSlArmed && !refusedMovedSl) {
+            d.deal.moveSlArmed = false
+            await this.saveDeal(d, { moveSlArmed: false }, false)
+          }
+        }
+        if (close && refusedMovedSl) {
+          this.handleLog(
+            `Deal: ${dealId} moved stop loss ${priceToClose} was refused and the price ${last} reached the stop loss from before the move ${originalSl}`,
+          )
         }
         // Spec 272 §1.6: a stop loss that exists only because a missing
         // `dealCloseConditionSL` now reads as `tp` is armed by a live tick on
