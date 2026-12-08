@@ -1862,6 +1862,13 @@ function createDCABotHelper<
       return !!d && d.deal.status !== DCADealStatusEnum.closed
     }
 
+    /** Spec 396 §4.8: an open deal still shows an order the exchange refused. */
+    protected override hasBlockedDealOrder(): boolean {
+      return this.getOpenDeals(true).some(
+        (d) => !!d.deal.orderBlocked?.levels?.length,
+      )
+    }
+
     /**
      * A deferred cancel re-send (spec `178`) goes out only once the order's
      * deal is no longer open: that is the order a close meant to cancel and

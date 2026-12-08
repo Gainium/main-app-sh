@@ -120,6 +120,24 @@ describe('spec 396 — the deal says which of its orders is refused', () => {
       )
     })
 
+    it('hasBlockedDealOrder (spec 396 §4.8) reads open deals with refused levels', () => {
+      class TestBot extends Helper {
+        deals: any[] = []
+        getOpenDeals() {
+          return this.deals
+        }
+      }
+      const bot: any = new TestBot()
+      expect(bot.hasBlockedDealOrder()).to.equal(false)
+      bot.deals = [{ deal: { orderBlocked: { levels: [] } } }]
+      expect(bot.hasBlockedDealOrder()).to.equal(false)
+      bot.deals = [
+        { deal: {} },
+        { deal: { orderBlocked: { levels: ['dealRegular|BUY|88250'] } } },
+      ]
+      expect(bot.hasBlockedDealOrder()).to.equal(true)
+    })
+
     const build = (status = 'open') => {
       class TestBot extends Helper {
         writes: any[] = []

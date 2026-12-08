@@ -10510,7 +10510,12 @@ class MainBot<T extends IMainBot> {
     // was raised, then cleared seconds later). While such an order is
     // outstanding on an open deal the condition is live: keep the error. The
     // bot keeps trading in `error`, as it does for every other soft error.
-    if (this.data?.status === BotStatusEnum.error && this.hasStuckGridOrder()) {
+    // Spec 396 §4.8: likewise while an open deal carries `orderBlocked`, so
+    // the bot's badge never turns green over a deal that shows a refused order.
+    if (
+      this.data?.status === BotStatusEnum.error &&
+      (this.hasStuckGridOrder() || this.hasBlockedDealOrder())
+    ) {
       return
     }
     if (this.data && this.data.status !== BotStatusEnum.closed) {
@@ -10964,6 +10969,14 @@ class MainBot<T extends IMainBot> {
     if (key) {
       this.stuckGridOrders?.delete(key)
     }
+  }
+
+  /**
+   * Spec 396 §4.8: an open deal still records an order the exchange refused
+   * (`deal.orderBlocked`). Bot types without deals answer false.
+   */
+  protected hasBlockedDealOrder(): boolean {
+    return false
   }
 
   /** Whether a deal is still open; bot types without deals answer true. */

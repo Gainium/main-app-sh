@@ -77,3 +77,20 @@ describe('spec 246 §4.6 — a stuck grid order keeps the bot in error', () => {
     expect(bot.hasStuckGridOrder()).to.equal(false)
   })
 })
+
+describe('spec 396 §4.8 — a deal showing a refused order keeps the bot in error', () => {
+  it('does not restore while an open deal has orderBlocked', () => {
+    const bot = makeBot()
+    bot.hasBlockedDealOrder = () => true
+    bot.restoreFromRangeOrError()
+    expect(bot.data.status).to.equal(BotStatusEnum.error)
+    expect(bot.restored).to.equal(0)
+  })
+
+  it('restores once no open deal has orderBlocked', () => {
+    const bot = makeBot()
+    bot.hasBlockedDealOrder = () => false
+    bot.restoreFromRangeOrError()
+    expect(bot.data.status).to.equal(BotStatusEnum.open)
+  })
+})
