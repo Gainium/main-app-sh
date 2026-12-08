@@ -240,8 +240,10 @@ export class DealMonitor {
       if (unrealizedPnL) {
         unrealizedProfit = unrealizedPnL
       }
-      newPercent =
-        unrealizedPnL && price && usage ? (unrealizedPnL / usage) * 100 : 0
+      // A fraction (0.10 = 10 %) like every other branch: the latch below
+      // stores it in stats.drawdownPercent / runUpPercent, which readers
+      // multiply by 100 to display. Spec 398.
+      newPercent = unrealizedPnL && price && usage ? unrealizedPnL / usage : 0
       // `unrealizedPnL` already carries `usdRate` (it is built from the gross
       // value above). Multiplying again here applied the quote→USD rate twice
       // to every non-USD-quoted deal with a reduce-funds or partial-TP fill.
