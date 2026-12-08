@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.141.4] - 2026-12-08
+
+### Changed
+
+- Bot alerts for unbought short remainders, closes that found less position than booked, refused closes and one-way position conflicts now state only what the deal's records and the exchange show, without naming a cause
+
 ## [1.141.3] - 2026-12-08
 
 ### Fixed
