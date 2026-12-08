@@ -217,15 +217,61 @@ describe('DCA order refused for balance is retried (spec 271)', () => {
       expect(notices[0]).to.contain('insufficient balance')
     })
 
-    it('§3.6 only automatic limit DCA orders', () => {
+    it('§3.6 only automatic limit DCA and combo grid orders', () => {
       const { bot, delays } = queueBot()
       bot.noteBalanceRefusal(refused({ type: 'MARKET' }))
-      bot.noteBalanceRefusal(refused({ typeOrder: TypeOrderEnum.dealGrid }))
+      bot.noteBalanceRefusal(
+        refused({ typeOrder: TypeOrderEnum.dealGrid, type: 'MARKET' }),
+      )
       bot.noteBalanceRefusal(refused({ typeOrder: TypeOrderEnum.dealStart }))
       expect(delays).to.have.length(0)
       const other = queueBot({ replaces: false })
       other.bot.noteBalanceRefusal(refused())
       expect(other.delays).to.have.length(0)
+    })
+
+    // Spec 396: a combo grid level refused for balance was never placed
+    // again, while spec 246 §4.6 held the bot in `error` until it was, so the
+    // bot stayed red after the user added funds.
+    const gridRefused = (over: Record<string, unknown> = {}) =>
+      refused({
+        clientOrderId: 'CMB-GR-refused',
+        typeOrder: TypeOrderEnum.dealGrid,
+        minigridId: 'mg-1',
+        ladderLevel: undefined,
+        price: '108.37',
+        origPrice: '108.37',
+        origQty: '0.0922',
+        ...over,
+      })
+
+    it('spec 396: a combo grid level is held and placed again', async () => {
+      const { bot, handed, delays, notices } = queueBot({
+        status: BotStatusEnum.error,
+      })
+      bot.noteBalanceRefusal(gridRefused())
+      expect(delays).to.deep.equal([MARKET_CLOSED_RETRY_MIN_MS])
+      await settle()
+      expect(notices).to.have.length(1)
+      expect(notices[0]).to.contain('grid order')
+      expect(notices[0]).to.not.contain('24 hours')
+      await bot.flushMarketClosed(afterBackOff())
+      expect(handed).to.have.length(1)
+      expect(handed[0].typeOrder).to.equal(TypeOrderEnum.dealGrid)
+      expect(handed[0].origPrice).to.equal('108.37')
+    })
+
+    it('spec 396: a combo grid level is never given up', async () => {
+      const { bot, handed, gaveUp } = queueBot()
+      bot.noteBalanceRefusal(gridRefused())
+      for (const v of bot.marketClosedAttempts.values()) {
+        v.firstAt = Date.now() - 2 * BALANCE_REFUSAL_GIVE_UP_MS
+      }
+      bot.noteBalanceRefusal(gridRefused({ clientOrderId: 'CMB-GR-later' }))
+      expect(gaveUp).to.have.length(0)
+      await bot.flushMarketClosed(afterBackOff())
+      expect(handed).to.have.length(1)
+      expect(handed[0].clientOrderId).to.equal('CMB-GR-later')
     })
 
     it('the closed-market retry keeps its own notice', async () => {

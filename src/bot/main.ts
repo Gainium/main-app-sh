@@ -128,6 +128,8 @@ import {
   balanceRefusalExpired,
   balanceRefusalGaveUpNotice,
   balanceRefusalNotice,
+  gridBalanceRefusalNotice,
+  isBalanceRetriedOrder,
   marketClosedLevelKey,
   marketClosedNotice,
   marketClosedRetryDelay,
@@ -2655,18 +2657,23 @@ class MainBot<T extends IMainBot> {
    * MainBot#replaceVenueCanceled}). After {@link BALANCE_REFUSAL_GIVE_UP_MS}
    * of refusals the bot stops and hands the level to
    * {@link MainBot#giveUpBalanceRefusedLevel}. Spec 271.
+   *
+   * A combo grid order is held the same way but never given up: nothing else
+   * places the level again, and spec 246 §4.6 keeps the bot in `error` until
+   * it is on the book, so without the retry the bot stayed red after the
+   * user added funds. The combo engine drops it once the minigrid no longer
+   * holds the level. Spec 396.
    */
   protected noteBalanceRefusal(order: Order) {
-    if (
-      order.typeOrder !== TypeOrderEnum.dealRegular ||
-      order.type === 'MARKET'
-    ) {
+    if (!isBalanceRetriedOrder(order)) {
       return
     }
+    const isGrid = order.typeOrder === TypeOrderEnum.dealGrid
     const key = marketClosedLevelKey(order)
     const prev = this.marketClosedAttempts?.get(key)
     const now = Date.now()
     const expired =
+      !isGrid &&
       !!prev &&
       now - prev.at < MARKET_CLOSED_SPELL_GAP_MS &&
       balanceRefusalExpired(prev.firstAt ?? prev.at, now)
@@ -2694,7 +2701,9 @@ class MainBot<T extends IMainBot> {
     if (spell.attempt === 0) {
       this.noticeOncePerSpell(
         `balance|${order.symbol}`,
-        balanceRefusalNotice(order.symbol),
+        isGrid
+          ? gridBalanceRefusalNotice(order.symbol)
+          : balanceRefusalNotice(order.symbol),
         order.symbol,
       )
     }
@@ -5678,7 +5687,12 @@ class MainBot<T extends IMainBot> {
     }
     this.updateNotEnoughBalanceErrors(order)
     this.markGridOrderStuck(order)
-    let message = `Not enough balance Order id: ${order.clientOrderId}, side: ${
+    // Name the pair and the deal: a multi-pair bot's alert otherwise does not
+    // say which deal is short of funds.
+    const where = [order.symbol, order.dealId ? `deal ${order.dealId}` : '']
+      .filter(Boolean)
+      .join(', ')
+    let message = `Not enough balance${where ? ` (${where})` : ''} Order id: ${order.clientOrderId}, side: ${
       order.side === 'BUY' ? 'buy' : 'sell'
     }, price - ${order.price} , order type: ${
       order.typeOrder === TypeOrderEnum.dealRegular

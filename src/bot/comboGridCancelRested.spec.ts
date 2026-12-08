@@ -244,6 +244,7 @@ const buildBot = (opts: { dealStatus?: string } = {}) => {
     placed,
     savedMinigrid,
     report,
+    live,
   }
 }
 
@@ -363,6 +364,49 @@ describe('a venue cancel-all empties a combo minigrid for good (spec 179)', () =
     )
     expect(minigrid.schema.grids.buy).to.equal(0)
     expect(placed).to.have.length(0)
+  })
+
+  // Spec 396: a level the venue refused for balance is held by the engine
+  // (spec 271) and handed here once its back-off runs out. It must go back on
+  // the book while the minigrid holds it, and must stop keeping the bot in
+  // `error` (spec 246 §4.6) once the minigrid has moved off it.
+  const balanceRefused = (over: Record<string, unknown> = {}) =>
+    ({
+      ...liveOrder(83262.4, OrderSideEnum.buy),
+      clientOrderId: 'CMB-GR-refused',
+      status: 'CANCELED',
+      ...over,
+    }) as any
+
+  it('places a balance-refused level again while the minigrid holds it (spec 396)', async () => {
+    const { bot, placed, live } = buildBot()
+    live.splice(
+      live.findIndex((o: any) => o.side === OrderSideEnum.buy),
+      1,
+    )
+    bot.markGridOrderStuck(balanceRefused())
+    expect(await bot.replaceVenueCanceled(balanceRefused())).to.equal(true)
+    expect(placed).to.have.length(1)
+    expect(placed[0].orders.new[0].price).to.equal(83262.4)
+    expect(placed[0].orders.new[0].newClientOrderId).to.match(/^CMB-GR-fresh-/)
+  })
+
+  it('a refused level the ladder moved off no longer holds the error (spec 396)', async () => {
+    const { bot, minigrid, placed, live } = buildBot()
+    live.splice(
+      live.findIndex((o: any) => o.side === OrderSideEnum.buy),
+      1,
+    )
+    // A fill regenerated the ladder: the refused buy is not on it any more.
+    minigrid.currentOrders = minigrid.currentOrders.filter(
+      (o: any) => o.side !== OrderSideEnum.buy,
+    )
+    bot.isDealStillOpen = () => true
+    bot.markGridOrderStuck(balanceRefused())
+    expect(bot.hasStuckGridOrder()).to.equal(true)
+    expect(await bot.replaceVenueCanceled(balanceRefused())).to.equal(false)
+    expect(placed).to.have.length(0)
+    expect(bot.hasStuckGridOrder()).to.equal(false)
   })
 
   it('does not re-place on a deal that is not open', async () => {

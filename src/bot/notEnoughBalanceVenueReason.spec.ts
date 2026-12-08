@@ -66,11 +66,28 @@ describe('handleOrderErrors — Not enough balance quotes the venue reply', () =
     expect(errors[0][5]).to.contain(`exchange reply - ${REPLY}`)
   })
 
-  it('§1.2 the existing message prefix and figures are unchanged', async () => {
+  it('§1.2 the message names the pair, and keeps its order id and figures', async () => {
     const { bot, events } = makeBot()
     await bot.handleOrderErrors(REPLY, order, 'placeOrder')
     expect(events[0].description).to.match(
-      /^Error: Not enough balance Order id: D-RO-1, side: buy, price - 47\.61 , order type: DCA, balance total - 10000 USDT, free - 3000 USDT, required - 935 USDT/,
+      /^Error: Not enough balance \(XAGUSDT\) Order id: D-RO-1, side: buy, price - 47\.61 , order type: DCA, balance total - 10000 USDT, free - 3000 USDT, required - 935 USDT/,
     )
+  })
+
+  it('spec 396: the message names the deal, so a multi-pair bot says which', async () => {
+    const { bot, events, errors } = makeBot()
+    await bot.handleOrderErrors(
+      REPLY,
+      { ...order, dealId: '6ad953a14c720a95b63a1faf' },
+      'placeOrder',
+    )
+    expect(events[0].description).to.contain(
+      'Not enough balance (XAGUSDT, deal 6ad953a14c720a95b63a1faf) Order id: D-RO-1,',
+    )
+    expect(errors[0][5]).to.contain('deal 6ad953a14c720a95b63a1faf')
+    // The dashboard reads the order id out of the description.
+    expect(
+      events[0].description.match(/order\s*id:\s*([^\s,]+)/i)?.[1],
+    ).to.equal('D-RO-1')
   })
 })

@@ -3346,10 +3346,14 @@ function createComboBotHelper<
         deal.closeByTp ||
         findMinigrid?.schema.status === ComboMinigridStatusEnum.closed
       ) {
+        // The level is not wanted any more, so it is not stuck either: a
+        // balance-refused level the ladder has since moved off must not keep
+        // the bot in `error` (spec 246 §4.6). Spec 396.
+        this.clearGridOrderStuck(order)
         return false
       }
       this.handleLog(
-        `Grid order ${order.clientOrderId} was cancelled on the exchange after resting, placing ${level.side} ${level.price} again`,
+        `Grid order ${order.clientOrderId} was refused or cancelled on the exchange, placing ${level.side} ${level.price} again`,
       )
       await this.placeOrders(
         this.botId,

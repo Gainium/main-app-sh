@@ -1,7 +1,7 @@
 import RedisClient from '../db/redis'
-import { TypeOrderEnum } from '../../types'
 import {
   MARKET_CLOSED_SPELL_GAP_MS,
+  isBalanceRetriedOrder,
   marketClosedLevelKey,
 } from './marketClosedRetry'
 
@@ -37,9 +37,7 @@ export const balanceRefusalLevelKey = (order: {
   price?: string | number
   dcaLevel?: number | null
 }): string | null =>
-  order.typeOrder === TypeOrderEnum.dealRegular && order.type !== 'MARKET'
-    ? marketClosedLevelKey(order)
-    : null
+  isBalanceRetriedOrder(order) ? marketClosedLevelKey(order) : null
 
 const parse = (raw: unknown): BalanceRefusalSpell | null => {
   if (typeof raw !== 'string' || !raw) {

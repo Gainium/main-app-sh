@@ -1,3 +1,5 @@
+import { TypeOrderEnum } from '../../types'
+
 /**
  * Orders refused because the venue's market for the pair is closed.
  *
@@ -99,6 +101,26 @@ export const balanceRefusalExpired = (firstAt: number, now: number): boolean =>
 /** What the user is told, once per pair per refusal spell. Spec 271. */
 export const balanceRefusalNotice = (symbol: string): string =>
   `The exchange refused a DCA order on ${symbol} for insufficient balance. The bot will place it again at its level's price, retrying for up to 24 hours. Free up or add funds to let it through.`
+
+/**
+ * The same for a combo grid order. A grid level is never given up: the
+ * minigrid needs it to trade, so it is retried for as long as the minigrid
+ * still holds it.
+ */
+export const gridBalanceRefusalNotice = (symbol: string): string =>
+  `The exchange refused a grid order on ${symbol} for insufficient balance. The bot will keep placing it again at its level's price until it goes through. Free up or add funds to let it through.`
+
+/**
+ * Order types a balance refusal holds for retry (spec 271): DCA orders and
+ * combo grid orders, as limits only.
+ */
+export const isBalanceRetriedOrder = (order: {
+  typeOrder?: string
+  type?: string
+}): boolean =>
+  (order.typeOrder === TypeOrderEnum.dealRegular ||
+    order.typeOrder === TypeOrderEnum.dealGrid) &&
+  order.type !== 'MARKET'
 
 /**
  * What the user is told when the bot stops retrying a level refused for
