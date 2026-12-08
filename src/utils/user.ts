@@ -454,6 +454,12 @@ export const updateUserBalance = async (
   concurrency = 1,
 ) => {
   const userId = user._id.toString()
+  // A linked leg (unified account) has no balance of its own: the refresher
+  // stores the shared wallet under its source. Refreshing the linked leg by
+  // uuid means refreshing that source, or it would match nothing.
+  if (uuid) {
+    uuid = user.exchanges.find((e) => e.uuid === uuid)?.linkedTo || uuid
+  }
   const filter: Record<string, unknown> = { userId }
   if (uuid) {
     filter.exchangeUUID = uuid
