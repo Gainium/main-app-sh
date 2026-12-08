@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.141.5] - 2026-12-08
+
+### Fixed
+
+- A futures grid close that the exchange refuses because the account's net position is on the other side is retried with a growing wait (1 to 15 minutes) instead of every 10 seconds, and the user is told why once
+
 ## [1.141.4] - 2026-12-08
 
 ### Changed
