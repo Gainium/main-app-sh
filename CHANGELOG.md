@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.141.3] - 2026-12-08
+
+### Fixed
+
+- Refreshing one exchange's balance now also works for a futures account that shares its wallet with a spot account.
+
 ## [1.141.2] - 2026-12-07
 
 ### Fixed
