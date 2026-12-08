@@ -69,6 +69,7 @@ const queueBot = () => {
   const handed: any[] = []
   const delays: number[] = []
   const gaveUp: any[] = []
+  const blocked: { order: any; reason: string | null }[] = []
   const bot: any = {
     botId: 'bot',
     data: { status: BotStatusEnum.open },
@@ -90,6 +91,9 @@ const queueBot = () => {
     async giveUpBalanceRefusedLevel(o: any) {
       gaveUp.push(o)
     },
+    async markDealOrderBlocked(order: any, reason: string | null) {
+      blocked.push({ order, reason })
+    },
   }
   for (const m of [
     'holdRefusedForRetry',
@@ -102,7 +106,7 @@ const queueBot = () => {
   ]) {
     bot[m] = proto[m].bind(bot)
   }
-  return { bot, handed, delays, gaveUp }
+  return { bot, handed, delays, gaveUp, blocked }
 }
 
 describe('balance-refused level retried off its own back-off (spec 317)', () => {
@@ -203,6 +207,10 @@ describe('balance-refused level retried off its own back-off (spec 317)', () => 
       expect(second.gaveUp.map((o) => o.clientOrderId)).to.deep.equal([
         'D-RO-after-reload',
       ])
+      // giving up clears the deal's refused-order block (spec 396)
+      expect(
+        second.blocked.map((b) => [b.order.clientOrderId, b.reason]),
+      ).to.deep.equal([['D-RO-after-reload', null]])
       expect(second.bot.marketClosedOrders?.size ?? 0).to.equal(0)
       expect(store.size).to.equal(0)
     })

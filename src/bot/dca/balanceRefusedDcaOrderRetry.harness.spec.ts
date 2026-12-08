@@ -109,6 +109,7 @@ describe('DCA order refused for balance is retried (spec 271)', () => {
       const notices: string[] = []
       const delays: number[] = []
       const gaveUp: any[] = []
+      const blocked: { order: any; reason: string | null }[] = []
       const bot: any = {
         botId: 'bot',
         data: { status: opts.status ?? BotStatusEnum.open },
@@ -132,6 +133,9 @@ describe('DCA order refused for balance is retried (spec 271)', () => {
         async giveUpBalanceRefusedLevel(o: any) {
           gaveUp.push(o)
         },
+        async markDealOrderBlocked(order: any, reason: string | null) {
+          blocked.push({ order, reason })
+        },
       }
       const proto = MainBot.prototype as any
       for (const m of [
@@ -145,7 +149,7 @@ describe('DCA order refused for balance is retried (spec 271)', () => {
       ]) {
         bot[m] = proto[m].bind(bot)
       }
-      return { bot, handed, notices, delays, gaveUp }
+      return { bot, handed, notices, delays, gaveUp, blocked }
     }
 
     it('§3.1 keeps the level and places it again on the retry pass', async () => {
@@ -189,7 +193,7 @@ describe('DCA order refused for balance is retried (spec 271)', () => {
     })
 
     it('§3.4 gives up after 24 h of refusals and holds nothing', async () => {
-      const { bot, handed, delays, gaveUp } = queueBot()
+      const { bot, handed, delays, gaveUp, blocked } = queueBot()
       bot.noteBalanceRefusal(refused())
       await bot.flushMarketClosed(afterBackOff())
       for (const v of bot.marketClosedAttempts.values()) {
@@ -198,6 +202,10 @@ describe('DCA order refused for balance is retried (spec 271)', () => {
       bot.noteBalanceRefusal(refused({ clientOrderId: 'D-RO-last' }))
       expect(gaveUp).to.have.length(1)
       expect(gaveUp[0].clientOrderId).to.equal('D-RO-last')
+      // giving up clears the deal's refused-order block (spec 396)
+      expect(blocked).to.have.length(1)
+      expect(blocked[0].order.clientOrderId).to.equal('D-RO-last')
+      expect(blocked[0].reason).to.equal(null)
       expect(delays).to.have.length(1)
       await bot.flushMarketClosed(afterBackOff())
       expect(handed).to.have.length(1)
