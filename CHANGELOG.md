@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.142.1] - 2026-12-08
+
+### Fixed
+
+- A bot stays in error while one of its open deals has an order the exchange refuses
+
 ## [1.142.0] - 2026-12-08
 
 ### Added
