@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.142.3] - 2026-12-08
+
+### Fixed
+
+- Test harnesses for DCA orders refused for balance now cover the deal's refused-order record that is cleared when a level is given up
+
 ## [1.142.2] - 2026-12-08
 
 ### Fixed
