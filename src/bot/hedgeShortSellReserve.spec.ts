@@ -252,8 +252,36 @@ describe('spot hedge short leg keeps the long leg coins (core spec 261)', () => 
       await r2.bot.sendOrderToExchange(order({ origQty: '0.07' }))
       expect(r2.rec.open, 'nothing reaches the venue').to.deep.equal([])
       expect(r2.rec.orderErrors[0]).to.contain(
-        'held by the long side of this hedge bot',
+        'needed by the long side of this hedge bot',
       )
+    })
+  })
+
+  // §3.9: the refusal text shows the long side's need capped at what is free,
+  // and states the booked amount next to the account's total when the long
+  // side's deals book more than the account holds. The decision is unchanged.
+  describe('§3.9 refusal text never claims coins the account does not have', () => {
+    it('long deals book more than the account holds: still refused, capped text', async () => {
+      const { bot, rec } = shortLeg({ free: 0 })
+      await bot.sendOrderToExchange(order({ origQty: '0.07' }))
+      expect(rec.open, 'nothing reaches the venue').to.deep.equal([])
+      expect(rec.orderErrors[0]).to.contain(
+        '0.07 SOXS to sell, 0 SOXS free of which 0 SOXS is needed by the long side of this hedge bot for its take profit',
+      )
+      expect(rec.orderErrors[0]).to.contain(
+        "(the long side's deals book 1.66 SOXS; the account holds 0 SOXS)",
+      )
+      expect(rec.orderErrors[0]).to.not.contain('is held by the long side')
+    })
+
+    it('the account holds what the long side books: full need, no note', async () => {
+      const { bot, rec } = shortLeg({ free: 1.66 })
+      await bot.sendOrderToExchange(order({ origQty: '0.07' }))
+      expect(rec.open).to.deep.equal([])
+      expect(rec.orderErrors[0]).to.contain(
+        '1.66 SOXS free of which 1.66 SOXS is needed by the long side of this hedge bot for its take profit',
+      )
+      expect(rec.orderErrors[0]).to.not.contain("deals book")
     })
   })
 
@@ -456,7 +484,7 @@ describe('spot hedge short leg keeps the long leg coins (core spec 261)', () => 
       expect(sum(sold)).to.be.at.most(SPARE)
       expect(rec.orderErrors).to.have.length(5)
       expect(rec.orderErrors[0]).to.contain(
-        'held by the long side of this hedge bot',
+        'needed by the long side of this hedge bot',
       )
     })
 
@@ -578,7 +606,7 @@ describe('spot hedge short leg keeps the long leg coins (core spec 261)', () => 
       )
       expect(rec.open).to.deep.equal([])
       expect(rec.orderErrors[0]).to.contain(
-        'held by the long side of this hedge bot',
+        'needed by the long side of this hedge bot',
       )
     })
 

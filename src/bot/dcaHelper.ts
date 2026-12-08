@@ -28287,7 +28287,16 @@ function createDCABotHelper<
       const placing = inFlight
         ? ` and ${inFlight} ${asset} is being sold by orders still being placed`
         : ''
-      return `Insufficient balance: ${qty} ${asset} to sell, ${liveFree} ${asset} free of which ${held} ${asset} is held by the long side of this hedge bot for its take profit${placing}`
+      // §3.9: text only — the decision above uses the raw `held`. The long
+      // side's deals can book more than the account holds, so the need shown
+      // is capped at what is free and the booked amount is stated beside the
+      // account's total instead of being called coins the account holds.
+      const liveTotal = liveFree + (live?.get(asset)?.locked ?? 0)
+      const booked =
+        held > liveTotal
+          ? ` (the long side's deals book ${held} ${asset}; the account holds ${liveTotal} ${asset})`
+          : ''
+      return `Insufficient balance: ${qty} ${asset} to sell, ${liveFree} ${asset} free of which ${Math.min(held, liveFree)} ${asset} is needed by the long side of this hedge bot for its take profit${booked}${placing}`
     }
 
     /**
