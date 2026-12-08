@@ -10,6 +10,7 @@ import type { StartContext, StartOutcome } from './startHooks'
 import { isKeyPermissionRefusal } from './authGuard'
 import { isPositionAlreadyClosedReason } from './positionAlreadyClosed'
 import { heldAgainst } from './dca/opposingNetPosition'
+import { heldAgainstCloseDelay } from './gridCloseHeldAgainst'
 import {
   OrderSideEnum,
   StatusEnum,
@@ -183,6 +184,14 @@ function createBotHelper<
       | null = null
     /** Spec 313 §4.2: the close refused because the position is already flat. */
     private closeFoundFlat: string | null = null
+    /**
+     * Spec 394 §4.1: the close refused because the venue holds the position
+     * on the OTHER side (one-way account), and the net side it holds.
+     */
+    private closeHeldAgainst: { clientOrderId: string; net: string } | null =
+      null
+    /** Spec 394 §4.2: consecutive such refusals in this close request. */
+    private closeHeldAgainstMisses = 0
     /** Limit repostion timeout */
     private limitRepositionTimeout = 10000
     /** Stop filled. Latched until the next `start()` (spec 189 §6). */
@@ -3822,6 +3831,8 @@ function createBotHelper<
       } else {
         sellAtStopChase.set(chaseKey, this)
         this.sellAtStopType = type
+        // Spec 394 §4.3: a fresh close request is tried at once.
+        this.closeHeldAgainstMisses = 0
       }
       if (this.sellAtStopRunning) {
         return
@@ -3971,6 +3982,31 @@ function createBotHelper<
             // close. That is the close done, not an error.
             return await this.endCloseOnFlatPosition(closeId)
           }
+          const heldAgainst =
+            !result && this.closeHeldAgainst?.clientOrderId === closeId
+              ? this.closeHeldAgainst
+              : null
+          this.closeHeldAgainst = null
+          if (heldAgainst) {
+            // Spec 394 §4.2: the venue holds the symbol on the other side, so
+            // this reduce-only close cannot be placed until that changes.
+            // Re-asking every 10 s only spends the account's rate limit.
+            this.closeHeldAgainstMisses += 1
+            const delay = heldAgainstCloseDelay(this.closeHeldAgainstMisses)
+            if (this.closeHeldAgainstMisses === 1) {
+              this.handleWarn(
+                `Cannot place the close order: the account's net ${pair} position is ${heldAgainst.net}, the other side of this bot's ${this.data.position.side} position. Another bot or a manual trade holds it on this one-way account, so a reduce-only close has nothing to reduce. Trying again in ${Math.round(delay / 60000)} min, then less often`,
+              )
+            }
+            this.handleLog(
+              `Close order ${closeId} refused: net position held on the other side (${heldAgainst.net}). Retry in ${Math.round(delay / 1000)}s`,
+            )
+            this.retrySellAtStop(type, delay)
+            return
+          }
+          if (result) {
+            this.closeHeldAgainstMisses = 0
+          }
           // Spec 240 §4.3: a refused close (no order back) is retried like a
           // CANCELED one instead of leaving the grid open with nothing resting.
           if (!result || result.status !== 'FILLED') {
@@ -3981,6 +4017,7 @@ function createBotHelper<
     }
     private retrySellAtStop(
       type: CloseGRIDTypeEnum.closeByLimit | CloseGRIDTypeEnum.closeByMarket,
+      delayMs = this.limitRepositionTimeout,
     ) {
       if (this.closeOrderTimer) {
         clearTimeout(this.closeOrderTimer)
@@ -3989,7 +4026,7 @@ function createBotHelper<
         this.closeOrderTimer = null
         this.handleLog('Reposition limit stop order')
         this.processSellAtStop(type, true)
-      }, this.limitRepositionTimeout)
+      }, delayMs)
     }
     /**
      * Spec 313 §4.2. A reduce-only futures close refused because the venue
@@ -4029,6 +4066,10 @@ function createBotHelper<
                 )
               : null
           if (held) {
+            this.closeHeldAgainst = {
+              clientOrderId: `${order.clientOrderId}`,
+              net: held,
+            }
             return false
           }
         } catch {

@@ -428,6 +428,69 @@ describe('spec 313: a futures grid close refused on a flat position', () => {
   })
 })
 
+describe('spec 394: a grid close refused against an opposite net position', () => {
+  const SAME_SIDE = 'reduce-only order has same side with current position'
+  const shortHeld = [
+    { symbol: 'XUSDT', positionAmt: '-76', positionSide: 'BOTH' },
+  ]
+  const spyBot = (venuePositions: any[], reason = SAME_SIDE) => {
+    const bot = makeBot({ answer: refuse(reason), venuePositions })
+    bot.warns = [] as string[]
+    bot.handleWarn = (m: string) => bot.warns.push(m)
+    bot.delays = [] as number[]
+    bot.retrySellAtStop = (_type: unknown, d?: number) =>
+      bot.delays.push(d ?? bot.limitRepositionTimeout)
+    return bot
+  }
+  it('§4.2 the wait starts at 1 min, doubles, and stops at 15 min', () => {
+    const { heldAgainstCloseDelay } = createRequire(__filename)(
+      './gridCloseHeldAgainst',
+    )
+    expect([1, 2, 3, 4, 5, 6, 50].map(heldAgainstCloseDelay)).to.deep.equal([
+      60_000, 120_000, 240_000, 480_000, 900_000, 900_000, 900_000,
+    ])
+  })
+  it('§1.1.1/§1.1.2 re-tried with a growing wait, the user told once', async () => {
+    const bot = spyBot(shortHeld)
+    await sellAtStop(bot)
+    await bot.sellAtStopPass(CloseGRIDTypeEnum.closeByLimit)
+    await bot.sellAtStopPass(CloseGRIDTypeEnum.closeByLimit)
+    expect(bot.sent).to.have.length(3)
+    expect(bot.delays).to.deep.equal([60_000, 120_000, 240_000])
+    expect(bot.warns).to.have.length(1)
+    expect(bot.warns[0]).to.match(/net XUSDT position is SHORT/)
+    // §1.2.1: still reported, not stopped, position kept.
+    expect(bot.orderErrors).to.have.length(3)
+    expect(bot.stopped).to.have.length(0)
+    expect(bot.data.position.qty).to.equal(76)
+    clearTimers(bot)
+  })
+  it('§1.1.3 a fresh close request is tried at once and starts over', async () => {
+    const bot = spyBot(shortHeld)
+    await sellAtStop(bot)
+    await bot.sellAtStopPass(CloseGRIDTypeEnum.closeByLimit)
+    await sellAtStop(bot)
+    expect(bot.sent).to.have.length(3)
+    expect(bot.delays).to.deep.equal([60_000, 120_000, 60_000])
+    expect(bot.warns).to.have.length(2)
+    clearTimers(bot)
+  })
+  it('§1.2.2 a refusal for another reason keeps the 10 s reposition', async () => {
+    const bot = spyBot(shortHeld, 'Insufficient balance')
+    await sellAtStop(bot)
+    expect(bot.delays).to.deep.equal([bot.limitRepositionTimeout])
+    expect(bot.warns).to.have.length(0)
+    clearTimers(bot)
+  })
+  it('§1.2.2 the same reason on a flat venue still ends the close', async () => {
+    const bot = spyBot([])
+    await sellAtStop(bot)
+    expect(bot.delays).to.deep.equal([])
+    expect(bot.stopped).to.have.length(1)
+    clearTimers(bot)
+  })
+})
+
 // --- §4.4: the real `sendOrderToExchange` gate -----------------------------
 
 const store = new Map<string, string>()
