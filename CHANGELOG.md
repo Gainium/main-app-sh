@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.142.7] - 2026-12-09
+
+### Fixed
+
+- A futures deal closed by liquidation now books its closing fee (the venue's reported fee, or the taker estimate) in its commission and profit
+
 ## [1.142.6] - 2026-12-09
 
 ### Fixed
