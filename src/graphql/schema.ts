@@ -2010,6 +2010,7 @@ export const BotSchema = /* GraphQL */ `
     created: Date
     updated: Date
     vars: botVars
+    pairSource: botPairSource
   }
   type comboSettings {
     settings: ComboBotSettings
@@ -2020,6 +2021,7 @@ export const BotSchema = /* GraphQL */ `
     created: Date
     updated: Date
     vars: botVars
+    pairSource: botPairSource
   }
   type getDCABotSettingsResponse implements BasicResponse {
     status: Status
@@ -3433,6 +3435,15 @@ export const BotSchema = /* GraphQL */ `
     text: String
     isAllowedToCancel: Boolean
   }
+  "Spec 406: the coin list a DCA/Combo bot follows."
+  type botPairSource {
+    listId: String
+    syncedVersion: Int
+    skipped: [String]
+  }
+  input botPairSourceInput {
+    listId: String!
+  }
   type botVars {
     list: [String]
     paths: [botVarsPath]
@@ -4514,6 +4525,7 @@ export const BotSchema = /* GraphQL */ `
     workingTimeTotal: Float
     exchangeUnassigned: Boolean
     vars: botVars
+    pairSource: botPairSource
     hodlIgnoreAt: Boolean
     stats: botStats
     symbolStats: [botSymbolsStats]
@@ -4669,6 +4681,7 @@ export const BotSchema = /* GraphQL */ `
     workingTimeTotal: Float
     exchangeUnassigned: Boolean
     vars: botVars
+    pairSource: botPairSource
     dealsStatsForBot: [dealsStatsForBot]
     dealsReduceForBot: [dealsReduceForBot]
     hodlIgnoreAt: Boolean
@@ -5913,6 +5926,8 @@ export const BotSchema = /* GraphQL */ `
   }
   input createDCABotInput {
     vars: botVarsInput
+    "Spec 406: follow a coin list (null = fixed pairs)."
+    pairSource: botPairSourceInput
     pair: [String!]!
     name: String
     strategy: StrategyEnum!
@@ -6147,6 +6162,8 @@ export const BotSchema = /* GraphQL */ `
   }
   input createComboBotInput {
     vars: botVarsInput
+    "Spec 406: follow a coin list (null = fixed pairs)."
+    pairSource: botPairSourceInput
     pair: [String!]!
     name: String
     strategy: StrategyEnum!
@@ -6360,6 +6377,8 @@ export const BotSchema = /* GraphQL */ `
   }
   input changeDCABotInput {
     vars: botVarsInput
+    "Spec 406: follow a coin list (null = fixed pairs)."
+    pairSource: botPairSourceInput
     id: String!
     name: String
     pair: [String]
@@ -6554,6 +6573,8 @@ export const BotSchema = /* GraphQL */ `
   }
   input changeComboBotInput {
     vars: botVarsInput
+    "Spec 406: follow a coin list (null = fixed pairs)."
+    pairSource: botPairSourceInput
     id: String!
     name: String
     pair: [String]
@@ -7124,6 +7145,118 @@ export const GlobalVariablesSchema = /* GraphQL */ `
   }
 `
 
+/** Spec 404: coin lists and the blacklist. */
+export const CoinListsSchema = /* GraphQL */ `
+  enum CoinListRole {
+    blacklist
+  }
+  enum CoinListSource {
+    manual
+    screener
+    builtin
+  }
+  type CoinListCoin {
+    asset: String!
+    addedAt: String!
+  }
+  type CoinList {
+    id: ID!
+    name: String!
+    role: CoinListRole
+    source: CoinListSource
+    quote: String
+    coins: [CoinListCoin!]!
+    updated: String
+    "Spec 406: +1 on every committed change of coins or quote."
+    version: Int
+    "Spec 406: an edit staged until commitCoinLists (lists bots follow)."
+    pending: CoinListPending
+    "Spec 406: the bots that follow this list."
+    followers: [CoinListFollower!]
+  }
+  type CoinListPending {
+    coins: [String!]!
+    quote: String
+    at: String
+  }
+  type CoinListFollower {
+    id: ID!
+    name: String
+    type: String
+  }
+  type CommitCoinListsResponse {
+    status: Status
+    reason: String
+    data: [ID!]
+  }
+  type DiscardCoinListChangesResponse {
+    status: Status
+    reason: String
+    data: Boolean
+  }
+  type BuiltInCoinList {
+    key: String!
+    name: String!
+    description: String!
+    coins: [String!]!
+  }
+  type CoinListsResponse implements BasicResponse {
+    status: Status
+    reason: String
+    data: [CoinList!]
+  }
+  type BuiltInCoinListsResponse implements BasicResponse {
+    status: Status
+    reason: String
+    data: [BuiltInCoinList!]
+  }
+  type CoinListResponse implements BasicResponse {
+    status: Status
+    reason: String
+    data: CoinList
+  }
+  type DeleteCoinListResponse implements BasicResponse {
+    status: Status
+    reason: String
+  }
+  input CreateCoinListInput {
+    name: String!
+    coins: [String!]
+    role: CoinListRole
+    source: CoinListSource
+    quote: String
+  }
+  input UpdateCoinListInput {
+    id: ID!
+    name: String
+    coins: [String!]
+    """
+    Quote for "Add from list"; an empty string clears it (the bot decides).
+    """
+    quote: String
+    role: CoinListRole
+    """
+    Set to true to make the list no longer the blacklist (role cannot be null in GraphQL enums).
+    """
+    clearRole: Boolean
+  }
+  input DeleteCoinListInput {
+    id: ID!
+  }
+  type Query {
+    getCoinLists: CoinListsResponse
+    getBuiltInCoinLists: BuiltInCoinListsResponse
+  }
+  type Mutation {
+    createCoinList(input: CreateCoinListInput!): CoinListResponse
+    updateCoinList(input: UpdateCoinListInput!): CoinListResponse
+    deleteCoinList(input: DeleteCoinListInput!): DeleteCoinListResponse
+    "Spec 406: apply the pending edits of these lists and update their bots."
+    commitCoinLists(ids: [ID!]!): CommitCoinListsResponse
+    discardCoinListChanges(ids: [ID!]!): DiscardCoinListChangesResponse
+  }
+`
+
 export default [
   BasicSchema,
   UserSchema,
@@ -7132,5 +7265,6 @@ export default [
   DeploymentSecurity,
   BotSchema,
   GlobalVariablesSchema,
+  CoinListsSchema,
   AddExchangeInput,
 ]

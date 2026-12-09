@@ -48,6 +48,7 @@ import type {
   HedgeBotSchema,
   SignalLogSchema,
   GlobalVariablesSchema,
+  CoinListSchema,
   BrokerCodesSchema,
   HedgeComboBacktestingResult,
   HedgeDCABacktestingResult,
@@ -694,6 +695,18 @@ const botCommon = {
   deleteTime: Date,
   exchangeUnassigned: Boolean,
   parentBotId: String,
+  // Spec 406: the coin list a multi-pair DCA/Combo bot follows.
+  pairSource: {
+    type: new Schema(
+      {
+        listId: { type: String, required: true },
+        syncedVersion: { type: Number, default: 0 },
+        skipped: { type: [String], default: [] },
+      },
+      { _id: false },
+    ),
+    default: undefined,
+  },
   vars: {
     list: [{ type: String, ref: collections.globalVariables }],
     paths: [
@@ -3558,6 +3571,29 @@ const globalVariablesSchema = new Schema<GlobalVariablesSchema>({
   ...CreatedUpdated,
 })
 
+// Spec 404: a user's coin list; `role: blacklist` refuses new deals on its coins.
+const coinListSchema = new Schema<CoinListSchema>({
+  userId: RequiredString,
+  name: RequiredString,
+  role: { type: String, enum: ['blacklist', null], default: null },
+  source: { type: String, enum: ['manual', 'screener', 'builtin'] },
+  quote: { type: String, default: null },
+  version: { type: Number, default: 0 },
+  pending: {
+    type: new Schema(
+      { coins: [String], quote: String, at: Date },
+      { _id: false },
+    ),
+    default: null,
+  },
+  coins: {
+    type: [{ asset: String, addedAt: Date }],
+    _id: false,
+    default: [],
+  },
+  ...CreatedUpdated,
+})
+
 const hedgeComboBotSchema = new Schema<HedgeBotSchema>({
   share: Boolean,
   shareId: String,
@@ -3746,6 +3782,14 @@ export const registerIndexes = () => {
   userSchema.index({ 'tokens.tokenHash': 1 }, { sparse: true })
 
   brokerCodes.index({ exchange: 1, zone: 1 }, { unique: true })
+
+  // Spec 404: one name per user; the engine reads the blacklist by (userId, role).
+  coinListSchema.index({ userId: 1, name: 1 }, { unique: true })
+  coinListSchema.index({ userId: 1, role: 1 })
+  coinListSchema.index({ role: 1 })
+  // Spec 406: the bots that follow a list (sparse: most bots follow none).
+  dcaBotSchema.index({ 'pairSource.listId': 1 }, { sparse: true })
+  comboBotSchema.index({ 'pairSource.listId': 1 }, { sparse: true })
 
   reconcileSweepSchema.index({ created: -1 })
   reconcileSweepSchema.index({ exchangeUUID: 1, created: -1 })
@@ -4317,6 +4361,7 @@ export const registerIndexes = () => {
 
 const schema = {
   globalVariables: globalVariablesSchema,
+  coinLists: coinListSchema,
   user: userSchema,
   botEvent: botEventSchema,
   changeTrail: changeTrailSchema,

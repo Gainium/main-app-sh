@@ -141,6 +141,11 @@ import {
   type NewDealTrigger,
 } from './newDealApproval'
 import {
+  BLACKLIST_EVENT_THROTTLE_MS,
+  CoinBlacklist,
+  blacklistRefusalReason,
+} from './coinBlacklist'
+import {
   applySignalDealOverrides,
   hasSignalTpSl,
   signalPriceError,
@@ -23314,6 +23319,71 @@ function createDCABotHelper<
       return true
     }
 
+    /** Spec 404 §4: last blacklist refusal event per pair (throttle). */
+    private blacklistEventAt = new Map<string, number>()
+
+    /**
+     * Spec 404 §4: `true` when the user's blacklist holds `symbol`'s base
+     * asset, so no new deal may open on it — whatever started the attempt,
+     * manual included. A manual open is answered on every click; an automatic
+     * one writes the bot's `Deal` event at most once per pair per hour. A
+     * Terminal bot (one deal, nothing else to wait for) is stopped so it does
+     * not sit open with no deal. Never asked for an entry into an open deal.
+     */
+    protected async blacklistRefusesNewDeal(
+      symbol: string,
+      manual: boolean,
+    ): Promise<boolean> {
+      let asset: string | undefined
+      try {
+        asset = (await this.getExchangeInfo(symbol))?.baseAsset?.name
+      } catch {
+        asset = undefined
+      }
+      if (!asset) {
+        return false
+      }
+      const verdict = await CoinBlacklist.getInstance().check(
+        this.userId,
+        asset,
+      )
+      if (verdict === 'unknown') {
+        this.handleWarn(
+          `Coin blacklist could not be read, ${symbol} not checked against it`,
+        )
+        return false
+      }
+      if (verdict !== 'blacklisted') {
+        return false
+      }
+      const reason = blacklistRefusalReason(asset.toUpperCase(), manual)
+      this.handleLog(`New deal on ${symbol} refused: ${reason}`)
+      if (manual) {
+        await this.reportUserRefusal(reason, symbol)
+      } else {
+        const now = CoinBlacklist.getInstance().now()
+        const last = this.blacklistEventAt.get(symbol)
+        if (last === undefined || now - last >= BLACKLIST_EVENT_THROTTLE_MS) {
+          this.blacklistEventAt.set(symbol, now)
+          this.botEventDb.createData({
+            userId: this.userId,
+            botId: this.botId,
+            event: 'Deal',
+            botType: this.botType,
+            description: `New deal on ${symbol} skipped: ${reason}`,
+            paperContext: !!this.data?.paperContext,
+            symbol,
+            type: MessageTypeEnum.info,
+          })
+        }
+      }
+      const settings = await this.getAggregatedSettings()
+      if (settings.type === DCATypeEnum.terminal) {
+        this.stop()
+      }
+      return true
+    }
+
     /**
      * Last-step approval of a new deal: asked after every built-in gate has
      * passed, immediately before the deal is created. The engine itself always
@@ -23353,6 +23423,14 @@ function createDCABotHelper<
         trigger,
       )
       const entry = entryDealId ? { entry: true, dealId: entryDealId } : {}
+      // Spec 404 §4: an entry adds to a deal that exists; only new deals are
+      // refused on a blacklisted coin.
+      if (
+        !entryDealId &&
+        (await this.blacklistRefusesNewDeal(symbol, resolved === 'manual'))
+      ) {
+        return null
+      }
       if (resolved === 'manual') {
         return {
           botId: this.botId,

@@ -3043,6 +3043,8 @@ export interface MainBot<T = BaseSettings> extends SchemaI {
   exchangeUnassigned?: boolean
   parentBotId?: string
   vars?: BotVars | null
+  /** Spec 406: the coin list a multi-pair DCA/Combo bot follows. */
+  pairSource?: BotPairSource | null
   notEnoughBalance?: {
     orders?: Record<string, number>
     thresholdPassed?: boolean
@@ -6889,12 +6891,55 @@ export interface GlobalVariablesSchema extends SchemaI {
 
 export type CleanGlobalVariablesSchema = ExcludeDoc<GlobalVariablesSchema>
 
+/** Spec 404: a coin (base asset) in a coin list, with when it was added. */
+export type CoinListCoin = {
+  asset: string
+  addedAt: Date
+}
+
+export type CoinListRole = 'blacklist'
+
+export type CoinListSource = 'manual' | 'screener' | 'builtin'
+
+/** Spec 404: a user's named list of coins; one may be the blacklist. */
+/** Spec 406: a bot whose pairs follow a coin list. */
+export interface BotPairSource {
+  /** A coinlists _id of the bot's owner, or `builtin:<key>`. */
+  listId: string
+  /** The list version the bot's pairs were last built from. */
+  syncedVersion: number
+  /** Coins (coinKey) already reported as skipped; never reported twice. */
+  skipped: string[]
+}
+
+/** Spec 406: a list edit staged until "Save changes" (lists bots follow). */
+export interface CoinListPending {
+  coins: string[]
+  quote: string | null
+  at: Date
+}
+
+export interface CoinListSchema extends SchemaI {
+  userId: string
+  name: string
+  role?: CoinListRole | null
+  source?: CoinListSource
+  /** Quote "Add from list" pairs the coins with; null = decided by the bot. */
+  quote?: string | null
+  coins: CoinListCoin[]
+  /** Spec 406: +1 on every committed change of coins or quote. */
+  version?: number
+  /** Spec 406: staged edit of a list that bots follow. */
+  pending?: CoinListPending | null
+}
+
 export type CreateComboBotInput = ComboBotSettings & {
   baseAsset?: string[]
   quoteAsset?: string[]
   exchange: ExchangeEnum
   exchangeUUID: string
   vars?: BotVars | null
+  pairSource?: BotPairSource | null
 }
 
 export type CreateGridBotInput = BotSettings & {

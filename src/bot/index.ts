@@ -122,6 +122,7 @@ import {
   GridFilterItem,
   CreateComboBotInput,
   BotVars,
+  BotPairSource,
   ActionsEnum,
   HedgeBotSettings,
   DCACloseTriggerEnum,
@@ -204,6 +205,10 @@ import {
   type BotWindowDeal,
 } from './botWindowStats'
 import { IdMute, IdMutex } from '../utils/mutex'
+import {
+  FOLLOWING_LIST_REASON,
+  followsList,
+} from '../coinLists/pairSource'
 import { mapDataGridOptionsToMongoOptions } from '../db/utils'
 import {
   inIdOrder,
@@ -3730,6 +3735,14 @@ class Bot<T extends UserSchema = UserSchema> {
         data: null,
       }
     }
+    // Spec 406 (the list sync validates through here with returnResult).
+    if (!returnResult && followsList(bot.data.result)) {
+      return {
+        status: StatusEnum.notok as const,
+        reason: FOLLOWING_LIST_REASON,
+        data: null,
+      }
+    }
     let removed = 0
     let added = 0
     const pairsFromDb = await this.pairsDb.readData(
@@ -4368,6 +4381,7 @@ class Bot<T extends UserSchema = UserSchema> {
       exchangeUUID: string
       uuid?: string
       vars?: BotVars | null
+      pairSource?: BotPairSource | null
     },
     paperContext: boolean,
   ) {
@@ -4375,7 +4389,7 @@ class Bot<T extends UserSchema = UserSchema> {
     await coerceBaseFundingSetting(userId, _settings)
     // The bot uuid is the key a webhook signal is routed by, so the server
     // mints it: a uuid supplied with the settings is dropped, never stored.
-    const { vars, uuid: _suppliedUuid, ...rest } = _settings
+    const { vars, pairSource, uuid: _suppliedUuid, ...rest } = _settings
     // Same invariant as changeDCABot: a bot that scales DCA on atr/adr needs
     // the startDca indicator that prices its ladder, or it can never open a
     // deal. Seed it at creation so no client can produce one without. Bug #463.
@@ -4505,6 +4519,7 @@ class Bot<T extends UserSchema = UserSchema> {
         paperContext,
         flags: [BotFlags.newBaseProfit],
         vars,
+        ...(pairSource ? { pairSource } : {}),
       },
     }
   }
@@ -4518,7 +4533,7 @@ class Bot<T extends UserSchema = UserSchema> {
     await coerceBaseFundingSetting(userId, _settings)
     // Combo settings extend DCA settings and comboHelper extends dcaHelper, so
     // the atr/adr ladder — and its silent-no-deal failure — applies here too.
-    const { vars, ...rest } = _settings
+    const { vars, pairSource, ...rest } = _settings
     const settings = ensureDynamicArIndicator(rest)
     // Spec 139 §2.4: combo bots do not take single position.
     delete settings.singlePosition
@@ -4644,6 +4659,7 @@ class Bot<T extends UserSchema = UserSchema> {
         useAssets: true,
         flags,
         vars,
+        ...(pairSource ? { pairSource } : {}),
       },
     }
   }
@@ -5848,6 +5864,8 @@ class Bot<T extends UserSchema = UserSchema> {
     input: Partial<DCABotSettings> & {
       id: string
       vars?: BotVars | null
+      /** Spec 406: undefined = unchanged, null = fixed pairs again. */
+      pairSource?: BotPairSource | null
       /**
        * Spec 139 §5.1.2: switching single position on may adopt the open
        * deals of a pair that holds more than one. Not a setting.
@@ -5876,7 +5894,7 @@ class Bot<T extends UserSchema = UserSchema> {
         trail,
       )
     }
-    const { id, vars, adoptOpenDeals, ...settings } = input
+    const { id, vars, adoptOpenDeals, pairSource, ...settings } = input
     // Spec 044 beta gate.
     await coerceBaseFundingSetting(userId, settings)
     const bot = await this.dcaBotDb.readData({
@@ -5892,6 +5910,14 @@ class Bot<T extends UserSchema = UserSchema> {
       return this.entityNotFound('Bot')
     }
     const oldSettings = [bot.data.result].flat()[0]
+    // Spec 406: a following bot's pairs change only through its list.
+    if (settings.pair && pairSource === undefined && followsList(oldSettings)) {
+      return {
+        status: StatusEnum.notok as const,
+        reason: FOLLOWING_LIST_REASON,
+        data: null,
+      }
+    }
     const numbersRefusal = this.botProtectionNumbersRefusal(
       oldSettings.settings,
       settings,
@@ -5901,7 +5927,7 @@ class Bot<T extends UserSchema = UserSchema> {
       return numbersRefusal
     }
     const set: { $set: Partial<DCABotSchema> } = {
-      $set: { vars },
+      $set: { vars, ...(pairSource !== undefined ? { pairSource } : {}) },
     }
     // Spec 139 §2.4: a hedge leg ignores single position.
     if (oldSettings.parentBotId) {
@@ -6185,7 +6211,11 @@ class Bot<T extends UserSchema = UserSchema> {
   }
 
   public async changeComboBot(
-    input: Partial<ComboBotSettings> & { id: string; vars?: BotVars | null },
+    input: Partial<ComboBotSettings> & {
+      id: string
+      vars?: BotVars | null
+      pairSource?: BotPairSource | null
+    },
     userId: string,
     paperContext: boolean,
     forceRestart = false,
@@ -6205,7 +6235,7 @@ class Bot<T extends UserSchema = UserSchema> {
         trail,
       )
     }
-    const { id, vars, ...settings } = input
+    const { id, vars, pairSource, ...settings } = input
     // Spec 044 beta gate.
     await coerceBaseFundingSetting(userId, settings)
     // Spec 139 §2.4: combo bots do not take single position.
@@ -6224,6 +6254,14 @@ class Bot<T extends UserSchema = UserSchema> {
       return this.entityNotFound('Bot')
     }
     const oldSettings = [bot.data.result].flat()[0]
+    // Spec 406: a following bot's pairs change only through its list.
+    if (settings.pair && pairSource === undefined && followsList(oldSettings)) {
+      return {
+        status: StatusEnum.notok as const,
+        reason: FOLLOWING_LIST_REASON,
+        data: null,
+      }
+    }
     const numbersRefusal = this.botProtectionNumbersRefusal(
       oldSettings.settings,
       settings,
@@ -6260,7 +6298,7 @@ class Bot<T extends UserSchema = UserSchema> {
     // aggregate stays comparable. `startBalance` (seeded once from it) is kept
     // as it was rather than re-seeded.
     const set: { $set: Partial<ComboBotSchema> } = {
-      $set: { vars },
+      $set: { vars, ...(pairSource !== undefined ? { pairSource } : {}) },
     }
     const settingKeys = Object.keys(settings)
     if (settingKeys.length > 0) {

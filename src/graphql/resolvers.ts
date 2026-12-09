@@ -1,3 +1,14 @@
+import {
+  createCoinList,
+  deleteCoinList,
+  commitCoinLists,
+  discardCoinListChanges,
+  getBuiltInCoinLists,
+  listCoinLists,
+  updateCoinList,
+} from '../coinLists/coinLists'
+import { applyPairSourceToInput } from '../coinLists/pairSource'
+import type { CoinListRole, CoinListSource } from '../../types'
 import { v4 } from 'uuid'
 import AuthFailureGuard from '../bot/authGuard'
 import { reportingProfitExpr } from '../utils/fiatProfit'
@@ -5020,6 +5031,29 @@ const resolvers = <
         total: response.status === StatusEnum.ok ? response.data.count : 0,
       }
     },
+    // Spec 404: coin lists.
+    getCoinLists: async (_parent: any, _args: any, { token }: InputRequest) => {
+      const user = await findUser(token)
+      if (user.status === StatusEnum.notok) {
+        return user
+      }
+      return listCoinLists(`${user.data._id}`)
+    },
+    getBuiltInCoinLists: async (
+      _parent: any,
+      _args: any,
+      { token }: InputRequest,
+    ) => {
+      const user = await findUser(token)
+      if (user.status === StatusEnum.notok) {
+        return user
+      }
+      return {
+        status: StatusEnum.ok,
+        reason: null,
+        data: await getBuiltInCoinLists(),
+      }
+    },
     getGlobalVariableRelatedBots: async (
       _parent: any,
       {
@@ -5575,6 +5609,87 @@ const resolvers = <
         reason: null,
         data: 'Successfully created grid with terminal type',
       }
+    },
+    // Spec 404: coin lists.
+    createCoinList: async (
+      _parent: any,
+      {
+        input,
+      }: {
+        input: {
+          name: string
+          coins?: string[] | null
+          role?: CoinListRole | null
+          source?: CoinListSource | null
+          quote?: string | null
+        }
+      },
+      { token }: InputRequest,
+    ) => {
+      const user = await findUser(token)
+      if (user.status === StatusEnum.notok) {
+        return user
+      }
+      return createCoinList(`${user.data._id}`, input)
+    },
+    updateCoinList: async (
+      _parent: any,
+      {
+        input,
+      }: {
+        input: {
+          id: string
+          name?: string | null
+          coins?: string[] | null
+          role?: CoinListRole | null
+          clearRole?: boolean | null
+          quote?: string | null
+        }
+      },
+      { token }: InputRequest,
+    ) => {
+      const user = await findUser(token)
+      if (user.status === StatusEnum.notok) {
+        return user
+      }
+      const { clearRole, role, ...rest } = input
+      return updateCoinList(`${user.data._id}`, {
+        ...rest,
+        role: clearRole ? null : (role ?? undefined),
+      })
+    },
+    deleteCoinList: async (
+      _parent: any,
+      { input }: { input: { id: string } },
+      { token }: InputRequest,
+    ) => {
+      const user = await findUser(token)
+      if (user.status === StatusEnum.notok) {
+        return user
+      }
+      return deleteCoinList(`${user.data._id}`, `${input.id}`)
+    },
+    commitCoinLists: async (
+      _parent: any,
+      { ids }: { ids: string[] },
+      { token }: InputRequest,
+    ) => {
+      const user = await findUser(token)
+      if (user.status === StatusEnum.notok) {
+        return user
+      }
+      return commitCoinLists(`${user.data._id}`, (ids ?? []).map(String))
+    },
+    discardCoinListChanges: async (
+      _parent: any,
+      { ids }: { ids: string[] },
+      { token }: InputRequest,
+    ) => {
+      const user = await findUser(token)
+      if (user.status === StatusEnum.notok) {
+        return user
+      }
+      return discardCoinListChanges(`${user.data._id}`, (ids ?? []).map(String))
     },
     createGlobalVariable: async (
       _parent: any,
@@ -8073,6 +8188,19 @@ const resolvers = <
         return user
       }
 
+      // Spec 406: a bot that follows a coin list gets its pairs from it.
+      const pairSourceRefusal = await applyPairSourceToInput(
+        user.data._id.toString(),
+        input,
+        'dca',
+      )
+      if (pairSourceRefusal) {
+        return {
+          status: StatusEnum.notok,
+          reason: pairSourceRefusal,
+          data: null,
+        }
+      }
       const smoothing = checkBotSmoothing(input)
       if ('error' in smoothing) return smoothing.error
       return await Bot.createDCABot(
@@ -8096,6 +8224,19 @@ const resolvers = <
       const user = await findUser(token)
       if (user.status === StatusEnum.notok) {
         return user
+      }
+      // Spec 406: a bot that follows a coin list gets its pairs from it.
+      const pairSourceRefusal = await applyPairSourceToInput(
+        user.data._id.toString(),
+        input,
+        'combo',
+      )
+      if (pairSourceRefusal) {
+        return {
+          status: StatusEnum.notok,
+          reason: pairSourceRefusal,
+          data: null,
+        }
       }
       const smoothing = checkBotSmoothing(input)
       if ('error' in smoothing) return smoothing.error
@@ -8416,6 +8557,19 @@ const resolvers = <
       // Spec 347: a Signal Bot leg is edited only through its Signal Bot.
       const signalRefusal = await signalLegEditRefusal(input)
       if (signalRefusal) return signalRefusal
+      // Spec 406: a bot that follows a coin list gets its pairs from it.
+      const pairSourceRefusal = await applyPairSourceToInput(
+        user.data._id.toString(),
+        input,
+        'dca',
+      )
+      if (pairSourceRefusal) {
+        return {
+          status: StatusEnum.notok,
+          reason: pairSourceRefusal,
+          data: null,
+        }
+      }
       const smoothing = checkBotSmoothing(input)
       if ('error' in smoothing) return smoothing.error
       return await Bot.changeDCABot(
@@ -8493,6 +8647,19 @@ const resolvers = <
       const user = await findUser(token)
       if (user.status === StatusEnum.notok) {
         return user
+      }
+      // Spec 406: a bot that follows a coin list gets its pairs from it.
+      const pairSourceRefusal = await applyPairSourceToInput(
+        user.data._id.toString(),
+        input,
+        'combo',
+      )
+      if (pairSourceRefusal) {
+        return {
+          status: StatusEnum.notok,
+          reason: pairSourceRefusal,
+          data: null,
+        }
       }
       const smoothing = checkBotSmoothing(input)
       if ('error' in smoothing) return smoothing.error

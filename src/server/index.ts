@@ -10,6 +10,10 @@ import { ApolloServerPluginLandingPageDisabled } from '@apollo/server/plugin/dis
 import cors from 'cors'
 import jwt from 'jsonwebtoken'
 import BotInstance from '../bot'
+import {
+  registerPairSourceSync,
+  type PairSourceBotApi,
+} from '../coinLists/pairSourceSync'
 import { Resolvers, Schema } from '../graphql'
 import userUtils from '../utils/user'
 import { liveupdate, StatusEnum } from '../../types'
@@ -47,6 +51,8 @@ swaggerDoc.servers = [{ url: `${SERVER_HOST}` }]
 const cors_origin = CORS_ORIGIN?.split(/[\s,]+/).filter(Boolean)
 
 const Bot = BotInstance.getInstance()
+// Spec 406: keep bots that follow a coin list in step with it.
+registerPairSourceSync(Bot as unknown as PairSourceBotApi)
 
 interface UserRequest {
   username: string

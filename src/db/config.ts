@@ -41,6 +41,7 @@ export const collections = {
   migration: 'migration',
   hedgeComboBot: 'hedgeComboBots',
   globalVariables: 'globalVariables',
+  coinLists: 'coinLists',
   hedgeDCABot: 'hedgeDcaBots',
   brokerCodes: 'brokerCodes',
   hedgeComboBacktest: 'hedgeComboBacktest',
