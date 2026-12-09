@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.142.8] - 2026-12-09
+
+### Fixed
+
+- Moving a deal to the terminal after its take profit partly filled adopted the full entry size; the terminal deal now holds only what is left
+
 ## [1.142.7] - 2026-12-09
 
 ### Fixed
