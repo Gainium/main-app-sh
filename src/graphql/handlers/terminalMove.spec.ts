@@ -129,3 +129,43 @@ describe('terminal move guard', () => {
     await first
   })
 })
+
+/**
+ * Spec 401. A deal whose take profit partly filled holds less than its entry
+ * volume; the terminal import must adopt only what is left.
+ */
+describe('terminalImportFraction (spec 401)', () => {
+  const { terminalImportFraction } = load('./terminalMove')
+
+  it('nets partial take profits out of the import (§1.1)', () => {
+    // 8263 entered, 5677 sold by the partly filled take profit.
+    const f = terminalImportFraction({
+      size: 8263,
+      tpHistory: [{ qty: 5677, price: 0.00636 }],
+    })
+    expect(49.999413 * f).to.be.closeTo(2586 * 0.006051, 1e-9)
+  })
+
+  it('reads a short deal size by magnitude (§1.1)', () => {
+    expect(
+      terminalImportFraction({ size: -10, tpHistory: [{ qty: 4 }] }),
+    ).to.be.closeTo(0.6, 1e-12)
+  })
+
+  it('nothing left to move when the take profits sold the entry (§1.3)', () => {
+    expect(
+      terminalImportFraction({ size: 9.71, tpHistory: [{ qty: 9.71 }] }),
+    ).to.equal(0)
+    expect(
+      terminalImportFraction({ size: 5, tpHistory: [{ qty: 6 }] }),
+    ).to.equal(0)
+  })
+
+  it('imports the full size when nothing sold (§1.4)', () => {
+    expect(terminalImportFraction({ size: 8263, tpHistory: [] })).to.equal(1)
+    expect(terminalImportFraction({ size: 8263 })).to.equal(1)
+    expect(
+      terminalImportFraction({ size: undefined, tpHistory: [{ qty: 1 }] }),
+    ).to.equal(1)
+  })
+})

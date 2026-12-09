@@ -138,7 +138,10 @@ import {
   hedgeDcaBacktestDb,
   brokerCodesDb,
 } from '../db/dbInit'
-import { withTerminalMoveGuard } from './handlers/terminalMove'
+import {
+  terminalImportFraction,
+  withTerminalMoveGuard,
+} from './handlers/terminalMove'
 import {
   fundsExecutionError,
   fundsTriggerError,
@@ -5227,7 +5230,16 @@ const resolvers = <
         : isCoinmFutures
           ? dcaDeal.usage.current.base / leverage
           : dcaDeal.usage.current.quote / leverage
-      const orderSize = `${Math.abs(baseOrderSize)}`
+      // Spec 401: adopt only what partial take profits have not sold.
+      const heldFraction = terminalImportFraction(dcaDeal)
+      if (!(heldFraction > 0)) {
+        return {
+          status: StatusEnum.notok,
+          reason: 'Bot is not possible to move to the terminal at the moment',
+          data: null,
+        }
+      }
+      const orderSize = `${Math.abs(baseOrderSize * heldFraction)}`
 
       const ref = (
         isSpot ? (isLong ? 'quote' : 'base') : isCoinmFutures ? 'base' : 'quote'

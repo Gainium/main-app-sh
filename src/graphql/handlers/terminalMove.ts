@@ -1,5 +1,6 @@
 import { dcaBotDb } from '../../db/dbInit'
 import { BotStatusEnum, StatusEnum } from '../../../types'
+import { partialTpSold } from '../../bot/dca/rebuildCancel'
 
 /**
  * One source (a DCA/Combo deal or a grid bot) can be moved to the terminal
@@ -85,4 +86,24 @@ export async function withTerminalMoveGuard<T>(
   } finally {
     inFlight.delete(key)
   }
+}
+
+/**
+ * Spec 401. The share of a deal's entry volume it still holds, to scale the
+ * terminal import by. `usage.current` and `size` are gross of partial take
+ * profits: what they sold sits in `tpHistory` until the deal closes (spec
+ * 212), so importing `usage.current` as is adopted coins the account no
+ * longer holds. 1 when nothing was sold (or `size` is unusable), 0 when
+ * nothing is left.
+ */
+export function terminalImportFraction(deal: {
+  size?: number | null
+  tpHistory?: { qty: number }[] | null
+}): number {
+  const gross = Math.abs(Number(deal.size))
+  const sold = partialTpSold(deal.tpHistory ?? undefined)
+  if (!(sold > 0) || !Number.isFinite(gross) || gross <= 0) {
+    return 1
+  }
+  return Math.max(0, (gross - sold) / gross)
 }
