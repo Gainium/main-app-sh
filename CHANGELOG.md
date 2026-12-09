@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.143.1] - 2026-12-09
+
+### Changed
+
+- Bot settings definitions call the experimental group Advanced options
+
 ## [1.143.0] - 2026-12-09
 
 ### Added
