@@ -98,11 +98,14 @@ export const unaffordableShortRemainderMessage = (p: {
     p.baseAsset
   } not bought back: no fill is recorded for their buy-back. Buying it back needs about ${fmt(
     p.need,
-  )} ${p.quoteAsset}, the account has ${fmt(Math.max(p.free, 0))} ${
-    p.quoteAsset
-  } free, ${fmt(p.need - Math.max(p.free, 0))} ${
-    p.quoteAsset
-  } short. By this deal's records those coins are still owed on the account; they are not in this deal's profit, and no bot manages them.`
+  )} ${p.quoteAsset}, ${
+    // Spec `399`: a refusal for balance with no readable balance.
+    Number.isFinite(p.free)
+      ? `the account has ${fmt(Math.max(p.free, 0))} ${p.quoteAsset} free, ${fmt(
+          p.need - Math.max(p.free, 0),
+        )} ${p.quoteAsset} short`
+      : `and the exchange refused that buy for insufficient balance`
+  }. By this deal's records those coins are still owed on the account; they are not in this deal's profit, and no bot manages them.`
 
 /**
  * Spec `375`. A spot SHORT deal's stop loss fired, but its market buy-back was

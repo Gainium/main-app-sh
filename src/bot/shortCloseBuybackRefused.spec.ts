@@ -89,9 +89,13 @@ type Answer = 'refused' | 'nothing' | 'filled'
 const makeShortBot = (
   opts: {
     answer: Answer
-    free?: number
+    /** `'unreadable'`: the balance read returns nothing (spec 399). */
+    free?: number | 'unreadable'
+    /** The latest price; 0 is what a failed price read returns. */
+    price?: number
     staleFlag?: boolean
     profitBase?: boolean
+    info?: typeof INFO
   } = {
     answer: 'refused',
   },
@@ -168,6 +172,7 @@ const makeShortBot = (
     }
     async processError() {}
     async checkAssets() {
+      if (opts.free === 'unreadable') return undefined
       return new Map([
         [
           'USDT',
@@ -204,10 +209,10 @@ const makeShortBot = (
       return 1
     }
     async getExchangeInfo() {
-      return INFO
+      return opts.info ?? INFO
     }
     async getLatestPrice() {
-      return 0.00413
+      return opts.price ?? 0.00413
     }
     async baseAssetPrecision() {
       return 0
@@ -449,12 +454,116 @@ describe('quote-profit spot SHORT closed by a take profit cut to the free quote 
     expect(warnings).to.deep.equal([])
   })
 
-  it('§4.3 the same remainder after a take profit that was not cut stays unreported', async () => {
-    const { bot, deal, sets, saved, warnings } = makeShortBot({
+  it('§4.3 the same remainder after a take profit that was not cut is stamped too (spec 399 §1.1.2)', async () => {
+    const { bot, deal, sent, sets, saved, warnings } = makeShortBot({
       answer: 'refused',
     })
     const { acBefore: _b, acAfter: _a, ...uncut } = CUT
     await bot.closeDeal(BOT_ID, DEAL_ID, uncut)
+    expect(deal.status).to.equal('closed')
+    expect(sent).to.deep.equal([])
+    expect(stamped(saved, sets)).to.deep.equal([OWED])
+    expect(warnings).to.have.length(1)
+    expect(warnings[0]).to.contain(`${OWED} ALT not bought back`)
+  })
+})
+
+/**
+ * Spec `399`. The same silent close from two more directions: a refused
+ * buy-back whose balance or price read comes back unusable (a bot reload in
+ * the middle of the close), and a stop loss that left the short owing less
+ * than the venue's base minimum.
+ */
+describe('spot SHORT close that leaves coins owed with no usable read (spec 399)', () => {
+  before(loadHelper)
+
+  it('§4.1 a buy-back refused for balance is stamped when the balance cannot be read', async () => {
+    const { bot, deal, sent, sets, saved, warnings } = makeShortBot({
+      answer: 'refused',
+      free: 'unreadable',
+    })
+    await bot.closeDeal(BOT_ID, DEAL_ID, { ...TP })
+    expect(deal.status).to.equal('closed')
+    expect(sent.map((g) => [g.side, g.qty])).to.deep.equal([['BUY', SWEPT]])
+    expect(stamped(saved, sets)).to.deep.equal([SWEPT])
+    expect(warnings).to.have.length(1)
+    expect(warnings[0]).to.contain(`${SWEPT} ALT not bought back`)
+    expect(warnings[0]).to.contain('refused')
+    expect(warnings[0]).not.to.contain('NaN')
+    expect(flagged(sets)).to.equal(false)
+  })
+
+  it('§4.2 a failed price read prices the coins at the deal average', async () => {
+    const { bot, deal, sent, sets, saved, warnings } = makeShortBot({
+      answer: 'refused',
+      price: 0,
+    })
+    await bot.closeDeal(BOT_ID, DEAL_ID, { ...TP })
+    expect(deal.status).to.equal('closed')
+    // No price, no sweep is sent (unchanged): all of it is still owed.
+    expect(sent).to.deep.equal([])
+    expect(stamped(saved, sets)).to.deep.equal([PRE_REMAINDER])
+    expect(warnings).to.have.length(1)
+    // 2541 × 0.004249 ≈ 10.797 USDT.
+    expect(warnings[0]).to.contain('10.7967')
+    expect(warnings[0]).not.to.contain('NaN')
+  })
+
+  it('§4.3 unchanged: an unanswered buy-back with an unreadable balance stamps nothing', async () => {
+    const { bot, deal, sets, saved, warnings } = makeShortBot({
+      answer: 'nothing',
+      free: 'unreadable',
+    })
+    await bot.closeDeal(BOT_ID, DEAL_ID, { ...TP })
+    expect(deal.status).to.equal('closed')
+    expect(stamped(saved, sets)).to.deep.equal([])
+    expect(warnings).to.deep.equal([])
+  })
+
+  /** Base minimum 100, lot step 0.01: what a stop loss leaves under the minimum. */
+  const FINE = {
+    ...INFO,
+    baseAsset: { minAmount: 100, step: 0.01, name: 'ALT' },
+  }
+
+  it('§4.4 coins left under the base minimum are stamped when the quote cannot pay', async () => {
+    const { bot, deal, sent, sets, saved, warnings } = makeShortBot({
+      answer: 'refused',
+      info: FINE,
+    })
+    // 3930 sold, 3880 bought back: 50 owed, under the base minimum of 100.
+    await bot.closeDeal(BOT_ID, DEAL_ID, {
+      ...row('D-TP-close', 'BUY', 'dealTP', 'FILLED', '0.00413', '3880'),
+    })
+    expect(deal.status).to.equal('closed')
+    expect(sent).to.deep.equal([])
+    expect(stamped(saved, sets)).to.deep.equal([50])
+    expect(warnings).to.have.length(1)
+    expect(warnings[0]).to.contain('50 ALT not bought back')
+  })
+
+  it('§4.5 a fee-sized remainder (within twice the fee) stays unreported', async () => {
+    const { bot, deal, sets, saved, warnings } = makeShortBot({
+      answer: 'refused',
+      info: FINE,
+    })
+    // 3 of 3930 owed: 0.08 %, under 2 × 0.1 % taker.
+    await bot.closeDeal(BOT_ID, DEAL_ID, {
+      ...row('D-TP-close', 'BUY', 'dealTP', 'FILLED', '0.00413', '3927'),
+    })
+    expect(deal.status).to.equal('closed')
+    expect(stamped(saved, sets)).to.deep.equal([])
+    expect(warnings).to.deep.equal([])
+  })
+
+  it('§4.6 less than one lot step left is rounding and stays unreported', async () => {
+    const { bot, deal, sets, saved, warnings } = makeShortBot({
+      answer: 'refused',
+      info: FINE,
+    })
+    await bot.closeDeal(BOT_ID, DEAL_ID, {
+      ...row('D-TP-close', 'BUY', 'dealTP', 'FILLED', '0.00413', '3929.995'),
+    })
     expect(deal.status).to.equal('closed')
     expect(stamped(saved, sets)).to.deep.equal([])
     expect(warnings).to.deep.equal([])

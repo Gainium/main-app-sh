@@ -5319,6 +5319,16 @@ function createDCABotHelper<
             !(preLedger.base === 0 && preLedger.quote === 0) &&
             !!sweepEd &&
             preRemainder > sweepEd.baseAsset.minAmount
+          // Spec `399`: owed base of at least one lot step, whatever the
+          // minimums; less is rounding.
+          const remainderOverStep =
+            !profitBase &&
+            Number.isFinite(preLedger?.quote) &&
+            Number.isFinite(preRemainder) &&
+            !(preLedger.base === 0 && preLedger.quote === 0) &&
+            !!sweepEd &&
+            +sweepEd.baseAsset.step > 0 &&
+            preRemainder >= +sweepEd.baseAsset.step * (1 - 1e-9)
           if (
             remainderOverBaseMin &&
             sweepEd &&
@@ -5458,8 +5468,10 @@ function createDCABotHelper<
             // quote. When it bought nothing (refused for any reason, no
             // answer, or not sent) and the account cannot pay for it, those
             // coins stay owed on the account: close, but stamp and report
-            // them, as the re-send path of spec `368` §1.2 does. An unreadable
-            // balance changes nothing.
+            // them, as the re-send path of spec `368` §1.2 does. Spec `399`:
+            // a buy-back the venue refused for balance is itself that proof,
+            // so an unreadable balance (a bot reload mid-close) no longer
+            // skips it; a failed price read prices the coins at the average.
             if (
               !this.isLong &&
               !this.futures &&
@@ -5471,41 +5483,52 @@ function createDCABotHelper<
                 (await this.closeSweepBaseBalance(sweepEd.quoteAsset.name))
                   ?.free,
               )
-              const need =
-                unbought *
-                (await this.getLatestPrice(findDeal.deal.symbol.symbol))
-              if (Number.isFinite(free) && free < need) {
+              const need = await this.shortBuyBackValue(
+                unbought,
+                findDeal.deal,
+              )
+              const refusedForBalance =
+                !!refusal && this.isErrorNotEnoughBalance(refusal)
+              if (
+                (Number.isFinite(free) && free < need) ||
+                (refusedForBalance && !Number.isFinite(free))
+              ) {
                 this.handleLog(
-                  `Deal ${dealId}: ${unbought} ${findDeal.deal.symbol.baseAsset} of the short not bought back at close, ${free} ${sweepEd.quoteAsset.name} free of ${need} needed`,
+                  `Deal ${dealId}: ${unbought} ${findDeal.deal.symbol.baseAsset} of the short not bought back at close, ${Number.isFinite(free) ? free : 'unreadable'} ${sweepEd.quoteAsset.name} free of ${need} needed`,
                 )
                 unsoldBase = unbought
                 unaffordableShort = { need, free }
               }
             }
           } else if (
-            // Spec `382`. A quote-profit spot SHORT whose take profit adaptive
-            // close cut to the free quote (`acBefore` → `acAfter`): what it
-            // left owed is under the venue's order-value minimum, so no sweep
-            // is sent above and nothing can buy it back. Those coins stay
-            // short on the account; stamp and report them as spec `369` does
-            // when the account cannot pay for them. A take profit that was
-            // not cut leaves only rounding dust here and is not reported.
-            remainderOverBaseMin &&
+            // Spec `382` / `399`. A quote-profit spot SHORT whose take profit
+            // or stop loss bought back less than was sold, leaving what is
+            // owed under the venue's order minimums (value, or base: spec
+            // `399`), so no sweep is sent above and nothing can buy it back.
+            // Those coins stay short on the account; stamp and report them as
+            // spec `369` does when the account cannot pay for them. Less than
+            // one lot step is rounding, and up to twice the fee on the
+            // position is a fee taken in base; neither is reported.
+            remainderOverStep &&
+            preRemainder >
+              2 *
+                Math.max(Number(fee?.maker) || 0, Number(fee?.taker) || 0) *
+                (preRemainder + qty) &&
             sweepEd &&
             !this.isLong &&
             !this.futures &&
-            !this.combo &&
-            Number(tpOrder.acAfter) < Number(tpOrder.acBefore)
+            !this.combo
           ) {
             const free = Number(
               (await this.closeSweepBaseBalance(sweepEd.quoteAsset.name))?.free,
             )
-            const need =
-              preRemainder *
-              (await this.getLatestPrice(findDeal.deal.symbol.symbol))
+            const need = await this.shortBuyBackValue(
+              preRemainder,
+              findDeal.deal,
+            )
             if (Number.isFinite(free) && free < need) {
               this.handleLog(
-                `Deal ${dealId}: ${preRemainder} ${findDeal.deal.symbol.baseAsset} of the short left under the order minimum after a take profit cut to the free quote, ${free} ${sweepEd.quoteAsset.name} free of ${need} needed`,
+                `Deal ${dealId}: ${preRemainder} ${findDeal.deal.symbol.baseAsset} of the short left under the order minimum at close, ${free} ${sweepEd.quoteAsset.name} free of ${need} needed`,
               )
               unsoldBase = preRemainder
               unaffordableShort = { need, free }
@@ -6960,6 +6983,18 @@ function createDCABotHelper<
         )
         return undefined
       }
+    }
+
+    /**
+     * Spec `399`. What buying back `qty` of a short costs, at the latest price,
+     * or at the deal's average when the price cannot be read (`0`).
+     */
+    protected async shortBuyBackValue(
+      qty: number,
+      deal: { avgPrice: number; symbol: { symbol: string } },
+    ) {
+      const price = await this.getLatestPrice(deal.symbol.symbol)
+      return qty * (price > 0 ? price : deal.avgPrice)
     }
 
     /**
