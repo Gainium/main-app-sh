@@ -1396,6 +1396,12 @@ function createDCABotHelper<
     bookCache?: Map<string, { at: number; book: BookTicker | null }>
     /** Deals whose next `closeDealById` is a re-placement by `checkTPOrder`. */
     closeReplacements?: Set<string>
+    /**
+     * Spec `400`. Quote fee per base unit of the venue fills that liquidated a
+     * symbol's position, held only while `processLiquidationOrder` closes its
+     * deals. `liquidationCloseFee` reads it.
+     */
+    liquidationFeePerUnit?: Map<string, number>
     /** Spec 295 — re-checks so far per held take profit, by client order id. */
     tpRecheckAttempts?: Map<string, number>
     /**
@@ -11138,6 +11144,7 @@ function createDCABotHelper<
               dealId,
               undefined,
               liquidationPrice,
+              await this.liquidationCloseFee(findDeal, liquidationPrice),
             )
           }
           await sleep(100)
@@ -32163,16 +32170,29 @@ function createDCABotHelper<
             `Liquidation of ${symbol} priced from ${evidence.fills} venue fill(s): ${evidence.qty} at ${evidence.price}`,
           )
         }
-        await this.closeAllDeals(
-          undefined,
-          symbol,
-          false,
-          undefined,
-          true,
-          true,
-          closePrice,
-          DCACloseTriggerEnum.liquidation,
-        )
+        // Spec `400`: the venue's fee on those fills is booked on each deal
+        // closed here, pro rata to its size.
+        const feePerUnit =
+          evidence?.fee !== undefined && evidence.qty > 0
+            ? evidence.fee / evidence.qty
+            : undefined
+        if (feePerUnit !== undefined) {
+          ;(this.liquidationFeePerUnit ??= new Map()).set(symbol, feePerUnit)
+        }
+        try {
+          await this.closeAllDeals(
+            undefined,
+            symbol,
+            false,
+            undefined,
+            true,
+            true,
+            closePrice,
+            DCACloseTriggerEnum.liquidation,
+          )
+        } finally {
+          this.liquidationFeePerUnit?.delete(symbol)
+        }
         await this.linkLiquidationOrderToDeals(order, openBefore)
         // Only the bot whose side was liquidated closed anything: a hedge
         // partner on the same symbol receives the same report.
@@ -32188,6 +32208,25 @@ function createDCABotHelper<
           true,
         )
       }
+    }
+
+    /**
+     * Spec `400`. Quote fee of the liquidation that closed `deal` at `price`:
+     * the venue's own fee for the deal's size when `processLiquidationOrder`
+     * read one, else the taker rate on the close — the estimate spec `277`
+     * gives any close whose venue reported no fee.
+     */
+    protected async liquidationCloseFee(
+      deal: FullDeal<ExcludeDoc<Deal>>,
+      price: number,
+    ): Promise<number> {
+      const symbol = deal.deal.symbol.symbol
+      const qty = Math.abs(+(deal.deal.size ?? 0)) || 0
+      const perUnit = this.liquidationFeePerUnit?.get(symbol)
+      if (perUnit !== undefined) {
+        return qty * perUnit
+      }
+      return qty * price * ((await this.getUserFee(symbol))?.taker ?? 0)
     }
 
     /**
