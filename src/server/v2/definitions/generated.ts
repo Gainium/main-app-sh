@@ -5917,7 +5917,7 @@ export const dcaBotSchemaDefinition: BotSchemaDefinition = {
       id: 'experimental',
       name: 'Experimental',
       description:
-        'Experimental features: rescue partially filled orders and adaptive close.',
+        'Advanced options: rescue partially filled orders and adaptive close.',
       fields: [
         {
           name: 'remainderFullAmount',
@@ -7002,7 +7002,7 @@ export const comboBotSchemaDefinition: BotSchemaDefinition = {
     {
       id: 'experimental',
       name: 'Experimental',
-      description: 'Experimental features available for Combo bots.',
+      description: 'Advanced options available for Combo bots.',
       fields: [
         {
           name: 'adaptiveClose',
