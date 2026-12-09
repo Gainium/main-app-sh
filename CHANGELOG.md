@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.142.6] - 2026-12-09
+
+### Fixed
+
+- A spot short that closes with coins it could not buy back now records and reports them when the balance or price could not be read at close, when its stop loss or uncut take profit bought back less than was sold, and when the rest is under the exchange's base minimum
+
 ## [1.142.5] - 2026-12-08
 
 ### Fixed
