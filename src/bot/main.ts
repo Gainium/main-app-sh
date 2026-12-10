@@ -243,6 +243,7 @@ import GridReduceOnlyGuard, {
   type GridReduceOnlyLevel,
 } from './gridReduceOnlyGuard'
 import { isPositionAlreadyClosedReason } from './positionAlreadyClosed'
+import { ReduceOnlyCap, reduceOnlyCapFromReason } from './combo/reduceOnlyCap'
 import AuthFailureGuard, {
   isHardAuthFailure,
   isKeyPermissionRefusal,
@@ -12006,6 +12007,19 @@ class MainBot<T extends IMainBot> {
           } else if (request.status === StatusEnum.ok) {
             await GridReduceOnlyGuard.clear(gridReduceOnlyLevel)
           }
+        }
+        // Spec `408` §3: a venue cap on resting reduce-only orders is not in
+        // its instrument data; its refusal states it, so learn it there.
+        const reduceOnlyCap =
+          request.status === StatusEnum.notok
+            ? reduceOnlyCapFromReason(`${request.reason}`)
+            : null
+        if (reduceOnlyCap) {
+          await ReduceOnlyCap.record(
+            `${this.data?.exchange ?? ''}`,
+            order.symbol,
+            reduceOnlyCap,
+          )
         }
         if (
           request.status === StatusEnum.notok &&

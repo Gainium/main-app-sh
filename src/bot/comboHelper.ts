@@ -94,6 +94,7 @@ import { levelOf, reanchorLevelAfterFill } from './combo/reanchorAfterFill'
 import { wasRestingWhenCanceled } from './combo/gridCancelRested'
 import { hasCollapsedLevels, maxDistinctLevels } from './combo/subTickLadder'
 import { planRestingExitTrim } from './combo/restingExitTrim'
+import { planReduceOnlyCap, ReduceOnlyCap } from './combo/reduceOnlyCap'
 import {
   baseGridBelowMinimumBudget,
   gridLevelBelowExchangeMin,
@@ -4332,6 +4333,97 @@ function createComboBotHelper<
     }
 
     /**
+     * Spec `408` §4. A venue that caps resting reduce-only orders per
+     * instrument (learned from its refusal, `ReduceOnlyCap`) keeps the
+     * closing grid levels nearest the price: a pending level nearer than a
+     * resting one takes the farthest one's slot, a level outside the cap is
+     * not sent. Levels, prices and sizes are unchanged; only which rest.
+     */
+    protected async fitReduceOnlyCap(
+      symbol: string,
+      dealId: string,
+      orders: { new: Grid[]; cancel: Grid[] },
+    ): Promise<{ new: Grid[]; cancel: Grid[] }> {
+      try {
+        if (!this.futures) {
+          return orders
+        }
+        const closingSide = this.isLong ? OrderSideEnum.sell : OrderSideEnum.buy
+        const isClosingGrid = (g: Grid) =>
+          g.type === TypeOrderEnum.dealGrid && g.side === closingSide
+        const pending = orders.new.filter(isClosingGrid)
+        if (!pending.length) {
+          return orders
+        }
+        const deal = this.getDeal(dealId)
+        const pair = deal?.deal.symbol.symbol ?? symbol
+        const cap = await ReduceOnlyCap.get(`${this.data?.exchange ?? ''}`, pair)
+        if (!cap) {
+          return orders
+        }
+        const cancelled = new Set(orders.cancel.map((g) => g.newClientOrderId))
+        // Every reduce-only order of the bot on the instrument, any deal.
+        const live = this.getOrdersByStatusAndDealId({
+          status: ['NEW', 'PARTIALLY_FILLED'],
+        }).filter(
+          (o) =>
+            o.symbol === pair &&
+            o.side === closingSide &&
+            !cancelled.has(o.clientOrderId),
+        )
+        const resting = live.filter(
+          (o) => o.dealId === dealId && o.typeOrder === TypeOrderEnum.dealGrid,
+        )
+        const otherNew = orders.new.filter(
+          (g) => g.side === closingSide && !isClosingGrid(g),
+        ).length
+        const plan = planReduceOnlyCap({
+          resting: resting.map((o) => ({
+            id: o.clientOrderId,
+            price: +o.price,
+            cancellable: o.status === 'NEW',
+          })),
+          pending: pending.map((g) => ({
+            id: g.newClientOrderId,
+            price: +g.price,
+          })),
+          room: cap - (live.length - resting.length) - otherNew,
+          isLong: this.isLong,
+        })
+        if (!plan.hold.length && !plan.cancel.length) {
+          return orders
+        }
+        const held = new Set(plan.hold)
+        for (const g of pending) {
+          if (held.has(g.newClientOrderId) && g.minigridId) {
+            this.pendingOrdersList.set(
+              g.minigridId,
+              (this.pendingOrdersList.get(g.minigridId) ?? []).filter(
+                (o) => o.newClientOrderId !== g.newClientOrderId,
+              ),
+            )
+          }
+        }
+        const byId = new Map(resting.map((o) => [o.clientOrderId, o]))
+        const cancel = plan.cancel.map((id) =>
+          this.mapOrderToGrid(byId.get(id)!, false),
+        )
+        this.handleDebug(
+          `Deal ${dealId}: ${pair} reduce-only cap ${cap}, keeping the nearest levels: not sending ${plan.hold.length}, cancelling ${cancel.length} farthest (${cancel.map((g) => g.price).join(', ')})`,
+        )
+        return {
+          new: orders.new.filter((g) => !held.has(g.newClientOrderId)),
+          cancel: [...orders.cancel, ...cancel],
+        }
+      } catch (e) {
+        this.handleWarn(
+          `Deal ${dealId}: reduce-only cap check skipped: ${(e as Error)?.message ?? e}`,
+        )
+        return orders
+      }
+    }
+
+    /**
      * Spec `266` §1.1.3/§1.1.5. Drops the held closing levels from a placement
      * pass; everything else goes to the parent unchanged. A pass that cancels
      * a closing grid order changes the resting reduce-only total, so it ends
@@ -4412,6 +4504,7 @@ function createComboBotHelper<
           }
         }
       }
+      orders = await this.fitReduceOnlyCap(symbol, dealId, orders)
       orders = await this.fitGridLevelsToVenueMinimum(symbol, dealId, orders)
       return super.placeOrdersHoldingDealLock(
         botId,
