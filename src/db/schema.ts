@@ -1983,6 +1983,9 @@ const comboBotSettings = new Schema<ComboBotSettings>({
   trailingSl: Boolean,
   trailingTp: Boolean,
   trailingTpPerc: String,
+  // Spec 408 §12.1: the combo engine trails only on this marker; a
+  // pre-feature `trailingTp` without it stays off. Set on create/edit only.
+  comboTrailOptIn: Boolean,
   useCloseAfterX: Boolean,
   useCloseAfterXwin: Boolean,
   closeAfterXwin: String,

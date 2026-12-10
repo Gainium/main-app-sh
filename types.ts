@@ -1555,6 +1555,11 @@ export enum VolumeValueEnum {
 
 export interface ComboBotSettings extends DCABotSettings {
   gridLevel: string
+  /**
+   * Spec 408 §12.1: the owner opted in to the trailing take profit. Set by
+   * the server on create / edit; the engine trails only when it is true.
+   */
+  comboTrailOptIn?: boolean
   newBalance?: boolean
   feeOrder?: boolean
 }

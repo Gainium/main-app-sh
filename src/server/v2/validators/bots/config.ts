@@ -2454,7 +2454,11 @@ export const dcaBotSchemaConfig: Record<
 // Combo Bot extends DCA Bot with some additional/overridden fields
 // Some fields in ComboBotSettings type are not used - add dummy check for now
 export const comboBotSchemaConfig: Record<
-  Exclude<keyof typeof COMBO_FORM_DEFAULTS, ExecutionSettingKey>,
+  // `comboTrailOptIn` is set by the server only (spec 408 §12.1).
+  Exclude<
+    keyof typeof COMBO_FORM_DEFAULTS,
+    ExecutionSettingKey | 'comboTrailOptIn'
+  >,
   FieldConfig
 > = {
   ...dcaBotSchemaConfig,

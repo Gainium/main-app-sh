@@ -120,6 +120,30 @@ export const trailingSettingsRefusal = (
     newTrailingParts(next, stored, combo),
   )
 
+/**
+ * Spec 408 §12.1: the `comboTrailOptIn` a combo settings write stores, or
+ * undefined when the write leaves the trailing take profit untouched. Combo
+ * bots created before spec 408 can carry `trailingTp: true` that no owner
+ * ever saw; the engine trails only with this marker. A write that keeps the
+ * trail on opts in only where this owner may switch it on (an echo of a
+ * pre-feature flag is not refused, it just stays off).
+ */
+export const comboTrailOptIn = async (
+  userId: string | null | undefined,
+  paperContext: boolean,
+  next: { trailingTp?: boolean | null },
+  stored: { trailingTp?: boolean | null; comboTrailOptIn?: boolean | null } | null | undefined,
+): Promise<boolean | undefined> => {
+  if (next.trailingTp === undefined) return undefined
+  if (next.trailingTp !== true) return false
+  if (stored?.trailingTp === true && stored.comboTrailOptIn === true) return true
+  return !(await TrailingExecutionGate.getInstance().refusal(
+    userId,
+    paperContext,
+    ['take profit'],
+  ))
+}
+
 /** A refusal for an add / reduce funds request, or null. */
 export const trailingFundsRefusal = (
   userId: string | null | undefined,

@@ -78,7 +78,7 @@ import { IdMute, IdMutex } from '../utils/mutex'
 import utils from '../utils'
 const { sleep } = utils
 import { RunWithDelay } from '../utils/delay'
-import createDCABotHelper from './dcaHelper'
+import createDCABotHelper, { dealSetFixedPrice } from './dcaHelper'
 import { isDefinitiveOrderNotFound } from './main'
 import {
   marketEntryNeedsRecheck,
@@ -9611,17 +9611,25 @@ function createComboBotHelper<
      * Spec 408 §6.3 — a combo take profit trails (single target, take profit
      * type Percentage, not a hedge bot) when `trailingTp` is on.
      */
-    private comboTrailingTpOn(settings: {
-      useTp?: boolean
-      trailingTp?: boolean
-      trailingTpPerc?: string | number | null
-      useMultiTp?: boolean
-      dealCloseCondition?: CloseConditionEnum | string | null
-    }) {
+    private comboTrailingTpOn(
+      settings: {
+        useTp?: boolean
+        trailingTp?: boolean
+        trailingTpPerc?: string | number | null
+        useMultiTp?: boolean
+        dealCloseCondition?: CloseConditionEnum | string | null
+        comboTrailOptIn?: boolean
+      },
+      deal?: { settings?: { changedKeys?: string[] | null } },
+    ) {
       const perc = +(settings.trailingTpPerc ?? NaN)
       return (
         !!settings.useTp &&
         !!settings.trailingTp &&
+        // Spec 408 §12.1: a pre-feature `trailingTp` stays off until the
+        // owner saves it (bot) or switches it on in Edit Deal (deal).
+        (settings.comboTrailOptIn === true ||
+          dealSetFixedPrice(deal, ['trailingTp'])) &&
         !settings.useMultiTp &&
         (settings.dealCloseCondition ?? CloseConditionEnum.tp) ===
           CloseConditionEnum.tp &&
@@ -10036,7 +10044,7 @@ function createComboBotHelper<
         // Spec 408 §6.3: a trailing take profit arms at the take profit and
         // closes when price turns back by `trailingTpPerc`.
         let trailingFire = false
-        if (this.comboTrailingTpOn(dealSettings)) {
+        if (this.comboTrailingTpOn(dealSettings, d.deal)) {
           if (!slTrigger) {
             trailingFire = await this.stepComboTrailingTp(
               d,

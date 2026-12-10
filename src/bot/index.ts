@@ -1,5 +1,6 @@
 import { coerceBaseFundingSetting } from './baseFundingGate'
 import {
+  comboTrailOptIn,
   trailingFundsRefusal,
   trailingSettingsRefusal,
 } from './trailingExecutionGate'
@@ -4593,6 +4594,10 @@ class Bot<T extends UserSchema = UserSchema> {
     // Spec 139 §2.4: combo bots do not take single position.
     delete settings.singlePosition
     delete settings.maxPositionEntries
+    // Spec 408 §12.1: the engine trails only on a stored opt-in.
+    delete settings.comboTrailOptIn
+    const optIn = await comboTrailOptIn(userId, paperContext, settings, null)
+    if (optIn !== undefined) settings.comboTrailOptIn = optIn
     if (
       (isPaper(settings.exchange) && !paperContext) ||
       (!isPaper(settings.exchange) && paperContext)
@@ -6347,6 +6352,15 @@ class Bot<T extends UserSchema = UserSchema> {
         data: null,
       }
     }
+    // Spec 408 §12.1: the engine trails only on a stored opt-in.
+    delete settings.comboTrailOptIn
+    const optIn = await comboTrailOptIn(
+      userId,
+      paperContext,
+      settings,
+      oldSettings?.settings,
+    )
+    if (optIn !== undefined) settings.comboTrailOptIn = optIn
     // Spec 406: a following bot's pairs change only through its list.
     if (settings.pair && pairSource === undefined && followsList(oldSettings)) {
       return {

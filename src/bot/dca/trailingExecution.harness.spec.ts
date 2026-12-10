@@ -480,6 +480,8 @@ describe('spec 408 §6.3 — combo trailing take profit on net profit %', () => 
           useTp: true,
           trailingTp: true,
           trailingTpPerc,
+          // Spec 408 §12.1: the owner opted in.
+          comboTrailOptIn: true,
           tpPerc,
           dealCloseCondition: 'tp',
         }
