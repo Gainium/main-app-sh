@@ -20805,9 +20805,11 @@ function createDCABotHelper<
         this.handleDebug('Service restart skip update last deal price')
       }
       // Spec 408: resume / clean up trailing entries and trailing DCA waits.
-      await this.restoreTrailState().catch((e) =>
-        this.handleWarn(`Restoring trailing state failed: ${e}`),
-      )
+      try {
+        await this.restoreTrailState()
+      } catch (e) {
+        this.handleWarn(`Restoring trailing state failed: ${e}`)
+      }
       if (
         settings.startCondition === StartConditionEnum.asap &&
         this.data?.status !== BotStatusEnum.closed
