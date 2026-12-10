@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.145.0] - 2026-12-10
+
+### Changed
+
+- Combo bot take profit minimum is now a 0.3% price move (take profit divided by leverage), checked when the take profit or leverage changes
+
 ## [1.144.1] - 2026-12-10
 
 ### Fixed
