@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.143.4] - 2026-12-10
+
+### Fixed
+
+- Futures combo bots now keep the closing grid levels nearest the price on the exchange when the venue caps resting reduce-only orders per instrument, instead of the nearest exit being refused while far levels hold every slot
+
 ## [1.143.3] - 2026-12-10
 
 ### Fixed
