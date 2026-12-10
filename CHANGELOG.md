@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.143.5] - 2026-12-10
+
+### Fixed
+
+- Futures combo bots at an exchange's reduce-only order limit now place the closing grid levels left out as soon as fills free a slot, instead of waiting for a bot restart
+
 ## [1.143.4] - 2026-12-10
 
 ### Fixed
