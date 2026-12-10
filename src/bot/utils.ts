@@ -3,6 +3,7 @@ import { matchErrorRuleSubType } from './errorRulesCache'
 import {
   BotType,
   BotVars,
+  type ComboBotSettings,
   DCADealsSettings,
   type ClearComboBotSchema,
   type ClearDCABotSchema,
@@ -1153,6 +1154,113 @@ export const checkDealEditProtectionNumbers = (
     }
   }
   return { status: StatusEnum.ok }
+}
+
+/** Spec 410: minimum price move (%) a combo take profit may need. */
+export const COMBO_TP_MIN_PRICE_MOVE = 0.3
+
+/**
+ * Spec 410 §2: the leverage the engine applies to a bot's take profit maths.
+ * Same rule as the TP check in `dealMonitor.ts`.
+ */
+export const comboTpEffectiveLeverage = (s: {
+  futures?: boolean | null
+  marginType?: string | null
+  leverage?: number | string | null
+}) => {
+  if (!s.futures || s.marginType === 'inherit') {
+    return 1
+  }
+  const lev = +(s.leverage ?? 1)
+  return Number.isFinite(lev) && lev > 0 ? lev : 1
+}
+
+/** Spec 410 §3.1: the smallest `tpPerc` a combo at this leverage may use. */
+export const comboTpMinPerc = (leverage: number) =>
+  Math.round(COMBO_TP_MIN_PRICE_MOVE * leverage * 1000) / 1000
+
+type ComboTpFloorState = { active: boolean; lev: number; tp: number | null }
+
+const comboTpFloorState = (
+  m: Partial<ComboBotSettings>,
+  boundPaths: string[],
+): ComboTpFloorState => {
+  const bound = (key: string) =>
+    boundPaths.some(
+      (b) => b === `settings.${key}` || b.startsWith(`settings.${key}.`),
+    )
+  const lev = comboTpEffectiveLeverage(
+    m as Parameters<typeof comboTpEffectiveLeverage>[0],
+  )
+  const active =
+    !!m.useTp &&
+    !m.useFixedTPPrices &&
+    (m.dealCloseCondition === undefined ||
+      m.dealCloseCondition === null ||
+      m.dealCloseCondition === CloseConditionEnum.tp)
+  const values: number[] = []
+  if (m.useMultiTp && !bound('multiTp')) {
+    for (const t of m.multiTp ?? []) {
+      values.push(+(t?.target ?? NaN))
+    }
+  } else if (!m.useMultiTp && !bound('tpPerc')) {
+    values.push(+(m.tpPerc ?? NaN))
+  }
+  // Unparseable values are checkDealEditProtectionNumbers' job.
+  const ok = values.filter((v) => Number.isFinite(v) && v > 0)
+  return { active, lev, tp: ok.length ? Math.min(...ok) : null }
+}
+
+/**
+ * Spec 410 §3: a combo take profit must need at least a
+ * {@link COMBO_TP_MIN_PRICE_MOVE}% price move (tpPerc / leverage).
+ *
+ * Checked only when the edit changes what the rule reads (§3.3): the
+ * effective take profit, leverage or whether TP is on. Compared as computed
+ * numbers, not raw fields, because the dashboard re-sends every field on save
+ * (leverage as string or number, multi TP with or without ids). A bot stored
+ * below the floor keeps running and stays editable in every other field. On
+ * create pass `current = {}`.
+ */
+export const checkComboTpFloor = (
+  current: Partial<ComboBotSettings> | Record<string, unknown>,
+  patch: Partial<ComboBotSettings> | Record<string, unknown>,
+  opts: { boundPaths?: string[] } = {},
+): { status: StatusEnum.ok } | { status: StatusEnum.notok; reason: string } => {
+  const cur = (current ?? {}) as Record<string, unknown>
+  const p = Object.fromEntries(
+    Object.entries((patch ?? {}) as Record<string, unknown>).filter(
+      ([, v]) => v !== undefined,
+    ),
+  )
+  const paths = opts.boundPaths ?? []
+  const after = comboTpFloorState(
+    { ...cur, ...p } as Partial<ComboBotSettings>,
+    paths,
+  )
+  if (!after.active || after.tp === null) {
+    return { status: StatusEnum.ok }
+  }
+  const min = comboTpMinPerc(after.lev)
+  if (after.tp + 1e-9 >= min) {
+    return { status: StatusEnum.ok }
+  }
+  const isCreate = Object.keys(cur).length === 0
+  if (!isCreate) {
+    const before = comboTpFloorState(cur as Partial<ComboBotSettings>, paths)
+    if (
+      before.active === after.active &&
+      before.lev === after.lev &&
+      before.tp === after.tp
+    ) {
+      return { status: StatusEnum.ok }
+    }
+  }
+  const move = Math.round((after.tp / after.lev) * 1000) / 1000
+  return {
+    status: StatusEnum.notok,
+    reason: `Take profit ${after.tp}% at ${after.lev}x is a ${move}% price move; the minimum for combo bots is ${COMBO_TP_MIN_PRICE_MOVE}% (enter at least ${min}%).`,
+  }
 }
 
 export const checkDCADealSettings = (

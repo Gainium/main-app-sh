@@ -178,6 +178,7 @@ import {
   findPairBySymbol,
   updateRelatedBotsInVar,
   checkDealEditProtectionNumbers,
+  checkComboTpFloor,
 } from './utils'
 import { statsAfterReset } from './dca/botStatsReset'
 import { oldStartDcaDealsFilter } from './dca/oldStartDealsFilter'
@@ -1672,6 +1673,26 @@ class Bot<T extends UserSchema = UserSchema> {
     return {
       status: StatusEnum.notok as const,
       reason: label ? `${label}: ${check.reason}` : check.reason,
+      data: null,
+    }
+  }
+  /** Spec 410 §3: combo take profit price-move floor, as a refusal or null. */
+  protected comboTpFloorRefusal(
+    current: unknown,
+    patch: unknown,
+    vars?: BotVars | null,
+  ) {
+    const check = checkComboTpFloor(
+      (current ?? {}) as Record<string, unknown>,
+      (patch ?? {}) as Record<string, unknown>,
+      { boundPaths: (vars?.paths ?? []).map((p) => p.path) },
+    )
+    if (check.status === StatusEnum.ok) {
+      return null
+    }
+    return {
+      status: StatusEnum.notok as const,
+      reason: check.reason,
       data: null,
     }
   }
@@ -4783,6 +4804,14 @@ class Bot<T extends UserSchema = UserSchema> {
     if (numbersRefusal) {
       return numbersRefusal
     }
+    const tpFloorRefusal = this.comboTpFloorRefusal(
+      {},
+      preparedBot.data.settings,
+      preparedBot.data.vars,
+    )
+    if (tpFloorRefusal) {
+      return tpFloorRefusal
+    }
     const saveBotRequest = await this.comboBotDb.createData(preparedBot.data)
     if (saveBotRequest.status === StatusEnum.ok) {
       await updateRelatedBotsInVar(saveBotRequest?.data?.vars?.list ?? [])
@@ -6333,6 +6362,14 @@ class Bot<T extends UserSchema = UserSchema> {
     )
     if (numbersRefusal) {
       return numbersRefusal
+    }
+    const tpFloorRefusal = this.comboTpFloorRefusal(
+      oldSettings.settings,
+      settings,
+      vars ?? oldSettings.vars,
+    )
+    if (tpFloorRefusal) {
+      return tpFloorRefusal
     }
     if (
       (settings.indicators ?? []).length === 0 &&
@@ -12767,6 +12804,13 @@ class Bot<T extends UserSchema = UserSchema> {
     )
     if (numbersCheck.status === StatusEnum.notok) {
       return { ...numbersCheck, data: null }
+    }
+    const tpFloorCheck = checkComboTpFloor(
+      findDeal.data.result.settings as unknown as Record<string, unknown>,
+      settings as unknown as Record<string, unknown>,
+    )
+    if (tpFloorCheck.status === StatusEnum.notok) {
+      return { ...tpFloorCheck, data: null }
     }
     const botId = findDeal.data.result.botId
     const findLocal = this.comboBots.find(
