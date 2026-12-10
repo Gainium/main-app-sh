@@ -513,6 +513,126 @@ export interface OrderExecution {
   /** split: stop placing slices when price moves this % against the trigger. 0 = no floor. */
   floorPerc?: number
   onFloor?: 'pause' | 'market'
+  /**
+   * Spec 408 — trailing. From its start point the bot tracks the best price
+   * and sends the order (with `mode`) once price turns back by `trailPerc`.
+   * Base order and DCA orders store it here; take profit / stop loss keep the
+   * legacy `trailingTp` / `trailingTpPerc` / `trailingSl` and never store it.
+   */
+  trail?: boolean
+  /** trailing distance %, 0.1–10. Absent = 1. */
+  trailPerc?: number
+  /** base order / add / reduce funds: minutes before giving up. 0 = no limit. */
+  trailExpireMin?: number
+  trailOnExpire?: TrailOnExpire
+}
+
+/** Spec 408 — what a trailing entry / add / reduce does when its time runs out. */
+export type TrailOnExpire = 'cancel' | 'market'
+
+/** Spec 408 §4.1 — a base order trailing before its deal starts (bot `trailEntries`). */
+export type TrailEntry = {
+  symbol: string
+  startedAt: number
+  startPrice: number
+  best: number
+  trigger: number
+  /** ms; 0 = no limit */
+  expiresAt: number
+  /**
+   * Engine-only: what the held start was, so the fire re-runs the same start
+   * (a manual start keeps skipping the price filters; a webhook keeps its
+   * signal's TP / SL / size). Optional, additive.
+   */
+  startTrigger?: string
+  skip?: boolean
+  dynamic?: boolean
+  signalOverrides?: SignalDealOverrides | null
+}
+
+/** Spec 408 §4.2 — DCA levels reached and waiting for price to turn (deal `dcaTrail`). */
+export type DcaTrail = {
+  startedAt: number
+  best: number
+  trigger: number
+  /** DCA level indexes waiting, ascending */
+  levels: number[]
+}
+
+/**
+ * Spec 408 §4.2 — one DCA level a trailing fire is sending as a chasing limit
+ * (`dcaExecution.mode: 'chase'`).
+ */
+export type DcaChaseLevel = {
+  /** ladder level number (1-based) */
+  level: number
+  /** planned size of the level, base */
+  qty: number
+  /** still to buy, base; 0 = done */
+  remaining: number
+  /** the level's ladder row; each placement gets a fresh client order id */
+  grid: Grid
+  /** client order id of the chase order resting now */
+  orderId?: string
+}
+
+/** Spec 408 §4.2 — a running chase of the levels a trailing DCA fire sent. */
+export type DcaChase = {
+  /** price at the fire: the max-chase cap is measured from it */
+  firePrice: number
+  /** ms; the remainder goes at market `timeoutSec` after it */
+  startedAt: number
+  repriceSec: number
+  timeoutSec: number
+  maxChasePerc: number
+  levels: DcaChaseLevel[]
+}
+
+/**
+ * Spec 408 §5 — a trailing reduce funds sent as a chasing limit
+ * (`execution.mode: 'chase'`): one `D-TPR` order at a time, re-priced until
+ * `timeoutSec`, then the rest at market.
+ */
+export type ReduceChase = {
+  /** price at the fire: the max-chase cap is measured from it */
+  firePrice: number
+  /** ms; the rest goes at market `timeoutSec` after it */
+  startedAt: number
+  repriceSec: number
+  timeoutSec: number
+  maxChasePerc: number
+  /** requested, base */
+  qty: number
+  /** still to reduce, base */
+  remaining: number
+  /** client order id of the reduce order resting now */
+  orderId?: string
+  /** its `reduceFundsId` (= its `pendingReduceFunds` entry id) */
+  fundsId?: string
+}
+
+/** Spec 408 §6.3 — combo trailing take profit state, in net profit %. */
+export type ComboTrail = {
+  /** highest net profit % since arming */
+  peak: number
+  /** fire level: peak − trailingTpPerc (percentage points) */
+  fireAt: number
+  /** ms */
+  armedAt: number
+  /** price the trail closes at on the deal as it stands (chart only) */
+  firePrice?: number
+}
+
+/** Spec 408 §5 — trail state of a trailing add / reduce funds. */
+export type FundsTriggerTrail = {
+  perc: number
+  /** 0 = no limit */
+  expireMin: number
+  onExpire: TrailOnExpire
+  /** 0 until the trigger price (if any) is reached */
+  startedAt: number
+  best: number
+  trigger: number
 }
 
 export enum StartConditionEnum {
@@ -1828,6 +1948,18 @@ export type SignalDealOverrides = {
 
 export interface DCADealsSchema extends SchemaI {
   action?: ActionsEnum
+  /** Spec 408 §4.2: DCA levels trailing; nothing for them is on the exchange. */
+  dcaTrail?: DcaTrail | null
+  /** Spec 408 §4.2: trailing DCA levels being sent as chasing limits. */
+  dcaChase?: DcaChase | null
+  /**
+   * Spec 408 §4.2: client order ids of chase orders cancelled for a re-price
+   * after a part filled. A part is booked but is not a DCA level of its own:
+   * the level counts once, on its last piece.
+   */
+  dcaChaseParts?: string[]
+  /** Spec 408 §5: a trailing reduce funds being sent as a chasing limit. */
+  reduceChase?: ReduceChase | null
   closeTrigger?: DCACloseTriggerEnum
   /**
    * Spec `267`. Base the close could not sell: the take profit ran short and
@@ -2254,6 +2386,11 @@ export type AddFundsSettings = {
   /** Set by the slice runner on the orders it sends. Never stored. */
   slice?: boolean
   /**
+   * Spec 408 §5: the `reduceFundsId` the reduce chase chose for this order,
+   * saved before the send so a restart knows its pending entry. Never stored.
+   */
+  fundsId?: string
+  /**
    * Add / reduce funds that waits for a price instead of resting on the
    * exchange: nothing is reserved until price reaches it, then the funds are
    * added with `execution` (market, chasing limit or split). Not with a limit.
@@ -2269,13 +2406,22 @@ export type AddFundsSettings = {
 export type FundsTrigger = {
   id: string
   kind: 'add' | 'reduce'
+  /** 0 = no price to wait for (spec 408: trailing starts at once) */
   triggerPrice: number
   direction: 'down' | 'up'
   createdAt: number
   settings: AddFundsSettings
+  /** Spec 408: trailing add / reduce funds */
+  trail?: FundsTriggerTrail
 }
 
 export interface ComboDealsSchema extends DCADealsSchema {
+  /**
+   * Spec 408 §6.3: an armed combo trailing take profit, in NET PROFIT %
+   * (not a price, so it is kept apart from `trailingLevel` / `bestPrice`,
+   * which readers draw as prices). Absent / null = not armed.
+   */
+  comboTrail?: ComboTrail | null
   botId: string
   userId: string
   status: DCADealStatusEnum
@@ -3371,6 +3517,8 @@ export interface DCABotSchema<
     active: number
   }
   usage: Usage
+  /** Spec 408 §4.1: base orders trailing before their deal starts, one per symbol. */
+  trailEntries?: TrailEntry[]
   lastOpenedDeal?: number
   lastClosedDeal?: number
   lastOpenedDealPerSymbol?: LastEventPerSymbols[]

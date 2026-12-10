@@ -217,6 +217,97 @@ const orderExecutionSchema = new Schema(
     sliceMode: { type: String, enum: ['market', 'chase', 'limit'] },
     floorPerc: Number,
     onFloor: { type: String, enum: ['pause', 'market'] },
+    // Spec 408: trailing (base order, DCA orders; add / reduce funds carry
+    // theirs in the request). Take profit / stop loss never store these.
+    trail: Boolean,
+    trailPerc: Number,
+    trailExpireMin: Number,
+    trailOnExpire: { type: String, enum: ['cancel', 'market'] },
+  },
+  { _id: false },
+)
+
+/** Spec 408 §4.1 `TrailEntry` — a base order trailing before its deal starts. */
+const trailEntrySchema = new Schema(
+  {
+    symbol: String,
+    startedAt: Number,
+    startPrice: Number,
+    best: Number,
+    trigger: Number,
+    // ms; 0 = no limit
+    expiresAt: Number,
+    // Engine-only: the held start, so the fire re-runs the same start (a
+    // manual start keeps skipping price filters, a webhook keeps its overrides).
+    startTrigger: String,
+    skip: Boolean,
+    dynamic: Boolean,
+    signalOverrides: { type: Schema.Types.Mixed, default: undefined },
+  },
+  { _id: false },
+)
+
+/**
+ * Spec 408 §6.3 `ComboTrail` — a combo trailing take profit, in net profit %
+ * (not a price, so it is kept apart from `trailingLevel` / `bestPrice`).
+ */
+const comboTrailSchema = new Schema(
+  {
+    peak: Number,
+    fireAt: Number,
+    armedAt: Number,
+    firePrice: Number,
+  },
+  { _id: false },
+)
+
+/** Spec 408 §4.2 `DcaTrail` — DCA levels reached, waiting for price to turn. */
+const dcaTrailSchema = new Schema(
+  {
+    startedAt: Number,
+    best: Number,
+    trigger: Number,
+    // DCA level indexes waiting, ascending
+    levels: [Number],
+  },
+  { _id: false },
+)
+
+/** Spec 408 §4.2 `DcaChase` — trailing DCA levels being sent as chasing limits. */
+const dcaChaseLevelSchema = new Schema(
+  {
+    level: Number,
+    qty: Number,
+    remaining: Number,
+    // copy of the level's ladder row
+    grid: { type: Schema.Types.Mixed },
+    orderId: String,
+  },
+  { _id: false },
+)
+const dcaChaseSchema = new Schema(
+  {
+    firePrice: Number,
+    startedAt: Number,
+    repriceSec: Number,
+    timeoutSec: Number,
+    maxChasePerc: Number,
+    levels: [dcaChaseLevelSchema],
+  },
+  { _id: false },
+)
+
+/** Spec 408 §5 `FundsTriggerTrail` — trail state of an add / reduce funds. */
+const fundsTriggerTrailSchema = new Schema(
+  {
+    perc: Number,
+    // 0 = no limit
+    expireMin: Number,
+    onExpire: { type: String, enum: ['cancel', 'market'] },
+    // 0 until the trigger price (if any) is reached
+    startedAt: Number,
+    best: Number,
+    trigger: Number,
   },
   { _id: false },
 )
@@ -2289,6 +2380,9 @@ const dcaBotSchema: Schema<DCABotSchema> = new Schema({
   flags: [String],
   // Out-of-band profit corrections already added to `profit` (spec 239).
   profitCorrections: [String],
+  // Spec 408 §4.1: base orders trailing before their deal starts, one per
+  // symbol. No default: a bot that never trailed carries no empty array.
+  trailEntries: { type: [trailEntrySchema], default: undefined },
   action: {
     type: String,
     enum: ActionsEnum,
@@ -2325,6 +2419,8 @@ const fundsTriggers = [
     direction: { type: String, enum: ['down', 'up'] },
     createdAt: Number,
     settings: Schema.Types.Mixed,
+    // Spec 408 §5: trailing add / reduce funds.
+    trail: { type: fundsTriggerTrailSchema, default: undefined },
   },
 ]
 
@@ -2424,6 +2520,13 @@ const dealFundingHold = {
 }
 
 const dcaDealSchema: Schema<DCADealsSchema> = new Schema({
+  // Spec 408 §4.2: DCA levels trailing; nothing for them is on the exchange.
+  dcaTrail: { type: dcaTrailSchema, default: undefined },
+  dcaChase: { type: dcaChaseSchema, default: undefined },
+  // client order ids of chase parts cancelled for a re-price: booked, not a level
+  dcaChaseParts: { type: [String], default: undefined },
+  // Spec 408: a trailing reduce funds being sent as a chasing limit.
+  reduceChase: { type: Schema.Types.Mixed, default: undefined },
   startBlocked,
   orderBlocked,
   trailingClose,
@@ -2688,6 +2791,7 @@ const dcaDealSchema: Schema<DCADealsSchema> = new Schema({
 })
 
 const comboDealSchema: Schema<ComboDealsSchema> = new Schema({
+  comboTrail: { type: comboTrailSchema, default: undefined },
   startBlocked,
   orderBlocked,
   // Combo inherits the trail, and the retry with it, through the DCA mixin.
@@ -3790,6 +3894,11 @@ export const registerIndexes = () => {
   // Spec 406: the bots that follow a list (sparse: most bots follow none).
   dcaBotSchema.index({ 'pairSource.listId': 1 }, { sparse: true })
   comboBotSchema.index({ 'pairSource.listId': 1 }, { sparse: true })
+  // Spec 408: bots holding a trailing base order. Sparse because only those
+  // few bots have `trailEntries` items: every other bot stays out of the
+  // index, so it stays small and the invariant sentinel's §10.2 / §10.3 scan
+  // (`find({'trailEntries.symbol': {$exists: true}})`) reads only them.
+  dcaBotSchema.index({ 'trailEntries.symbol': 1 }, { sparse: true })
 
   reconcileSweepSchema.index({ created: -1 })
   reconcileSweepSchema.index({ exchangeUUID: 1, created: -1 })

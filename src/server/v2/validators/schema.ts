@@ -13,6 +13,11 @@ import {
 } from '../../../../types'
 import { CreateDCABotInputRaw, CreateGridBotInputRaw } from '../api'
 import {
+  trailExecutionError,
+  withoutTrailKeys,
+  type TrailBotKind,
+} from '../../../graphql/handlers/trailExecution'
+import {
   COMBO_FORM_DEFAULTS,
   DCA_FORM_DEFAULTS,
   GRID_FORM_DEFAULTS,
@@ -39,6 +44,15 @@ import {
   TERMINAL_DEAL_EXCLUDED_FIELDS,
 } from './bots/config'
 
+type ExecutionSettingKey = (typeof EXECUTION_SETTING_KEYS)[number]
+
+const EXECUTION_TRAIL_STAGE = {
+  entryExecution: 'entry',
+  dcaExecution: 'dca',
+  tpExecution: 'tp',
+  slExecution: 'sl',
+} as const satisfies Record<ExecutionSettingKey, string>
+
 const validateCommonSchema = <
   T extends CreateDCABotInput | CreateComboBotInput | CreateGridBotInput,
 >(
@@ -47,6 +61,8 @@ const validateCommonSchema = <
   config: Record<string, FieldConfig>,
   excludedFields: string[],
   defaults: DCABotSettings | ComboBotSettings | BotSettings,
+  /** Spec 408: decides whether the base order / DCA orders may trail. */
+  trailKind: TrailBotKind = 'dca',
 ): ValidationResult<T> => {
   const response: ValidationResult<T> = {
     valid: true,
@@ -76,10 +92,15 @@ const validateCommonSchema = <
       (EXECUTION_SETTING_KEYS as readonly string[]).includes(key) &&
       'closeOrderType' in defaults
     ) {
-      const error = validateOrderExecution(
-        (input as unknown as Record<string, unknown>)[key],
-        key === 'slExecution' ? 'sl' : undefined,
-      )
+      const value = (input as unknown as Record<string, unknown>)[key]
+      const stage = EXECUTION_TRAIL_STAGE[key as ExecutionSettingKey]
+      // Spec 408: the trail* keys are checked on their own; the spec 242
+      // validator sees the mode fields only.
+      const error =
+        validateOrderExecution(
+          withoutTrailKeys(value),
+          key === 'slExecution' ? 'sl' : undefined,
+        ) ?? trailExecutionError(value, stage, trailKind)
       if (error) {
         response.errors.push([key, `Field ${key} ${error}`])
       }
@@ -292,6 +313,7 @@ export const validateCreateComboBotInputSchema = (
     comboBotSchemaConfig,
     COMBO_EXCLUDED_FIELDS,
     COMBO_FORM_DEFAULTS,
+    'combo',
   )
 
   return response

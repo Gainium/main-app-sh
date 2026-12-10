@@ -132,6 +132,7 @@ import {
   BACKTEST_SERVICE_TARGET,
   sendServerSideRequest,
 } from '../../graphql/handlers/backtest'
+import { splitExecutionUpdate } from './validators/executionUpdate'
 import {
   botSchemaDefinitions,
   indicatorDefinitions,
@@ -3056,11 +3057,28 @@ const v2API = <R extends UserSchema = UserSchema>(
           })
         }
 
-        const check = checkDCABotSettings(
-          bot.data.result.settings,
-          settings,
-          botType === 'combo',
-        )
+        // Spec 242/408: execution objects are validated apart from the shared
+        // settings check, which does not know them.
+        const split = splitExecutionUpdate(settings, {
+          combo: botType === 'combo',
+        })
+        if (!split.ok) {
+          return res.status(400).json({
+            status: StatusEnum.notok,
+            reason: 'Validation error',
+            errors: split.errors,
+          })
+        }
+        const onlyExtra =
+          Object.keys(split.extra).length > 0 &&
+          Object.keys(split.checked).length === 0
+        const check = onlyExtra
+          ? { status: StatusEnum.ok as const }
+          : checkDCABotSettings(
+              bot.data.result.settings,
+              split.checked,
+              botType === 'combo',
+            )
         if (check.status === StatusEnum.notok) {
           return res.status(400).json(check)
         }
@@ -3762,11 +3780,27 @@ const v2API = <R extends UserSchema = UserSchema>(
         let rest = overrides
 
         // Validate pair if provided (skip for grid bots as they have different settings type)
+        // Spec 242/408: execution objects are validated apart from the shared
+        // settings check, which does not know them.
+        const split =
+          botType !== 'grid'
+            ? splitExecutionUpdate(rest ?? {}, {
+                combo: botType === 'combo',
+              })
+            : null
+        if (split && !split.ok) {
+          return res.status(400).json({
+            status: StatusEnum.notok,
+            reason: 'Validation error',
+            errors: split.errors,
+          })
+        }
+        const checkedRest = split?.ok ? split.checked : (rest ?? {})
         const check =
-          Object.keys(rest ?? {}).length > 0 && botType !== 'grid'
+          Object.keys(checkedRest).length > 0 && botType !== 'grid'
             ? checkDCABotSettings(
                 sourceBot.settings as any,
-                rest ?? {},
+                checkedRest,
                 botType === 'combo',
               )
             : { status: StatusEnum.ok }

@@ -4488,6 +4488,8 @@ export const BotSchema = /* GraphQL */ `
   type fullDCABot {
     # Closed-deal fees + slippage in the bot's main quote asset (spec 050 §5.1).
     tradingCosts: TradingCosts
+    "Spec 408 §4.1: base orders trailing before their deal starts."
+    trailEntries: [trailEntry]
     _id: String
     userId: String
     status: BotStatus
@@ -5137,6 +5139,8 @@ export const BotSchema = /* GraphQL */ `
     bestPrice: Float
     trailingMode: trailingModeEnum
     trailingLevel: Float
+    "Spec 408 §4.2: DCA levels trailing; nothing for them is on the exchange."
+    dcaTrail: dcaTrail
     stats: profitLossStats
     tpSlTargetFilled: [String]
     tpFilledHistory: [filledHistory]
@@ -5213,6 +5217,30 @@ export const BotSchema = /* GraphQL */ `
     baseRemainder: Boolean
     baseTotal: String
   }
+  "Spec 408: trailing state of a deal's DCA levels."
+  type dcaTrail {
+    startedAt: Float
+    best: Float
+    trigger: Float
+    levels: [Int]
+  }
+  "Spec 408: a combo trailing take profit, in net profit %."
+  type comboTrail {
+    peak: Float
+    fireAt: Float
+    armedAt: Float
+    "Price the trail closes at on the deal as it stands; moves as the grid trades."
+    firePrice: Float
+  }
+  "Spec 408: a base order trailing before its deal starts."
+  type trailEntry {
+    symbol: String
+    startedAt: Float
+    startPrice: Float
+    best: Float
+    trigger: Float
+    expiresAt: Float
+  }
   """
   An add / reduce funds the bot holds until price reaches triggerPrice:
   nothing is on the exchange and no balance is reserved until then.
@@ -5221,6 +5249,12 @@ export const BotSchema = /* GraphQL */ `
   type fundsTrigger {
     id: String
     kind: String
+    "Spec 408: trailing add / reduce funds. trailStartedAt 0 = still waiting for triggerPrice."
+    trailing: Boolean
+    trailPerc: Float
+    trailTrigger: Float
+    trailStartedAt: Float
+    trailExpireMin: Float
     triggerPrice: Float
     direction: String
     createdAt: Float
@@ -5285,6 +5319,8 @@ export const BotSchema = /* GraphQL */ `
     bestPrice: Float
     trailingMode: trailingModeEnum
     trailingLevel: Float
+    "Spec 408 §6.3: combo trailing take profit, in net profit %."
+    comboTrail: comboTrail
     stats: profitLossStats
     tpSlTargetFilled: [String]
     tpFilledHistory: [filledHistory]
@@ -5634,6 +5670,11 @@ export const BotSchema = /* GraphQL */ `
     pause
     market
   }
+  "Spec 408: what a trailing base order / add / reduce funds does when its time runs out."
+  enum OrderExecutionTrailExpire {
+    cancel
+    market
+  }
   "How an order is executed (base order, DCA orders, take profit, stop loss)."
   type OrderExecution {
     mode: OrderExecutionMode
@@ -5646,6 +5687,20 @@ export const BotSchema = /* GraphQL */ `
     sliceMode: OrderExecutionSliceMode
     floorPerc: Float
     onFloor: OrderExecutionFloorAction
+    """
+    Spec 408: trailing. From its start point the bot tracks the best price and
+    sends the order (with mode) once price turns back by trailPerc. Base order
+    and DCA orders (entryExecution / dcaExecution) and add / reduce funds only;
+    take profit and stop loss trail with trailingTp / trailingSl. No limit
+    while trailing.
+    """
+    trail: Boolean
+    "Trailing distance in %, 0.1-10. Absent = 1."
+    trailPerc: Float
+    "Base order, add / reduce funds: minutes to keep trailing, 0-10080. 0 / absent = no limit."
+    trailExpireMin: Float
+    "When trailExpireMin runs out. Absent = cancel."
+    trailOnExpire: OrderExecutionTrailExpire
   }
   input OrderExecutionInput {
     mode: OrderExecutionMode!
@@ -5658,6 +5713,20 @@ export const BotSchema = /* GraphQL */ `
     sliceMode: OrderExecutionSliceMode
     floorPerc: Float
     onFloor: OrderExecutionFloorAction
+    """
+    Spec 408: trailing. From its start point the bot tracks the best price and
+    sends the order (with mode) once price turns back by trailPerc. Base order
+    and DCA orders (entryExecution / dcaExecution) and add / reduce funds only;
+    take profit and stop loss trail with trailingTp / trailingSl. No limit
+    while trailing.
+    """
+    trail: Boolean
+    "Trailing distance in %, 0.1-10. Absent = 1."
+    trailPerc: Float
+    "Base order, add / reduce funds: minutes to keep trailing, 0-10080. 0 / absent = no limit."
+    trailExpireMin: Float
+    "When trailExpireMin runs out. Absent = cancel."
+    trailOnExpire: OrderExecutionTrailExpire
   }
   enum StartConditionEnum {
     ASAP

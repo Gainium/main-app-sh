@@ -96,6 +96,17 @@ export function signalExecutionError(
 ): string | undefined {
   const clean = cleanExecution(value)
   if (clean === undefined || clean === null) return undefined
+  // Spec 408 §11: no trailing on Signal Bots, in any stage.
+  if (
+    typeof clean === 'object' &&
+    ['trail', 'trailPerc', 'trailExpireMin', 'trailOnExpire'].some(
+      (k) =>
+        k in clean &&
+        !(k === "trail" && (clean as unknown as Record<string, unknown>)[k] === false),
+    )
+  ) {
+    return `${STAGE_NAMES[stage]}: Signal Bots follow their strategy's entries; trailing is not available`
+  }
   const error = validateOrderExecution(clean, stage as ExecutionStage)
   if (error) return `${STAGE_NAMES[stage]}: ${error}`
   if (!SIGNAL_STAGE_MODES[stage].includes(clean.mode)) {

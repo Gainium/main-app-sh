@@ -5763,6 +5763,50 @@ export const dcaBotSchemaDefinition: BotSchemaDefinition = {
       ],
     },
     {
+      id: 'order_execution',
+      name: 'Order execution',
+      description:
+        'How each stage sends its orders (market, limit, chasing limit, split order) and, for the base order and DCA orders, trailing. Null or absent: derived from the older fields (startOrderType, dcaByMarket, closeOrderType, closeDealType).',
+      fields: [
+        {
+          name: 'entryExecution',
+          type: 'object',
+          required: false,
+          validators: [],
+          note: 'OrderExecution object or null: { mode: market|limit|chase|split, repriceSec 5-600, maxChasePerc 0-20, timeoutSec 0-86400, slices 2-50, pace iceberg|twap, sliceIntervalSec 5-3600, sliceMode market|chase|limit, floorPerc 0-50, onFloor pause|market }. Trailing: trail (boolean), trailPerc 0.1-10 (default 1), trailExpireMin 0-10080 minutes (0 = no limit), trailOnExpire cancel|market. While trailing: market, chase or split (no limit). Not on Combo bots.',
+          example: {
+            mode: 'market',
+            trail: true,
+            trailPerc: 1,
+            trailExpireMin: 60,
+            trailOnExpire: 'cancel',
+          },
+        },
+        {
+          name: 'dcaExecution',
+          type: 'object',
+          required: false,
+          validators: [],
+          note: 'OrderExecution object or null (see entryExecution). Trailing: trail, trailPerc 0.1-10; no trailExpireMin (a trailing DCA order waits until price turns or the deal closes). While trailing: market or chase. Not on Combo bots.',
+          example: { mode: 'market', trail: true, trailPerc: 0.5 },
+        },
+        {
+          name: 'tpExecution',
+          type: 'object',
+          required: false,
+          validators: [],
+          note: 'OrderExecution object or null (see entryExecution), without the trail fields: a trailing take profit uses trailingTp / trailingTpPerc.',
+        },
+        {
+          name: 'slExecution',
+          type: 'object',
+          required: false,
+          validators: [],
+          note: 'OrderExecution object or null (see entryExecution), without the trail fields: a trailing stop loss uses trailingSl. Modes market, chase, split.',
+        },
+      ],
+    },
+    {
       id: 'controller',
       name: 'Controller',
       description:
@@ -6645,7 +6689,7 @@ export const comboBotSchemaDefinition: BotSchemaDefinition = {
       id: 'take_profit',
       name: 'Take Profit',
       description:
-        'Combo take-profit: simple TP percent, base-SL reference, and close order type. Advanced multi-TP, trailing, and move-SL are not available for Combo bots.',
+        'Combo take-profit: simple TP percent, trailing TP (single target), base-SL reference, and close order type. Multi-TP and move-SL are not available for Combo bots.',
       fields: [
         {
           name: 'useTp',
@@ -6664,6 +6708,23 @@ export const comboBotSchemaDefinition: BotSchemaDefinition = {
           default: '5',
           note: 'Positive percent, e.g. "2" means 2% take profit.',
           example: '5',
+        },
+        {
+          name: 'trailingTp',
+          type: 'boolean',
+          required: false,
+          validators: ['mustBeBoolean'],
+          default: false,
+          example: false,
+        },
+        {
+          name: 'trailingTpPerc',
+          type: 'numberInString',
+          required: false,
+          validators: ['mustBeString', 'mustBeValidNumber', 'mustBePositive'],
+          maxPrecision: 2,
+          default: '0.3',
+          example: '0.3',
         },
         {
           name: 'comboTpLimit',
@@ -6845,6 +6906,50 @@ export const comboBotSchemaDefinition: BotSchemaDefinition = {
           validators: ['mustBeBoolean'],
           default: false,
           example: false,
+        },
+      ],
+    },
+    {
+      id: 'order_execution',
+      name: 'Order execution',
+      description:
+        'How each stage sends its orders. Combo bots have no trailing base order or DCA orders (the trail fields are refused): their take profit trails with trailingTp; take profit and stop loss take market or chase.',
+      fields: [
+        {
+          name: 'entryExecution',
+          type: 'object',
+          required: false,
+          validators: [],
+          note: 'OrderExecution object or null: { mode: market|limit|chase|split, repriceSec 5-600, maxChasePerc 0-20, timeoutSec 0-86400, slices 2-50, pace iceberg|twap, sliceIntervalSec 5-3600, sliceMode market|chase|limit, floorPerc 0-50, onFloor pause|market }. Trailing: trail (boolean), trailPerc 0.1-10 (default 1), trailExpireMin 0-10080 minutes (0 = no limit), trailOnExpire cancel|market. While trailing: market, chase or split (no limit). Not on Combo bots.',
+          example: {
+            mode: 'market',
+            trail: true,
+            trailPerc: 1,
+            trailExpireMin: 60,
+            trailOnExpire: 'cancel',
+          },
+        },
+        {
+          name: 'dcaExecution',
+          type: 'object',
+          required: false,
+          validators: [],
+          note: 'OrderExecution object or null (see entryExecution). Trailing: trail, trailPerc 0.1-10; no trailExpireMin (a trailing DCA order waits until price turns or the deal closes). While trailing: market or chase. Not on Combo bots.',
+          example: { mode: 'market', trail: true, trailPerc: 0.5 },
+        },
+        {
+          name: 'tpExecution',
+          type: 'object',
+          required: false,
+          validators: [],
+          note: 'OrderExecution object or null (see entryExecution), without the trail fields: a trailing take profit uses trailingTp / trailingTpPerc.',
+        },
+        {
+          name: 'slExecution',
+          type: 'object',
+          required: false,
+          validators: [],
+          note: 'OrderExecution object or null (see entryExecution), without the trail fields: a trailing stop loss uses trailingSl. Modes market, chase, split.',
         },
       ],
     },

@@ -1035,8 +1035,8 @@ const onlyDcaSettingsKeys = [
   'dealCloseCondition',
   'useMultiTp',
   'multiTp',
-  'trailingTp',
-  'trailingTpPerc',
+  // Spec 408 §6.3: combo bots trail their take profit too, so `trailingTp` /
+  // `trailingTpPerc` are no longer DCA-only.
   'dcaCondition',
   'dcaCustom',
   'pair',

@@ -33,6 +33,8 @@ interface PropertyInfo {
   enum?: string[]
   items?: any
   properties?: Record<string, any>
+  /** A hand-maintained component this property points at (see componentRefs). */
+  $ref?: string
 }
 
 interface TypeInfo {
@@ -61,6 +63,24 @@ const fieldMetadata: Record<
 > = {
   // Bot identification
   pair: { description: 'Trading pair symbol', example: 'BTC/USDT' },
+
+  // Order execution (spec 242; trailing spec 408) — $ref OrderExecution
+  entryExecution: {
+    description:
+      'How the base order is executed, and whether it trails. Null or absent: derived from the older fields (startOrderType, dcaByMarket, closeOrderType, closeDealType).',
+  },
+  dcaExecution: {
+    description:
+      'How DCA orders are executed, and whether they trail. Null or absent: derived from the older fields (startOrderType, dcaByMarket, closeOrderType, closeDealType).',
+  },
+  tpExecution: {
+    description:
+      'How the take profit is executed (no trail fields: a trailing take profit uses trailingTp). Null or absent: derived from the older fields (startOrderType, dcaByMarket, closeOrderType, closeDealType).',
+  },
+  slExecution: {
+    description:
+      'How the stop loss is executed (no trail fields: a trailing stop loss uses trailingSl). Null or absent: derived from the older fields (startOrderType, dcaByMarket, closeOrderType, closeDealType).',
+  },
 
   // Strategy settings
   strategy: {
@@ -983,6 +1003,11 @@ class SchemaGenerator {
     'BacktestSettings',
   ])
 
+  // Components kept by hand in openapi-v2.yaml (they carry bounds the TS type
+  // cannot express) that generated properties point at with $ref instead of
+  // an inline `type: object`. Spec 242 / 408: OrderExecution.
+  private componentRefs = new Set(['OrderExecution'])
+
   constructor(typesFilePath: string) {
     const program = ts.createProgram([typesFilePath], {
       target: ts.ScriptTarget.ES2020,
@@ -1222,6 +1247,7 @@ class SchemaGenerator {
     let enumValues: string[] | undefined
     let items: any
     let properties: Record<string, any> | undefined
+    let ref: string | undefined
 
     if (!type) return null
 
@@ -1253,6 +1279,7 @@ class SchemaGenerator {
         propType = parsed.type
         enumValues = parsed.enum
         items = parsed.items
+        ref = this.componentRef(actualType)
       }
     } else {
       const parsed = this.parseTypeNode(type)
@@ -1260,6 +1287,7 @@ class SchemaGenerator {
       enumValues = parsed.enum
       items = parsed.items
       properties = parsed.properties
+      ref = this.componentRef(type)
     }
 
     return {
@@ -1271,7 +1299,32 @@ class SchemaGenerator {
       items,
       properties,
       description: this.getJsDocComment(member),
+      // `X | null` parses its null as a literal type, not NullKeyword.
+      ...(ref
+        ? {
+            $ref: ref,
+            nullable:
+              nullable ||
+              (ts.isUnionTypeNode(type) &&
+                type.types.some(
+                  (t) =>
+                    ts.isLiteralTypeNode(t) &&
+                    t.literal.kind === ts.SyntaxKind.NullKeyword,
+                )),
+          }
+        : {}),
     }
+  }
+
+  /** `#/components/schemas/X` when the type is one of `componentRefs`. */
+  private componentRef(type: ts.TypeNode): string | undefined {
+    if (!ts.isTypeReferenceNode(type) || !ts.isIdentifier(type.typeName)) {
+      return undefined
+    }
+    const name = type.typeName.text
+    return this.componentRefs.has(name)
+      ? `#/components/schemas/${name}`
+      : undefined
   }
 
   private parseTypeNode(type: ts.TypeNode): {
@@ -1423,6 +1476,16 @@ class SchemaGenerator {
   }
 
   private propertyToOpenAPI(prop: PropertyInfo, typeName: string): any {
+    if (prop.$ref) {
+      const metadata = fieldMetadata[prop.name]
+      const description = metadata?.description ?? prop.description
+      return {
+        ...(description ? { description } : {}),
+        ...(prop.nullable
+          ? { oneOf: [{ type: 'null' }, { $ref: prop.$ref }] }
+          : { $ref: prop.$ref }),
+      }
+    }
     const schema: any = {
       type: prop.type,
     }

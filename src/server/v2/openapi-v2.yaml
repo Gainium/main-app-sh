@@ -300,6 +300,34 @@ components:
         onFloor:
           type: string
           enum: [pause, market]
+        trail:
+          type: boolean
+          description: >-
+            Trailing. From its start point the bot tracks the best price and
+            sends the order (with mode) once price turns back by trailPerc.
+            entryExecution and dcaExecution only, and not on Combo bots; a
+            trailing take profit or stop loss uses trailingTp / trailingSl, so
+            tpExecution and slExecution refuse the trail fields. While trailing
+            there is no limit: the base order takes market, chase or split, DCA
+            orders market or chase.
+        trailPerc:
+          type: number
+          minimum: 0.1
+          maximum: 10
+          description: Trailing distance in %. Absent = 1.
+        trailExpireMin:
+          type: number
+          minimum: 0
+          maximum: 10080
+          description: >-
+            Base order only: minutes to keep trailing before giving up; 0 or
+            absent = no limit. Not used for DCA orders.
+        trailOnExpire:
+          type: string
+          enum: [cancel, market]
+          description: >-
+            When trailExpireMin runs out: cancel drops the trailing entry,
+            market sends the base order at market. Absent = cancel.
       example:
         mode: chase
         repriceSec: 10
@@ -1864,28 +1892,28 @@ components:
               example: LIMIT
             entryExecution:
               description: >-
-                How the base order is executed. Null or absent: derived from the older fields
+                How the base order is executed, and whether it trails. Null or absent: derived from the older fields
                 (startOrderType, dcaByMarket, closeOrderType, closeDealType).
               oneOf:
                 - type: 'null'
                 - $ref: '#/components/schemas/OrderExecution'
             dcaExecution:
               description: >-
-                How DCA orders are executed. Null or absent: derived from the older fields
+                How DCA orders are executed, and whether they trail. Null or absent: derived from the older fields
                 (startOrderType, dcaByMarket, closeOrderType, closeDealType).
               oneOf:
                 - type: 'null'
                 - $ref: '#/components/schemas/OrderExecution'
             tpExecution:
               description: >-
-                How the take profit is executed. Null or absent: derived from the older fields
+                How the take profit is executed (no trail fields: a trailing take profit uses trailingTp). Null or absent: derived from the older fields
                 (startOrderType, dcaByMarket, closeOrderType, closeDealType).
               oneOf:
                 - type: 'null'
                 - $ref: '#/components/schemas/OrderExecution'
             slExecution:
               description: >-
-                How the stop loss is executed. Null or absent: derived from the older fields
+                How the stop loss is executed (no trail fields: a trailing stop loss uses trailingSl). Null or absent: derived from the older fields
                 (startOrderType, dcaByMarket, closeOrderType, closeDealType).
               oneOf:
                 - type: 'null'

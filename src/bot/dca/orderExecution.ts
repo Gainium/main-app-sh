@@ -23,6 +23,12 @@ export type ExecutionTrigger =
   | 'webhook'
   | 'start'
   | 'manual'
+  /**
+   * Spec 408: a trailing take profit / stop loss fired. The price turned, so
+   * nothing rested in advance: market, chase or split (combo: market,
+   * chase). A stored `limit` runs as market (§2.3).
+   */
+  | 'trail'
 
 /** The bot settings the derivation reads. */
 export type ExecutionSettings = {
@@ -145,6 +151,9 @@ export const availableModes = (
   if (stage === 'entry') {
     return ['market', 'limit', 'chase', 'split']
   }
+  if (trigger === 'trail') {
+    return ['market', 'chase', 'split']
+  }
   if (stage === 'sl') {
     return ['market', 'chase', 'split']
   }
@@ -209,6 +218,9 @@ export const resolveExecution = (
   trigger: ExecutionTrigger,
   opts: { isCombo?: boolean; closeType?: CloseDCATypeEnum } = {},
 ): OrderExecution => {
+  if (trigger === 'trail' && (stage === 'tp' || stage === 'sl')) {
+    return trailingCloseExecution(stage, settings, !!opts.isCombo)
+  }
   const key = STORED[stage]
   const stored = key ? settings[key] : null
   const base = isValidStored(stored)
@@ -221,6 +233,53 @@ export const resolveExecution = (
     return fitStopLossSplit(base)
   }
   return base
+}
+
+/**
+ * Spec 408 §6.2 / §6.3 — how a trailing take profit / stop loss that fired
+ * closes. A stored stage execution keeps its mode when it is offered while
+ * trailing (DCA: market, chase, split; combo take profit: market, chase), else
+ * market — a stored `limit` included (§2.3). With no stored execution the
+ * close is what it always was: market on DCA bots; a combo take profit
+ * follows `comboTpLimit` (chase), as its non-trailing close does.
+ */
+export const trailingCloseExecution = (
+  stage: 'tp' | 'sl',
+  settings: ExecutionSettings,
+  isCombo: boolean,
+): OrderExecution => {
+  const stored = settings[STORED[stage] as keyof ExecutionSettings]
+  let e: OrderExecution
+  if (isValidStored(stored)) {
+    // Combo bots have no partial-close primitive (spec 242 §6.3.2).
+    const offered: OrderExecutionMode[] = isCombo
+      ? ['market', 'chase']
+      : ['market', 'chase', 'split']
+    const {
+      trail: _t,
+      trailPerc: _p,
+      trailExpireMin: _x,
+      trailOnExpire: _o,
+      ...rest
+    } = stored
+    e = offered.includes(rest.mode) ? (rest as OrderExecution) : MARKET
+  } else if (isCombo && stage === 'tp' && settings.comboTpLimit) {
+    e = closeChase(settings)
+  } else {
+    e = MARKET
+  }
+  if (e.mode === 'chase' && !(e.timeoutSec ?? 0)) {
+    // A trailing close never waits on an unfilled limit forever (§4.4).
+    e = { ...e, timeoutSec: DEFAULT_CLOSE_TIMEOUT_SEC }
+  }
+  if (stage === 'sl' && e.mode === 'split') {
+    return fitStopLossSplit(e)
+  }
+  if (e.mode === 'split' && e.sliceMode === 'limit') {
+    // Nothing rests at a level for a trailing close: slices chase.
+    return { ...e, sliceMode: 'chase' }
+  }
+  return e
 }
 
 /** Which stage's settings govern a close, from what triggered it. */
@@ -390,6 +449,18 @@ const ENUMS: Record<string, readonly string[]> = {
   pace: ['iceberg', 'twap'],
   sliceMode: ['market', 'chase', 'limit'],
   onFloor: ['pause', 'market'],
+  trailOnExpire: ['cancel', 'market'],
+}
+/** Spec 408 §2.1 — the trailing fields. `trail` is a boolean. */
+const TRAIL_BOUNDS: Record<string, [number, number]> = {
+  trailPerc: [0.1, 10],
+  trailExpireMin: [0, 10_080],
+}
+const TRAIL_KEYS = ['trail', 'trailPerc', 'trailExpireMin', 'trailOnExpire']
+/** Spec 408 §2.3 — modes a stage can execute with while trailing. */
+const TRAIL_MODES: Partial<Record<ExecutionStage, OrderExecutionMode[]>> = {
+  entry: ['market', 'chase', 'split'],
+  dca: ['market', 'chase'],
 }
 
 /**
@@ -409,14 +480,51 @@ export const validateOrderExecution = (
   }
   const v = value as Record<string, unknown>
   for (const key of Object.keys(v)) {
-    if (!(key in NUMERIC_BOUNDS) && !(key in ENUMS)) {
+    if (
+      !(key in NUMERIC_BOUNDS) &&
+      !(key in ENUMS) &&
+      !TRAIL_KEYS.includes(key)
+    ) {
       return `unknown field ${key}`
+    }
+  }
+  // Spec 408 §2.2: take profit and stop loss keep their legacy trailing
+  // fields; a manual close does not trail.
+  const trailKey = TRAIL_KEYS.find(
+    (k) => v[k] !== undefined && v[k] !== null && !(k === 'trail' && v[k] === false),
+  )
+  if (trailKey && (stage === 'tp' || stage === 'sl' || stage === 'close')) {
+    return stage === 'tp'
+      ? `${trailKey} is not stored in tpExecution; trailing take profit is set with trailingTp / trailingTpPerc`
+      : stage === 'sl'
+        ? `${trailKey} is not stored in slExecution; trailing stop loss is set with trailingSl`
+        : `${trailKey} is not available for a close`
+  }
+  if (v['trail'] !== undefined && v['trail'] !== null && typeof v['trail'] !== 'boolean') {
+    return 'trail must be true or false'
+  }
+  for (const [key, [min, max]] of Object.entries(TRAIL_BOUNDS)) {
+    const n = v[key]
+    if (n === undefined || n === null) {
+      continue
+    }
+    if (typeof n !== 'number' || !Number.isFinite(n) || n < min || n > max) {
+      return `${key} must be a number between ${min} and ${max}`
+    }
+  }
+  if (v['trail'] === true && stage) {
+    const offered = TRAIL_MODES[stage]
+    if (offered && !offered.includes(v['mode'] as OrderExecutionMode)) {
+      return `mode ${String(v['mode'])} is not available while trailing; use ${offered.join(', ')}`
     }
   }
   if (!MODES.includes(v['mode'] as OrderExecutionMode)) {
     return `mode must be one of ${MODES.join(', ')}`
   }
   for (const [key, allowed] of Object.entries(ENUMS)) {
+    if (key === 'trailOnExpire' && v[key] === null) {
+      continue
+    }
     if (v[key] !== undefined && !allowed.includes(v[key] as string)) {
       return `${key} must be one of ${allowed.join(', ')}`
     }
@@ -449,7 +557,9 @@ export const entryOrderType = (
 ): OrderTypeEnum | undefined => {
   const e = settings.entryExecution
   if (isValidStored(e)) {
-    if (e.mode === 'market') {
+    if (e.mode === 'market' || (e.mode === 'limit' && e.trail === true)) {
+      // Spec 408 §2.3: a trailing base order has no price to rest at; a
+      // stored limit with trail runs as market.
       return OrderTypeEnum.market
     }
     if (e.mode === 'limit' || e.mode === 'chase') {
@@ -716,9 +826,18 @@ export const fundsExecutionError = (
 export const fundsTriggerError = (input: {
   triggerPrice?: string | null
   useLimitPrice?: boolean
-  execution?: { mode?: string } | null
+  execution?: { mode?: string; trail?: boolean | null } | null
   combo?: boolean
 }): string | null => {
+  // Spec 408 §5: a trailing add / reduce waits in the bot like a trigger.
+  if (input.execution?.trail === true) {
+    if (input.combo) {
+      return 'Combo deals add and reduce funds at market, without trailing'
+    }
+    if (input.useLimitPrice) {
+      return 'A limit order already waits at its own price; trailing is for market, chasing limit or split'
+    }
+  }
   if (input.triggerPrice === undefined || input.triggerPrice === null) {
     return null
   }

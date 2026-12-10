@@ -28,6 +28,8 @@ import {
   resolveExecution,
   stageForClose,
   fitStopLossSplit,
+  fundsTriggerError,
+  trailingCloseExecution,
 } from './orderExecution'
 import {
   CloseDCATypeEnum,
@@ -776,5 +778,48 @@ describe('spec 242 — a stop-loss split never waits (§4.4, §4.5, §5.3)', () 
     expect(e.sliceMode).to.equal('limit')
     expect(e.timeoutSec).to.equal(0)
     expect(e.onFloor).to.equal('pause')
+  })
+})
+
+describe('spec 408 — trailing in the execution block', () => {
+  it('validator accepts trailing on entry / DCA / add / reduce with offered modes', () => {
+    expect(
+      validateOrderExecution(
+        { mode: 'chase', trail: true, trailPerc: 1, trailExpireMin: 60, trailOnExpire: 'market' },
+        'entry',
+      ),
+    ).to.equal(null)
+    expect(validateOrderExecution({ mode: 'market', trail: true }, 'dca')).to.equal(null)
+    expect(validateOrderExecution({ mode: 'limit', trail: false }, 'dca')).to.equal(null)
+  })
+  it('validator refuses bad trail fields and modes not offered while trailing', () => {
+    expect(validateOrderExecution({ mode: 'market', trail: true, trailPerc: 11 }, 'entry')).to.be.a('string')
+    expect(validateOrderExecution({ mode: 'market', trail: true, trailPerc: 0.05 }, 'entry')).to.be.a('string')
+    expect(validateOrderExecution({ mode: 'market', trail: true, trailExpireMin: 20000 }, 'entry')).to.be.a('string')
+    expect(validateOrderExecution({ mode: 'market', trail: true, trailOnExpire: 'x' } as any, 'entry')).to.be.a('string')
+    expect(validateOrderExecution({ mode: 'split', trail: true } as any, 'dca')).to.match(/not available while trailing/)
+    expect(validateOrderExecution({ mode: 'limit', trail: true } as any, 'entry')).to.match(/not available while trailing/)
+    expect(validateOrderExecution({ mode: 'market', trail: true }, 'tp')).to.match(/trailingTp/)
+    expect(validateOrderExecution({ mode: 'market', trail: true }, 'sl')).to.match(/trailingSl/)
+  })
+  it('funds trigger: no trailing on combo or with a limit price', () => {
+    const s = { useLimitPrice: false, execution: { mode: 'market', trail: true } }
+    expect(fundsTriggerError({ ...s, combo: true })).to.match(/without trailing/)
+    expect(fundsTriggerError({ ...s, useLimitPrice: true })).to.match(/limit order already waits/)
+    expect(fundsTriggerError(s)).to.equal(null)
+  })
+  it('a trailing close runs with the stage mode; split not on combo', () => {
+    expect(trailingCloseExecution('tp', {}, false).mode).to.equal('market')
+    expect(trailingCloseExecution('tp', { tpExecution: { mode: 'chase' } }, false).mode).to.equal('chase')
+    expect(trailingCloseExecution('tp', { tpExecution: { mode: 'limit' } }, false).mode).to.equal('market')
+    expect(
+      trailingCloseExecution('sl', { slExecution: { mode: 'split', slices: 3, intervalSec: 10, sliceMode: 'market' } as any }, false).mode,
+    ).to.equal('split')
+    expect(
+      trailingCloseExecution('tp', { tpExecution: { mode: 'split', slices: 3, intervalSec: 10, sliceMode: 'market' } as any }, true).mode,
+    ).to.equal('market')
+    expect(
+      resolveExecution('tp', { tpExecution: { mode: 'chase' } }, 'trail').mode,
+    ).to.equal('chase')
   })
 })

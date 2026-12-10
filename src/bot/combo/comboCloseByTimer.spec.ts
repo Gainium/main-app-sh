@@ -21,8 +21,10 @@ import {
   DCACloseTriggerEnum,
   DCADealStatusEnum,
   StatusEnum,
+  TrailingModeEnum,
 } from '../../../types'
 import { checkDCABotSettings, checkDCADealSettings } from '../utils'
+import { stageForClose } from '../dca/orderExecution'
 
 const DEAL_ID = '000000000000000000000d04'
 const BOT_ID = '000000000000000000000b04'
@@ -102,6 +104,51 @@ describe('close by timer for combo bots (spec 204)', function () {
       expect(bot.closes[0][2]).to.equal(CloseDCATypeEnum.closeByLimit)
       expect(bot.closes[0][4]).to.equal(true)
       expect(bot.closes[0][10]).to.equal(DCACloseTriggerEnum.timer)
+    })
+  })
+
+  describe('spec 408: a due timer does not wait for an armed trail', () => {
+    it('DCA with an armed trailing take profit closes by timer, at market', async () => {
+      const bot = recorder(Dca, {
+        ...timerOn,
+        trailingTp: true,
+        trailingTpPerc: '1',
+        closeDealType: CloseDCATypeEnum.closeByMarket,
+      })
+      await bot.closeByTimer({
+        _id: DEAL_ID,
+        trailingMode: TrailingModeEnum.ttp,
+        trailingLevel: 101,
+      })
+      expect(bot.closes).to.have.length(1)
+      expect(bot.closes[0][4]).to.equal(true)
+      expect(bot.closes[0][10]).to.equal(DCACloseTriggerEnum.timer)
+    })
+
+    it('combo with an armed net-profit trail closes by timer', async () => {
+      const bot = recorder(Combo, {
+        ...timerOn,
+        trailingTp: true,
+        trailingTpPerc: '1',
+        comboTpLimit: false,
+      })
+      await bot.closeByTimer({
+        _id: DEAL_ID,
+        comboTrail: { peak: 3, fireAt: 2, armedAt: 1790000000000 },
+      })
+      expect(bot.closes).to.have.length(1)
+      expect(bot.closes[0][10]).to.equal(DCACloseTriggerEnum.timer)
+    })
+
+    it('the timer close is its own stage, never a trailing one', () => {
+      expect(stageForClose(DCACloseTriggerEnum.timer, false)).to.equal('close')
+      const dca: any = Object.create(Dca.prototype)
+      expect(
+        dca.trailingCloseStage(
+          { trailingMode: TrailingModeEnum.ttp },
+          DCACloseTriggerEnum.timer,
+        ),
+      ).to.equal(undefined)
     })
   })
 

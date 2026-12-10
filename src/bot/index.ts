@@ -1,5 +1,9 @@
 import { coerceBaseFundingSetting } from './baseFundingGate'
 import {
+  trailingFundsRefusal,
+  trailingSettingsRefusal,
+} from './trailingExecutionGate'
+import {
   dealHoldsPosition,
   RESTORE_NEVER_OPENED_REASON,
 } from './dca/restoreDealGuard'
@@ -4387,6 +4391,21 @@ class Bot<T extends UserSchema = UserSchema> {
   ) {
     // Spec 044 beta gate.
     await coerceBaseFundingSetting(userId, _settings)
+    // Spec 408 §12 beta gate.
+    const trailRefusal = await trailingSettingsRefusal(
+      userId,
+      paperContext,
+      _settings,
+      null,
+      false,
+    )
+    if (trailRefusal) {
+      return {
+        status: StatusEnum.notok as const,
+        reason: trailRefusal,
+        data: null,
+      }
+    }
     // The bot uuid is the key a webhook signal is routed by, so the server
     // mints it: a uuid supplied with the settings is dropped, never stored.
     const { vars, pairSource, uuid: _suppliedUuid, ...rest } = _settings
@@ -4531,6 +4550,21 @@ class Bot<T extends UserSchema = UserSchema> {
   ) {
     // Spec 044 beta gate.
     await coerceBaseFundingSetting(userId, _settings)
+    // Spec 408 §12 beta gate.
+    const trailRefusal = await trailingSettingsRefusal(
+      userId,
+      paperContext,
+      _settings,
+      null,
+      true,
+    )
+    if (trailRefusal) {
+      return {
+        status: StatusEnum.notok as const,
+        reason: trailRefusal,
+        data: null,
+      }
+    }
     // Combo settings extend DCA settings and comboHelper extends dcaHelper, so
     // the atr/adr ladder — and its silent-no-deal failure — applies here too.
     const { vars, pairSource, ...rest } = _settings
@@ -5910,6 +5944,21 @@ class Bot<T extends UserSchema = UserSchema> {
       return this.entityNotFound('Bot')
     }
     const oldSettings = [bot.data.result].flat()[0]
+    // Spec 408 §12 beta gate: switching a gated trailing part on.
+    const trailRefusal = await trailingSettingsRefusal(
+      userId,
+      paperContext,
+      settings,
+      oldSettings?.settings,
+      false,
+    )
+    if (trailRefusal) {
+      return {
+        status: StatusEnum.notok as const,
+        reason: trailRefusal,
+        data: null,
+      }
+    }
     // Spec 406: a following bot's pairs change only through its list.
     if (settings.pair && pairSource === undefined && followsList(oldSettings)) {
       return {
@@ -6254,6 +6303,21 @@ class Bot<T extends UserSchema = UserSchema> {
       return this.entityNotFound('Bot')
     }
     const oldSettings = [bot.data.result].flat()[0]
+    // Spec 408 §12 beta gate: switching a gated trailing part on.
+    const trailRefusal = await trailingSettingsRefusal(
+      userId,
+      paperContext,
+      settings,
+      oldSettings?.settings,
+      true,
+    )
+    if (trailRefusal) {
+      return {
+        status: StatusEnum.notok as const,
+        reason: trailRefusal,
+        data: null,
+      }
+    }
     // Spec 406: a following bot's pairs change only through its list.
     if (settings.pair && pairSource === undefined && followsList(oldSettings)) {
       return {
@@ -16080,6 +16144,19 @@ class Bot<T extends UserSchema = UserSchema> {
     /** Main-app spec 047: the deal is a Combo deal; resolved when omitted. */
     combo?: boolean,
   ) {
+    // Spec 408 §12 beta gate.
+    const trailRefusal = await trailingFundsRefusal(
+      userId,
+      paperContext,
+      settings?.execution,
+    )
+    if (trailRefusal) {
+      return {
+        status: StatusEnum.notok as const,
+        reason: trailRefusal,
+        data: null,
+      }
+    }
     const isCombo = combo ?? (await this.fundsDealIsCombo(userId, dealId))
     if (!this.useBots) {
       return await this.callExternalBotService<BaseReturn<string>>(
@@ -16457,6 +16534,19 @@ class Bot<T extends UserSchema = UserSchema> {
     /** Main-app spec 047: the deal is a Combo deal; resolved when omitted. */
     combo?: boolean,
   ) {
+    // Spec 408 §12 beta gate.
+    const trailRefusal = await trailingFundsRefusal(
+      userId,
+      paperContext,
+      settings?.execution,
+    )
+    if (trailRefusal) {
+      return {
+        status: StatusEnum.notok as const,
+        reason: trailRefusal,
+        data: null,
+      }
+    }
     const isCombo = combo ?? (await this.fundsDealIsCombo(userId, dealId))
     if (!this.useBots) {
       return await this.callExternalBotService<BaseReturn<string>>(

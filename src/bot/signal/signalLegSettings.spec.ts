@@ -26,6 +26,7 @@ import {
   resolveMaxOpenDeals,
   resolveSignalSettings,
   signalBotInputError,
+  signalExecutionError,
   type SignalBotInput,
 } from './signalLegSettings'
 
@@ -332,5 +333,24 @@ describe('spec 347 — Signal Bot leg settings', () => {
       signalBotInputError(withQuote([]), { requireQuote: false }),
     ).to.equal(undefined)
     expect(signalQuoteError('USDT', true)).to.match(/must be a list/)
+  })
+})
+
+describe('spec 408 §11 — Signal Bots do not trail', () => {
+  it('a trailing entry (or any trail field) is refused with a plain message', () => {
+    expect(
+      signalExecutionError('entry', { mode: 'market', trail: true }),
+    ).to.equal(
+      "Entry execution: Signal Bots follow their strategy's entries; trailing is not available",
+    )
+    expect(signalExecutionError('entry', { mode: 'market', trailPerc: 1 })).to.match(
+      /trailing is not available/,
+    )
+    expect(signalExecutionError('entry', { mode: 'market', trail: false })).to.equal(
+      undefined,
+    )
+    expect(signalExecutionError('entry', { mode: 'market', trail: null })).to.equal(
+      undefined,
+    )
   })
 })

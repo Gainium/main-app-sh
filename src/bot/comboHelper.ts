@@ -68,7 +68,9 @@ import {
   DCADealFlags,
   ActionsEnum,
   DCACloseTriggerEnum,
+  CloseConditionEnum,
 } from '../../types'
+import { stepComboPnlTrail } from './dca/trailing'
 import { observedFeeOnSide, observedFeeSplit } from './orderFee'
 import { HEDGE_FUNDING_ACTIONS, comboFeeOrderQty } from './baseFunding'
 import { observedFeeLegs, accrueFeeLedger } from './feeLedger'
@@ -9605,10 +9607,134 @@ function createComboBotHelper<
         ? { closeType: CloseDCATypeEnum.closeByLimit, forceMarket: false }
         : { closeType: CloseDCATypeEnum.closeByMarket, forceMarket: true }
     }
+    /**
+     * Spec 408 §6.3 — a combo take profit trails (single target, take profit
+     * type Percentage, not a hedge bot) when `trailingTp` is on.
+     */
+    private comboTrailingTpOn(settings: {
+      useTp?: boolean
+      trailingTp?: boolean
+      trailingTpPerc?: string | number | null
+      useMultiTp?: boolean
+      dealCloseCondition?: CloseConditionEnum | string | null
+    }) {
+      const perc = +(settings.trailingTpPerc ?? NaN)
+      return (
+        !!settings.useTp &&
+        !!settings.trailingTp &&
+        !settings.useMultiTp &&
+        (settings.dealCloseCondition ?? CloseConditionEnum.tp) ===
+          CloseConditionEnum.tp &&
+        Number.isFinite(perc) &&
+        perc > 0 &&
+        !this.data?.parentBotId &&
+        !this.data?.flags?.includes(BotFlags.externalTp)
+      )
+    }
+
+    /** Spec 408 §6.3: is a trailing take profit armed on this symbol? */
+    private comboTrailArmed(symbol: string) {
+      return this.getOpenDeals(false, symbol).some(
+        (d) => !!(d.deal as CleanComboDealsSchema).comboTrail,
+      )
+    }
+
+    /** Spec 408 §6.3: drop an armed combo trail and persist it. */
+    private async disarmComboTrail(d: FullDeal<CleanComboDealsSchema>) {
+      if (!d.deal.comboTrail) {
+        return
+      }
+      d.deal.comboTrail = null
+      await this.saveDeal(d, { comboTrail: null })
+    }
+
+    /**
+     * Spec 408 §6.3 — one price update of a combo trailing take profit. A
+     * combo take profit is a target on the deal's NET PROFIT % (the
+     * `comboPercentAtPrice` model: realized grid profit, fees, funding), so the
+     * trail follows that, recomputed from the deal's current state on every
+     * update (grid fills during the trail count). Reaching `tpPerc` arms it
+     * — nothing closes, the grid keeps trading; the peak is tracked; profit
+     * at or below 0 disarms (break-even floor); profit back to
+     * `peak − trailingTpPerc` (points) fires. Returns true to close now.
+     */
+    private async stepComboTrailingTp(
+      d: FullDeal<CleanComboDealsSchema>,
+      price: number,
+      tpPerc: number,
+      trailingPerc: number,
+    ): Promise<boolean> {
+      const solve = await this.tpSolveInput(d)
+      const pnl = comboPercentAtPrice(solve, price) * 100
+      const prev = d.deal.comboTrail ?? null
+      const step = stepComboPnlTrail(
+        prev ? { peak: prev.peak, fireAt: prev.fireAt } : null,
+        { pnl, tpPerc, d: trailingPerc },
+      )
+      const dealId = `${d.deal._id}`
+      if (step.disarmed) {
+        this.handleLog(
+          `Deal: ${dealId} trailing take profit disarmed: net profit ${pnl}% reached break even before the trail fired (peak ${prev?.peak}%). Waiting for the take profit again`,
+        )
+        await this.disarmComboTrail(d)
+        return false
+      }
+      // Spec 408 §6.3: the price the trail would close at on the deal as it
+      // stands, for the chart. It moves as the grid trades, so it is
+      // refreshed when it drifts, not only when the peak moves.
+      const firePriceOf = (fireAt: number) => {
+        const p = comboPriceForTarget(solve, fireAt / 100)
+        return p != null && Number.isFinite(p) && p > 0 ? p : 0
+      }
+      if (step.armed && step.state) {
+        d.deal.comboTrail = {
+          ...step.state,
+          armedAt: Date.now(),
+          firePrice: firePriceOf(step.state.fireAt),
+        }
+        await this.saveDeal(d, { comboTrail: d.deal.comboTrail })
+        this.handleLog(
+          `Deal: ${dealId} net profit ${pnl}% reached the take profit ${tpPerc}% at ${price}; trailing take profit armed, ${step.state.fireAt > 0 ? `closes at ${step.state.fireAt}%` : `closes once net profit passes ${trailingPerc}% and turns back ${trailingPerc} points`} (the grid keeps trading)`,
+        )
+        this.botEventDb.createData({
+          userId: this.userId,
+          botId: this.botId,
+          event: 'Take Profit',
+          botType: this.botType,
+          description: `Trailing take profit armed at ${this.math.round(pnl, 2)}% net profit; the deal closes when it falls back ${trailingPerc} points from its peak`,
+          paperContext: !!this.data?.paperContext,
+          deal: dealId,
+          symbol: d.deal.symbol.symbol,
+        })
+        return false
+      }
+      if (prev && step.state && !step.fired) {
+        const moved =
+          step.state.peak !== prev.peak || step.state.fireAt !== prev.fireAt
+        const firePrice = firePriceOf(step.state.fireAt)
+        const drifted =
+          firePrice > 0 &&
+          (!prev.firePrice ||
+            Math.abs(firePrice - prev.firePrice) / prev.firePrice > 0.0005)
+        if (moved || drifted) {
+          d.deal.comboTrail = { ...prev, ...step.state, firePrice }
+          await this.saveDeal(d, { comboTrail: d.deal.comboTrail })
+        }
+      }
+      if (step.fired) {
+        this.handleLog(
+          `Trailing trigger mode: TTP (net profit), peak: ${prev?.peak}%, level: ${prev?.fireAt}%, net profit: ${pnl}%, price: ${price}, deal: ${dealId}`,
+        )
+        return true
+      }
+      return false
+    }
+
     async triggerStopLossCombo(
       dealId: string,
       sl: boolean,
       tp: boolean,
+      trailing = false,
     ): Promise<void> {
       const d = this.getDeal(dealId)
       if (!d) {
@@ -9628,6 +9754,27 @@ function createComboBotHelper<
       d.closeBySl = true
       d.notCheckSl = true
       this.saveDeal(d)
+      if (trailing && !sl) {
+        // Spec 408 §6.3: the trailing take profit closes through the combo
+        // close path with `tpExecution` (market or chase).
+        const closeType = await this.trailingCloseType(d.deal).catch(
+          () => CloseDCATypeEnum.closeByMarket,
+        )
+        this.closeDealById(
+          this.botId,
+          dealId,
+          closeType,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          DCACloseTriggerEnum.trailing,
+        )
+        return
+      }
       this.closeDealById(
         this.botId,
         dealId,
@@ -9866,7 +10013,8 @@ function createComboBotHelper<
       }
       for (const [deal, data] of this.dealsForStopLossCombo) {
         const { tp, sl } = data
-        if (!tp && !sl) {
+        // Spec 408 §6.3: an armed trail follows net profit, not the tp price.
+        if (!tp && !sl && !this.getDeal(deal)?.deal.comboTrail) {
           continue
         }
         const d = this.getDeal(deal)
@@ -9877,13 +10025,32 @@ function createComboBotHelper<
         if (!price) {
           continue
         }
-        const { useSl, useTp } = await this.getAggregatedSettings(d.deal)
+        const dealSettings = await this.getAggregatedSettings(d.deal)
+        const { useSl, useTp } = dealSettings
         const slTrigger =
           !!sl &&
           ((this.isLong && price <= sl) || (!this.isLong && price >= sl))
-        const tpTrigger =
+        let tpTrigger =
           !!tp &&
           ((this.isLong && price >= tp) || (!this.isLong && price <= tp))
+        // Spec 408 §6.3: a trailing take profit arms at the take profit and
+        // closes when price turns back by `trailingTpPerc`.
+        let trailingFire = false
+        if (this.comboTrailingTpOn(dealSettings)) {
+          if (!slTrigger) {
+            trailingFire = await this.stepComboTrailingTp(
+              d,
+              price,
+              +(dealSettings.tpPerc ?? 0),
+              +(dealSettings.trailingTpPerc ?? 0),
+            )
+          }
+          tpTrigger = trailingFire
+        } else if (d.deal.comboTrail) {
+          // Trailing switched off on an armed deal: back to the plain take
+          // profit.
+          await this.disarmComboTrail(d)
+        }
         const close = slTrigger || tpTrigger
         if (!isNaN(sl) && isFinite(sl) && useSl && slTrigger && !d.closeBySl) {
           this.handleLog(
@@ -9917,7 +10084,12 @@ function createComboBotHelper<
         }
 
         if (close) {
-          await this.triggerStopLossCombo(d.deal._id, slTrigger, tpTrigger)
+          await this.triggerStopLossCombo(
+            d.deal._id,
+            slTrigger,
+            tpTrigger,
+            trailingFire && !slTrigger,
+          )
         }
       }
     }
@@ -10207,6 +10379,10 @@ function createComboBotHelper<
       ) {
         this.unrealizedProfit()
         this.checkDCALevel(this.botId, msg.price, msg.symbol)
+      } else if (this.comboTrailArmed(msg.symbol)) {
+        // Spec 408 §6.3: an armed trailing take profit sits between the
+        // extremes the gate above watches; it needs every price.
+        this.unrealizedProfit()
       }
       if (
         this.data &&

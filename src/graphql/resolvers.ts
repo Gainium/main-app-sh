@@ -79,6 +79,13 @@ import {
   checkBotSmoothing,
   checkHedgeBotSmoothing,
 } from './handlers/indicatorSmoothing'
+import {
+  checkBotTrailExecution,
+  checkHedgeTrailExecution,
+  fundsTrailError,
+  isTrailing,
+  withoutTrailKeys,
+} from './handlers/trailExecution'
 import utils, { isFutures } from '../utils'
 import { isExchangeEnabled } from '../utils/adminConfig'
 import { describeUserAgent } from '../utils/userAgent'
@@ -453,6 +460,12 @@ export const typeResolvers = {
     type: (t: FundsTrigger) => t.settings?.type ?? null,
     executionMode: (t: FundsTrigger) =>
       t.settings?.execution?.mode ?? 'market',
+    // Spec 408: trailing add / reduce funds.
+    trailing: (t: FundsTrigger) => !!t.trail,
+    trailPerc: (t: FundsTrigger) => t.trail?.perc ?? null,
+    trailTrigger: (t: FundsTrigger) => t.trail?.trigger ?? null,
+    trailStartedAt: (t: FundsTrigger) => t.trail?.startedAt ?? null,
+    trailExpireMin: (t: FundsTrigger) => t.trail?.expireMin ?? null,
   },
 }
 
@@ -6024,9 +6037,12 @@ const resolvers = <
         return user
       }
       const { botId, dealId, combo, ...rest } = input
+      // Spec 408 §5: the trail* keys are checked here; the spec 242 check
+      // sees the mode fields only.
       const fundsError =
+        fundsTrailError({ ...input, kind: 'add' }) ??
         fundsTriggerError(input) ??
-        fundsExecutionError(input.execution, combo === true)
+        fundsExecutionError(withoutTrailKeys(input.execution), combo === true)
       if (fundsError) {
         return { status: StatusEnum.notok, reason: fundsError, data: null }
       }
@@ -6126,12 +6142,18 @@ const resolvers = <
         return user
       }
       const { botId, dealId, combo, execution, ...rest } = input
-      const triggerError = fundsTriggerError(input)
+      const triggerError =
+        fundsTrailError({ ...input, kind: 'reduce' }) ??
+        fundsTriggerError(input)
       if (triggerError) {
         return { status: StatusEnum.notok, reason: triggerError, data: null }
       }
+      // Spec 408 §2.3: a trailing reduce is sent at market or as a chasing
+      // limit when price turns, so its execution travels with the request.
+      // Untrailed, reduce funds keeps its market / limit order (no execution).
+      const trailing = isTrailing(execution)
       const mode = execution?.mode
-      if (mode === 'chase' || mode === 'split') {
+      if (!trailing && (mode === 'chase' || mode === 'split')) {
         return {
           status: StatusEnum.notok,
           reason: 'Reduce funds is placed at market or as a limit order',
@@ -6143,7 +6165,7 @@ const resolvers = <
         dealId,
         user.data._id.toString(),
         paperContext,
-        rest,
+        trailing ? { ...rest, execution } : rest,
         false,
         undefined,
         combo === true ? true : undefined,
@@ -8203,6 +8225,9 @@ const resolvers = <
       }
       const smoothing = checkBotSmoothing(input)
       if ('error' in smoothing) return smoothing.error
+      // Spec 408 §7.1: trailing base order / DCA orders.
+      const trailRefusal = checkBotTrailExecution(input, 'dca')
+      if (trailRefusal) return trailRefusal
       return await Bot.createDCABot(
         user.data._id.toString(),
         smoothing.input,
@@ -8240,6 +8265,9 @@ const resolvers = <
       }
       const smoothing = checkBotSmoothing(input)
       if ('error' in smoothing) return smoothing.error
+      // Spec 408 §2.4: a Combo bot trails its take profit only.
+      const trailRefusal = checkBotTrailExecution(input, 'combo')
+      if (trailRefusal) return trailRefusal
       return await Bot.createComboBot(
         user.data._id.toString(),
         smoothing.input,
@@ -8268,6 +8296,9 @@ const resolvers = <
       }
       const smoothing = checkHedgeBotSmoothing(input)
       if ('error' in smoothing) return smoothing.error
+      // Spec 408 §11: no trailing base order / DCA orders on hedge bots.
+      const trailRefusal = checkHedgeTrailExecution(input)
+      if (trailRefusal) return trailRefusal
       return await Bot.createHedgeComboBot(
         user.data._id.toString(),
         smoothing.input,
@@ -8296,6 +8327,9 @@ const resolvers = <
       }
       const smoothing = checkHedgeBotSmoothing(input)
       if ('error' in smoothing) return smoothing.error
+      // Spec 408 §11: no trailing base order / DCA orders on hedge bots.
+      const trailRefusal = checkHedgeTrailExecution(input)
+      if (trailRefusal) return trailRefusal
       return await Bot.createHedgeDcaBot(
         user.data._id.toString(),
         smoothing.input,
@@ -8572,6 +8606,9 @@ const resolvers = <
       }
       const smoothing = checkBotSmoothing(input)
       if ('error' in smoothing) return smoothing.error
+      // Spec 408 §7.1: trailing base order / DCA orders.
+      const trailRefusal = checkBotTrailExecution(input, 'dca')
+      if (trailRefusal) return trailRefusal
       return await Bot.changeDCABot(
         smoothing.input,
         user.data._id.toString(),
@@ -8601,6 +8638,9 @@ const resolvers = <
       }
       const smoothing = checkHedgeBotSmoothing(input)
       if ('error' in smoothing) return smoothing.error
+      // Spec 408 §11: no trailing base order / DCA orders on hedge bots.
+      const trailRefusal = checkHedgeTrailExecution(input)
+      if (trailRefusal) return trailRefusal
       return await Bot.changeHedgeComboBot(
         smoothing.input,
         user.data._id.toString(),
@@ -8630,6 +8670,9 @@ const resolvers = <
       }
       const smoothing = checkHedgeBotSmoothing(input)
       if ('error' in smoothing) return smoothing.error
+      // Spec 408 §11: no trailing base order / DCA orders on hedge bots.
+      const trailRefusal = checkHedgeTrailExecution(input)
+      if (trailRefusal) return trailRefusal
       return await Bot.changeHedgeDcaBot(
         smoothing.input,
         user.data._id.toString(),
@@ -8663,6 +8706,9 @@ const resolvers = <
       }
       const smoothing = checkBotSmoothing(input)
       if ('error' in smoothing) return smoothing.error
+      // Spec 408 §2.4: a Combo bot trails its take profit only.
+      const trailRefusal = checkBotTrailExecution(input, 'combo')
+      if (trailRefusal) return trailRefusal
       return await Bot.changeComboBot(
         smoothing.input,
         user.data._id.toString(),
@@ -9193,6 +9239,9 @@ const resolvers = <
       if (user.status === StatusEnum.notok) {
         return user
       }
+      // Spec 408 §7.1: a deal's own DCA execution follows the bot's rules.
+      const trailRefusal = checkBotTrailExecution(input.settings, 'dca')
+      if (trailRefusal) return trailRefusal
       return await Bot.updateDCADealSettings(
         user.data._id.toString(),
         input.botId,
@@ -9220,6 +9269,8 @@ const resolvers = <
       if (user.status === StatusEnum.notok) {
         return user
       }
+      const trailRefusal = checkBotTrailExecution(input.settings, 'combo')
+      if (trailRefusal) return trailRefusal
       return await Bot.updateComboDealSettings(
         user.data._id.toString(),
         input.botId,

@@ -1609,9 +1609,10 @@ export type FieldConfig = {
 }
 
 /**
- * Order-execution objects (OrderExecution in core/types.ts). Not part of the
- * public v2 API yet: the bot form sets them over GraphQL until the engine
- * honours every mode, then they get a nested validator here.
+ * Order-execution objects (OrderExecution in core/types.ts). They are not in
+ * the flat field config: `validateCommonSchema` (validators/schema.ts) checks
+ * them with `validateOrderExecution` (spec 242) and `trailExecutionError`
+ * (spec 408).
  */
 type ExecutionSettingKey =
   | 'entryExecution'
@@ -2494,9 +2495,9 @@ export const COMBO_EXCLUDED_FIELDS: (keyof typeof COMBO_FORM_DEFAULTS)[] = [
   'moveSLTrigger',
   'moveSLValue',
   'moveSLForAll',
+  // Combo stop loss does not trail. trailingTp / trailingTpPerc are accepted:
+  // combo bots trail their take profit (spec 408 §6.3).
   'trailingSl',
-  'trailingTp',
-  'trailingTpPerc',
   'dealCloseCondition',
   'useMinTP',
   'minTp',

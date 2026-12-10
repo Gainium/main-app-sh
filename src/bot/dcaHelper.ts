@@ -331,6 +331,29 @@ import {
   type ExecutionSettings,
   type ExecutionTrigger,
 } from './dca/orderExecution'
+import {
+  entryTrailSide,
+  fundsTrailSide,
+  isTrailOn,
+  startTrail,
+  stepTrail,
+  trailEntryExpiredMessage,
+  trailEntryStartedMessage,
+  trailExpireMsOf,
+  trailFireExecution,
+  trailFundsExpiredMessage,
+  trailOnExpireOf,
+  trailPercOf,
+  trailTrigger,
+} from './dca/trailing'
+import type {
+  DcaChase,
+  DcaChaseLevel,
+  ReduceChase,
+  DcaTrail,
+  FundsTriggerTrail,
+  TrailEntry,
+} from '../../types'
 import { dealSettingsDiffFromBot } from './dca/dealSettingsDiff'
 import type { OrderExecution } from '../../types'
 import type { AccountFill } from '../../types'
@@ -693,14 +716,22 @@ export type MergeDealsOptions = {
  */
 /**
  * Pending records on a deal: spec 375's `slRefusedAt`, spec 050's
- * `trailingClose`, and add / reduce funds waiting for a price
- * (`fundsTriggers`). `saveDeal` writes a clear of one (`{ key: undefined }`)
+ * `trailingClose`, add / reduce funds waiting for a price or trailing
+ * (`fundsTriggers`) and spec 408's trailing DCA wait (`dcaTrail`). `saveDeal` writes a clear of one (`{ key: undefined }`)
  * as `$unset`, and drops them all when the deal closes or cancels.
  */
 const clearedOnDealEnd = [
   'slRefusedAt',
   'trailingClose',
   'fundsTriggers',
+  // Spec 408 §4.2 / §10.4: a closed deal holds no trailing DCA wait.
+  'dcaTrail',
+  // Spec 408 §6.3: nor an armed combo trailing take profit, however it closed.
+  'comboTrail',
+  // Spec 408 §4.2: nor a DCA chase.
+  'dcaChase',
+  // Spec 408 §5: nor a reduce chase.
+  'reduceChase',
 ] as const
 
 /**
@@ -1677,6 +1708,22 @@ function createDCABotHelper<
     fundsTriggerWatch: Map<string, FundsTrigger[]> = new Map()
     /** Trigger ids handed to add / reduce funds and not yet finished. */
     fundsTriggerFiring: Set<string> = new Set()
+    /** Spec 408 §4.1: symbols whose trailing entry is firing (bypass the hold). */
+    trailEntryFiring?: Set<string>
+    /** Spec 408 §4.1: firing because the time ran out with `market`. */
+    trailEntryForceMarket?: Set<string>
+    /** Spec 408 §4.2: open deals holding a `dcaTrail`. */
+    dcaTrailDeals?: Set<string>
+    /** Spec 408 §4.2: deals whose trailing DCA orders are being sent. */
+    dcaTrailFiring?: Set<string>
+    /** Spec 408 §4.2: re-price / timeout timer of a deal's DCA chase. */
+    dcaChaseTimers?: Map<string, NodeJS.Timeout>
+    /** Spec 408 §4.2: deals whose DCA chase tick is running. */
+    dcaChaseBusy?: Set<string>
+    /** Spec 408 §5: re-price / timeout timer of a deal's reduce chase. */
+    reduceChaseTimers?: Map<string, NodeJS.Timeout>
+    /** Spec 408 §5: deals whose reduce chase step is running. */
+    reduceChaseBusy?: Set<string>
     dealsByMarketProcessing: Set<string> = new Set()
     /** Spec 296: dealId → the last token-ratio verdict and what it was for. */
     tokenRatioHolds: Map<
@@ -3282,6 +3329,14 @@ function createDCABotHelper<
       }
       return {
         ...settings,
+        // Spec 408 §4.2: trailing DCA orders are not placed in advance — the
+        // DCA-by-market machinery (no resting ladder, the level watch, the
+        // coverage repairs that skip unplaced levels) carries them, and the
+        // level watch starts the trail instead of sending.
+        ...(this.dcaTrailOn(settings) &&
+        settings.dcaCondition !== DCAConditionEnum.indicators
+          ? { dcaByMarket: true }
+          : {}),
         // Spec 272: both fields are optional on every create path, and the
         // dashboard reads a missing one as `tp`. Every engine check compares
         // `=== tp`, so a missing value placed no take profit and armed no
@@ -4160,9 +4215,11 @@ function createDCABotHelper<
           deal.status === DCADealStatusEnum.canceled)
       ) {
         for (const key of clearedOnDealEnd) {
-          if ((get ?? fullDeal).deal[key] && !(key in deal)) {
+          // `comboTrail` is on combo deals only.
+          const held = (get ?? fullDeal).deal as Record<string, unknown>
+          if (held[key] && !(key in deal)) {
             deal = { ...deal, [key]: undefined }
-            fullDeal.deal[key] = undefined
+            ;(fullDeal.deal as Record<string, unknown>)[key] = undefined
           }
         }
       }
@@ -8914,54 +8971,18 @@ function createDCABotHelper<
             const absDiff = diff / d.deal.lastPrice
 
             if (absDiff >= +minPercFromLast / 100) {
-              const orders = await this.createInitialDealOrders(
-                symbol,
-                d.deal.initialPrice,
-                d.deal._id,
-                d.deal,
-                price,
-              )
-              const dcaOrder = orders.find((o) => o.levelNumber === index + 1)
-              const ed = await this.getExchangeInfo(symbol)
-              if (dcaOrder && ed) {
-                if (!this.futures) {
-                  const quote = dcaOrder.qty * price
-                  if (quote < ed.quoteAsset.minAmount) {
-                    dcaOrder.qty = this.math.round(
-                      ed.quoteAsset.minAmount / price,
-                      await this.baseAssetPrecision(ed.pair),
-                      false,
-                      true,
-                    )
-                  }
-                  dcaOrder.price = this.math.round(
-                    price,
-                    ed.priceAssetPrecision,
-                  )
-                }
-                const order = await this.sendGridToExchange(
-                  dcaOrder,
-                  {
-                    dealId: d.deal._id,
-                    type: 'MARKET',
-                    positionSide: this.hedge
-                      ? this.isLong
-                        ? PositionSide.LONG
-                        : PositionSide.SHORT
-                      : PositionSide.BOTH,
-                  },
-                  ed,
+              // Spec 408 §4.2: an indicator DCA trails from the signal.
+              if (this.dcaTrailOn(settings)) {
+                await this.joinDcaTrailLevel(
+                  d,
+                  index + 1,
+                  price,
+                  settings,
+                  'indicator signal',
                 )
-                if (
-                  order &&
-                  (order.status === 'FILLED' ||
-                    (order.exchange === ExchangeEnum.bybit &&
-                      (order.status === 'CANCELED' ||
-                        order.status === 'PARTIALLY_FILLED')))
-                ) {
-                  this.processFilledOrder(order)
-                }
+                continue
               }
+              await this.sendIndicatorDcaLevel(d, index, price)
             } else {
               this.handleDebug(
                 `DCA Signals | calculated precent ${
@@ -8974,6 +8995,79 @@ function createDCABotHelper<
           this.handleDebug(
             `DCA Signals | Cannot find indicator ${index}@${symbol}`,
           )
+        }
+      }
+    }
+
+    /** The ladder row of indicator-DCA level `index + 1`, built at `price`. */
+    async indicatorDcaLevelGrid(
+      d: FullDeal<ExcludeDoc<Deal>>,
+      index: number,
+      price: number,
+    ) {
+      const orders = await this.createInitialDealOrders(
+        d.deal.symbol.symbol,
+        d.deal.initialPrice,
+        d.deal._id,
+        d.deal,
+        price,
+      )
+      return orders.find((o) => o.levelNumber === index + 1)
+    }
+
+    /**
+     * Send DCA level `index + 1` of an indicator-DCA deal at market, sized as
+     * the ladder plans it (spec 408 §4.2 reuses it at a trail's fire).
+     */
+    async sendIndicatorDcaLevel(
+      d: FullDeal<ExcludeDoc<Deal>>,
+      index: number,
+      _price?: number,
+    ) {
+      const symbol = d.deal.symbol.symbol
+      const price = _price ?? (await this.getLatestPrice(symbol))
+      if (!price) {
+        return
+      }
+      const dcaOrder = await this.indicatorDcaLevelGrid(d, index, price)
+      const ed = await this.getExchangeInfo(symbol)
+      if (dcaOrder && ed) {
+        if (!this.futures) {
+          const quote = dcaOrder.qty * price
+          if (quote < ed.quoteAsset.minAmount) {
+            dcaOrder.qty = this.math.round(
+              ed.quoteAsset.minAmount / price,
+              await this.baseAssetPrecision(ed.pair),
+              false,
+              true,
+            )
+          }
+          dcaOrder.price = this.math.round(
+            price,
+            ed.priceAssetPrecision,
+          )
+        }
+        const order = await this.sendGridToExchange(
+          dcaOrder,
+          {
+            dealId: d.deal._id,
+            type: 'MARKET',
+            positionSide: this.hedge
+              ? this.isLong
+                ? PositionSide.LONG
+                : PositionSide.SHORT
+              : PositionSide.BOTH,
+          },
+          ed,
+        )
+        if (
+          order &&
+          (order.status === 'FILLED' ||
+            (order.exchange === ExchangeEnum.bybit &&
+              (order.status === 'CANCELED' ||
+                order.status === 'PARTIALLY_FILLED')))
+        ) {
+          this.processFilledOrder(order)
         }
       }
     }
@@ -11238,12 +11332,19 @@ function createDCABotHelper<
                 const closeSettings = await this.getAggregatedSettings(
                   findDeal.deal,
                 )
-                const stage = stageForClose(closeTrigger, slSource || sl)
+                // Spec 408 §6.2: a trailing close executes as its own stage
+                // (take profit or stop loss), with the trailing modes.
+                const trailing = this.trailingCloseStage(
+                  findDeal.deal,
+                  closeTrigger,
+                )
+                const stage = trailing ?? stageForClose(closeTrigger, slSource || sl)
                 // The take-profit / stop-loss type says what kind of trigger
                 // this is; `closeTrigger` alone does not (an indicator take
                 // profit arrives as `tp`).
-                const trigger: ExecutionTrigger =
-                  stage === 'close'
+                const trigger: ExecutionTrigger = trailing
+                  ? 'trail'
+                  : stage === 'close'
                     ? 'manual'
                     : closeTrigger === DCACloseTriggerEnum.webhook
                       ? 'webhook'
@@ -14347,9 +14448,7 @@ function createDCABotHelper<
               (o) =>
                 (o.typeOrder === TypeOrderEnum.dealRegular ||
                   o.typeOrder === TypeOrderEnum.dealStart) &&
-                (this.data?.exchange === ExchangeEnum.bybit
-                  ? +o.executedQty !== 0
-                  : o.status === 'FILLED'),
+                this.countsAsLevelFill(findDeal.deal, o),
             ).length ?? 1,
           )
           if (
@@ -20610,10 +20709,7 @@ function createDCABotHelper<
                   (o.typeOrder === TypeOrderEnum.dealRegular ||
                     (!d.deal.parent &&
                       o.typeOrder === TypeOrderEnum.dealStart)) &&
-                  (this.data?.exchange === ExchangeEnum.bybit
-                    ? (o.status === 'FILLED' || o.status === 'CANCELED') &&
-                      +o.executedQty !== 0
-                    : o.status === 'FILLED'),
+                  this.countsAsLevelFill(d.deal, o),
               ).length ?? 1) + (d.deal.parent ? 1 : 0)
             d.deal = {
               ...d.deal,
@@ -20708,6 +20804,10 @@ function createDCABotHelper<
       } else {
         this.handleDebug('Service restart skip update last deal price')
       }
+      // Spec 408: resume / clean up trailing entries and trailing DCA waits.
+      await this.restoreTrailState().catch((e) =>
+        this.handleWarn(`Restoring trailing state failed: ${e}`),
+      )
       if (
         settings.startCondition === StartConditionEnum.asap &&
         this.data?.status !== BotStatusEnum.closed
@@ -24196,6 +24296,17 @@ function createDCABotHelper<
         clearTimeout(t)
         this.openNewDealTimer.delete(symbol)
       }
+      // Spec 408 §4.1: one trailing entry per symbol; a further start signal
+      // while it trails is ignored.
+      const trailFire = !!this.trailEntryFiring?.has(symbol)
+      if (!trailFire && this.trailEntryFor(symbol)) {
+        this.handleDebug(
+          `Trailing base order on ${symbol} is waiting; start signal ignored`,
+        )
+        await refuseManual('a trailing base order is already waiting on this pair')
+        this.endMethod(_id)
+        return
+      }
       if (!this.pairs.has(symbol)) {
         this.endMethod(_id)
         if (cbIfNotOpened) {
@@ -24536,6 +24647,20 @@ function createDCABotHelper<
               }
               return
             }
+            // Spec 408 §4.1: the deal is due to start, but the base order
+            // trails — hold it; the fire re-runs this start with every check.
+            if (!trailFire && this.entryTrailOn(settings)) {
+              this.newDealMarginClaims.release(marginClaim)
+              this.resetPending(this.botId, symbol)
+              this.releaseReduceToAvailableClaim(symbol)
+              await this.holdTrailEntry(
+                symbol,
+                { trigger, skip, dynamic, signalOverrides },
+                settings,
+              )
+              this.endMethod(_id)
+              return
+            }
             this.requestSignalBaseOrderSize(approval, settings, signalOverrides)
             // A size multiplier from the approval: checked again at the
             // scaled size; anything that fails opens the configured size.
@@ -24566,7 +24691,9 @@ function createDCABotHelper<
                 this.botId,
                 symbol,
                 undefined,
-                undefined,
+                // Spec 408 §4.1: a trailing entry that ran out of time with
+                // `market` starts at market.
+                !!this.trailEntryForceMarket?.has(symbol),
                 undefined,
                 undefined,
                 fixSl,
@@ -30544,6 +30671,7 @@ function createDCABotHelper<
         if (order.typeOrder === TypeOrderEnum.dealTP && order.reduceFundsId) {
           const updated = await this.updateDeal(this.botId, order)
           this.onSplitSliceFilled(dealId, order.clientOrderId)
+          this.onReduceChaseFilled(dealId, order)
           return updated
         }
         if (await this.bookLimitRemainderSweep(order)) {
@@ -30627,6 +30755,11 @@ function createDCABotHelper<
         }
         if (order.typeOrder === TypeOrderEnum.dealRegular) {
           this.ordersInBetweenUpdates.add(order.clientOrderId)
+          if (!order.addFundsId) {
+            // Spec 408 §4.2: before the booking, so a chase order that
+            // completes its level is counted as that level.
+            this.onDcaChaseFilled(dealId, order)
+          }
           this.updateDeal(this.botId, order)
           if (order.addFundsId) {
             this.onEntrySliceFilled(dealId, order.clientOrderId)
@@ -31190,7 +31323,9 @@ function createDCABotHelper<
       }
       const running = this.splitCloses?.get(dealId)
       if (running) {
-        const incoming = stageForClose(closeTrigger, slFlag)
+        const incoming =
+          this.trailingCloseStage(findDeal.deal, closeTrigger) ??
+          stageForClose(closeTrigger, slFlag)
         if (!forceMarket && !price && incoming === running.stage) {
           // The same trigger firing again changes nothing.
           return true
@@ -31254,15 +31389,27 @@ function createDCABotHelper<
         return false
       }
       const settings = await this.getAggregatedSettings(findDeal.deal)
-      const trigger: ExecutionTrigger =
-        closeTrigger === DCACloseTriggerEnum.webhook
+      // Spec 408 §6.2: a trailing take profit splits as a take profit, a
+      // trailing stop loss as a stop loss. A spec-050 retry of a refused
+      // trailing close stays the market close it has always been.
+      if (
+        closeTrigger === DCACloseTriggerEnum.trailing &&
+        findDeal.deal.trailingClose?.status === 'retrying'
+      ) {
+        return false
+      }
+      const trailing = this.trailingCloseStage(findDeal.deal, closeTrigger)
+      const splitStage = trailing ?? stage
+      const trigger: ExecutionTrigger = trailing
+        ? 'trail'
+        : closeTrigger === DCACloseTriggerEnum.webhook
           ? 'webhook'
           : triggerFromCloseCondition(
               stage === 'tp'
                 ? settings.dealCloseCondition
                 : settings.dealCloseConditionSL,
             )
-      const execution = resolveExecution(stage, settings, trigger)
+      const execution = resolveExecution(splitStage, settings, trigger)
       if (execution.mode !== 'split') {
         return false
       }
@@ -31270,7 +31417,7 @@ function createDCABotHelper<
         dealId,
         findDeal,
         execution,
-        stage,
+        splitStage,
         closeTrigger,
       )
     }
@@ -33442,7 +33589,9 @@ function createDCABotHelper<
         order.typeOrder === TypeOrderEnum.dealRegular &&
         !!order.dealId &&
         !order.addFundsId &&
-        !order.reduceFundsId
+        !order.reduceFundsId &&
+        // Spec 408 §4.2: a chase order is re-placed by its own chase.
+        !this.isDcaChaseOrder(order)
       )
     }
 
@@ -35318,7 +35467,13 @@ function createDCABotHelper<
       this.saveDeal(d)
       // A stop loss must always fire: any failure resolving its execution
       // falls back to the market close it always used.
-      void this.stopLossCloseType(d.deal, closeBySl)
+      // Spec 408 §6.2: a trailing take profit / stop loss closes with its own
+      // stage's execution (market, chase or split).
+      const closeTypeFor =
+        closeTrigger === DCACloseTriggerEnum.trailing
+          ? this.trailingCloseType(d.deal)
+          : this.stopLossCloseType(d.deal, closeBySl)
+      void closeTypeFor
         .catch((e) => {
           this.handleWarn(
             `Deal ${dealId} stop loss execution could not be resolved (${e}); closing at market`,
@@ -35348,6 +35503,45 @@ function createDCABotHelper<
      * trailing take profit routed through `triggerStopLoss` and a stored
      * `split` before phase 3, closes at market as before.
      */
+    /**
+     * Spec 408 §6.2 — the stage a trailing close executes as: the armed
+     * trailing mode says whether it is the take profit (`ttp`) or the stop
+     * loss (`tsl`). Undefined for any other close.
+     */
+    trailingCloseStage(
+      deal: ExcludeDoc<Deal>,
+      closeTrigger?: DCACloseTriggerEnum,
+    ): 'tp' | 'sl' | undefined {
+      if (closeTrigger !== DCACloseTriggerEnum.trailing) {
+        return undefined
+      }
+      // Combo bots trail only the take profit (spec 408 §6.3).
+      if (this.combo) {
+        return 'tp'
+      }
+      return deal.trailingMode === TrailingModeEnum.ttp ? 'tp' : 'sl'
+    }
+
+    /**
+     * Spec 408 §6.2 / §6.3 — how a trailing close that fired is sent: chase
+     * closes by limit (re-priced, with its timeout); market and split close
+     * by market (a split is diverted in `maybeStartSplitClose`).
+     */
+    async trailingCloseType(deal: ExcludeDoc<Deal>): Promise<CloseDCATypeEnum> {
+      const stage =
+        this.trailingCloseStage(deal, DCACloseTriggerEnum.trailing) ?? 'sl'
+      const settings = await this.getAggregatedSettings(deal)
+      const execution = resolveExecution(stage, settings, 'trail', {
+        isCombo: !!this.combo,
+      })
+      this.handleLog(
+        `Deal ${deal._id} trailing ${stage === 'tp' ? 'take profit' : 'stop loss'} closes ${execution.mode === 'chase' ? 'by chasing limit' : execution.mode === 'split' ? 'as a split order' : 'at market'}`,
+      )
+      return execution.mode === 'chase'
+        ? CloseDCATypeEnum.closeByLimit
+        : CloseDCATypeEnum.closeByMarket
+    }
+
     async stopLossCloseType(
       deal: ExcludeDoc<Deal>,
       closeBySl: boolean,
@@ -35413,6 +35607,9 @@ function createDCABotHelper<
       this.closingByTpLogged?.delete(`${dealId}`)
       this.dealsDCAByMarket.delete(dealId)
       this.fundsTriggerWatch.delete(dealId)
+      this.dcaTrailDeals?.delete(dealId)
+      this.stopDcaChaseTimer(dealId)
+      this.stopReduceChaseTimer(dealId)
       this.dealsByMarketProcessing.forEach((key) => {
         if (key.includes(dealId)) {
           this.dealsByMarketProcessing.delete(key)
@@ -35432,6 +35629,7 @@ function createDCABotHelper<
       for (const d of this.allDealsData) {
         this.setDealForFundsTriggers(d)
       }
+      this.indexDcaTrailDeals()
     }
     async isDealForDCAByMarketCheck(d: FullDeal<ExcludeDoc<Deal>>) {
       const settings = await this.getAggregatedSettings(d.deal)
@@ -35550,10 +35748,15 @@ function createDCABotHelper<
     }
     private getDealDCAByMarketToCheck(d: FullDeal<ExcludeDoc<Deal>>): number {
       const def = this.isLong ? 0 : Infinity
+      // Spec 408 §4.2: levels already waiting in a trailing DCA wait are not
+      // watched again; the next one is, so it can join.
+      const trailing = new Set(d.deal.dcaTrail?.levels ?? [])
       const closestPrice = +[...d.currentOrders]
         .filter(
           (o) =>
             o.type === TypeOrderEnum.dealRegular &&
+            !trailing.has(o.levelNumber ?? o.number) &&
+            !this.isDcaChaseLevel(d.deal, o.levelNumber ?? o.number) &&
             (o.levelNumber || 0) >
               d.deal.levels.complete - 1 - (d.deal.funds?.length || 0),
         )
@@ -36657,6 +36860,8 @@ function createDCABotHelper<
           clearInterval(timer)
           this.openNewDealTimer.delete(id)
         }
+        // Spec 408 §4.1 / §10.3: a stopped bot holds no trailing entry.
+        this.dropAllTrailEntries('the bot was stopped')
         let openDeals = this.getOpenDeals()
         for (const d of openDeals) {
           await this.clearDealTimer(d.deal._id)
@@ -37891,6 +38096,1580 @@ function createDCABotHelper<
       }
     }
 
+    /**
+     * Spec 408 §4.1 — trailing base order on: a deal due to start is held as
+     * a trailing entry instead. Not for combo bots (§2.4) or hedge legs
+     * (§11).
+     */
+    entryTrailOn(settings: { entryExecution?: OrderExecution | null }) {
+      return (
+        !this.combo &&
+        !this.data?.parentBotId &&
+        // Spec 408 §11: Signal Bots follow their strategy's entries.
+        this.data?.settings?.type !== DCATypeEnum.signal &&
+        isTrailOn(settings.entryExecution)
+      )
+    }
+
+    /**
+     * Spec 408 §4.2 — trailing DCA orders: plain DCA bots only, not hedge legs,
+     * and not a deal that funds from the opposite balance.
+     */
+    dcaTrailOn(settings: {
+      dcaExecution?: OrderExecution | null
+      useDca?: boolean
+    }) {
+      return (
+        !this.combo &&
+        !this.data?.parentBotId &&
+        this.data?.settings?.type !== DCATypeEnum.signal &&
+        settings.useDca !== false &&
+        isTrailOn(settings.dcaExecution)
+      )
+    }
+
+    trailEntryFor(symbol: string): TrailEntry | undefined {
+      return (this.data?.trailEntries ?? []).find((e) => e.symbol === symbol)
+    }
+
+    /** Persist the bot's trailing entries (spec 408 §4.1). */
+    saveTrailEntries(list: TrailEntry[]) {
+      if (!this.data) {
+        return
+      }
+      this.data.trailEntries = list
+      this.updateData({ trailEntries: list })
+    }
+
+    /** Drop one symbol's trailing entry. True when there was one. */
+    dropTrailEntry(symbol: string, why: string) {
+      const list = this.data?.trailEntries ?? []
+      const next = list.filter((e) => e.symbol !== symbol)
+      if (next.length === list.length) {
+        return false
+      }
+      this.saveTrailEntries(next)
+      this.handleLog(`Trailing base order on ${symbol} dropped: ${why}`)
+      return true
+    }
+
+    /** Spec 408 §4.1 / §10.3: stopping the bot drops every trailing entry. */
+    dropAllTrailEntries(why: string) {
+      if ((this.data?.trailEntries ?? []).length) {
+        this.handleLog(
+          `Trailing base orders dropped (${(this.data?.trailEntries ?? [])
+            .map((e) => e.symbol)
+            .join(', ')}): ${why}`,
+        )
+        this.saveTrailEntries([])
+      }
+    }
+
+    /**
+     * Spec 408 §4.1 — hold a deal that is due to start as a trailing entry.
+     * Nothing is sent and no deal is created; the fire re-runs the start.
+     */
+    async holdTrailEntry(
+      symbol: string,
+      start: {
+        trigger?: NewDealTrigger
+        skip: boolean
+        dynamic: boolean
+        signalOverrides?: SignalDealOverrides | null
+      },
+      settings: { entryExecution?: OrderExecution | null },
+    ) {
+      if (this.trailEntryFor(symbol)) {
+        return
+      }
+      const price = await this.getLatestPrice(symbol)
+      if (!price) {
+        this.handleLog(
+          `Trailing base order on ${symbol} not started: no current price`,
+        )
+        return
+      }
+      const e = settings.entryExecution
+      const perc = trailPercOf(e)
+      const st = startTrail({
+        side: entryTrailSide(this.isLong),
+        d: perc,
+        price,
+        now: Date.now(),
+        expireMs: trailExpireMsOf(e),
+      })
+      const entry: TrailEntry = {
+        symbol,
+        startedAt: st.startedAt,
+        startPrice: st.startPrice,
+        best: st.best,
+        trigger: st.trigger,
+        expiresAt: st.expiresAt,
+        ...(start.trigger ? { startTrigger: start.trigger } : {}),
+        ...(start.skip ? { skip: true } : {}),
+        ...(start.dynamic ? { dynamic: true } : {}),
+        ...(start.signalOverrides
+          ? { signalOverrides: start.signalOverrides }
+          : {}),
+      }
+      this.saveTrailEntries([...(this.data?.trailEntries ?? []), entry])
+      const message = trailEntryStartedMessage(symbol, price, st.trigger, perc)
+      this.handleLog(message)
+      this.botEventDb.createData({
+        userId: this.userId,
+        botId: this.botId,
+        event: 'Deal',
+        botType: this.botType,
+        description: message,
+        paperContext: !!this.data?.paperContext,
+        symbol,
+        type: MessageTypeEnum.info,
+      })
+    }
+
+    /**
+     * Spec 408 §4.1 — one price update of a symbol's trailing entry: expiry,
+     * then the §3 rule. On fire the entry is removed and saved first, then the
+     * normal deal start runs with every check (a refusal reports as a refused
+     * start does) and sends the base order with `entryExecution.mode`.
+     */
+    async stepTrailEntry(symbol: string, price: number) {
+      const entry = this.trailEntryFor(symbol)
+      if (!entry || this.trailEntryFiring?.has(symbol)) {
+        return
+      }
+      if (
+        this.data?.status === BotStatusEnum.closed ||
+        this.stopsInFlight > 0
+      ) {
+        this.dropAllTrailEntries('the bot is stopped')
+        return
+      }
+      if (!(this.data?.settings.pair ?? []).includes(symbol)) {
+        this.dropTrailEntry(symbol, 'the pair was removed from the bot')
+        return
+      }
+      const settings = await this.getAggregatedSettings()
+      if (!this.entryTrailOn(settings)) {
+        this.dropTrailEntry(symbol, 'trailing for the base order was switched off')
+        return
+      }
+      const step = stepTrail(entry, {
+        side: entryTrailSide(this.isLong),
+        d: trailPercOf(settings.entryExecution),
+        price,
+        now: Date.now(),
+      })
+      if (step.expired) {
+        if (trailOnExpireOf(settings.entryExecution) === 'market') {
+          this.handleLog(
+            `Trailing base order on ${symbol} ran out of time; starting the deal at market (${price})`,
+          )
+          return this.fireTrailEntry(entry, true)
+        }
+        this.dropTrailEntry(symbol, 'its time ran out')
+        const message = trailEntryExpiredMessage(
+          symbol,
+          Math.round((entry.expiresAt - entry.startedAt) / 60_000),
+        )
+        this.botEventDb.createData({
+          userId: this.userId,
+          botId: this.botId,
+          event: 'Deal',
+          botType: this.botType,
+          description: message,
+          paperContext: !!this.data?.paperContext,
+          symbol,
+          type: MessageTypeEnum.info,
+        })
+        if (settings.type === DCATypeEnum.terminal) {
+          // A terminal trade is a one-shot: with nothing to wait for it would
+          // stay running with no deal, holding its credits.
+          this.stop()
+        }
+        return
+      }
+      if (step.fired) {
+        this.handleLog(
+          `Trailing base order on ${symbol} fired at ${price} (trigger ${step.state.trigger}, best ${step.state.best})`,
+        )
+        return this.fireTrailEntry(entry, false)
+      }
+      if (
+        step.state.best !== entry.best ||
+        step.state.trigger !== entry.trigger
+      ) {
+        this.saveTrailEntries(
+          (this.data?.trailEntries ?? []).map((e) =>
+            e.symbol === symbol
+              ? { ...e, best: step.state.best, trigger: step.state.trigger }
+              : e,
+          ),
+        )
+      }
+    }
+
+    /** Remove the entry, then run the deal start it was holding. */
+    fireTrailEntry(entry: TrailEntry, atMarket: boolean) {
+      const symbol = entry.symbol
+      this.dropTrailEntry(symbol, atMarket ? 'sent at market' : 'fired')
+      this.trailEntryFiring ??= new Set()
+      this.trailEntryForceMarket ??= new Set()
+      this.trailEntryFiring.add(symbol)
+      if (atMarket) {
+        this.trailEntryForceMarket.add(symbol)
+      }
+      void this.openNewDeal(
+        this.botId,
+        symbol,
+        !!entry.skip,
+        !!entry.dynamic,
+        Date.now(),
+        undefined,
+        entry.startTrigger as NewDealTrigger | undefined,
+        entry.signalOverrides,
+      )
+        .catch((e) =>
+          this.handleWarn(
+            `Trailing base order on ${symbol}: deal start failed: ${(e as Error)?.message ?? e}`,
+          ),
+        )
+        .finally(() => {
+          this.trailEntryFiring?.delete(symbol)
+          this.trailEntryForceMarket?.delete(symbol)
+        })
+    }
+
+    /**
+     * Spec 408 — every trailing wait that follows the price of `symbol`:
+     * trailing entries (§4.1) and trailing DCA waits (§4.2). Trailing add /
+     * reduce funds run in `checkFundsTriggers` (§5).
+     */
+    async checkTrails(price: number, symbol: string) {
+      if (this.trailEntryFor(symbol)) {
+        await this.stepTrailEntry(symbol, price)
+      }
+      for (const dealId of [...(this.dcaTrailDeals ?? [])]) {
+        const deal = this.getDeal(dealId)
+        if (
+          !deal ||
+          deal.deal.status !== DCADealStatusEnum.open ||
+          !deal.deal.dcaTrail
+        ) {
+          this.dcaTrailDeals?.delete(dealId)
+          continue
+        }
+        if (deal.deal.symbol.symbol !== symbol) {
+          continue
+        }
+        await this.stepDcaTrail(deal, price)
+      }
+    }
+
+    hasTrailWork() {
+      return (
+        !!(this.data?.trailEntries ?? []).length ||
+        !!this.dcaTrailDeals?.size
+      )
+    }
+
+    /** Rebuild the trailing-DCA index from the loaded deals. */
+    indexDcaTrailDeals() {
+      this.dcaTrailDeals = new Set(
+        this.allDealsData
+          .filter(
+            (d) => d.deal.status === DCADealStatusEnum.open && !!d.deal.dcaTrail,
+          )
+          .map((d) => `${d.deal._id}`),
+      )
+    }
+
+    /**
+     * Spec 408 §4.2 — price reached DCA level `order` on a trailing-DCA deal:
+     * start the wait there, or join the level to the running one. Nothing is
+     * sent; the watcher moves on to the next level so it can join too.
+     */
+    async joinDcaTrail(
+      deal: FullDeal<ExcludeDoc<Deal>>,
+      order: Grid,
+      price: number,
+      settings: { dcaExecution?: OrderExecution | null },
+    ) {
+      const dealId = `${deal.deal._id}`
+      const level = order.levelNumber ?? order.number
+      if (level === undefined || level === null) {
+        return
+      }
+      if (this.dcaTrailFiring?.has(dealId)) {
+        return
+      }
+      // Being chased (spec 408 §4.2): in flight, never joined again.
+      if (this.isDcaChaseLevel(deal.deal, level)) {
+        return
+      }
+      // Already sent (a fire in flight, or booked): never join it again.
+      const sent = this.getOrderFromMap(order.newClientOrderId)
+      if (sent && sent.status !== 'CANCELED') {
+        return
+      }
+      if (this.dealsByMarketProcessing.has(`${order.price}@${dealId}`)) {
+        return
+      }
+      await this.joinDcaTrailLevel(deal, level, price, settings, `${order.price}`)
+    }
+
+    /** Start the trailing DCA wait at `level`, or join `level` to it. */
+    async joinDcaTrailLevel(
+      deal: FullDeal<ExcludeDoc<Deal>>,
+      level: number,
+      price: number,
+      settings: { dcaExecution?: OrderExecution | null },
+      levelDesc: string,
+    ) {
+      const dealId = `${deal.deal._id}`
+      if (
+        this.dcaTrailFiring?.has(dealId) ||
+        this.isDcaChaseLevel((this.getDeal(dealId) ?? deal).deal, level)
+      ) {
+        return
+      }
+      const live = this.getDeal(dealId) ?? deal
+      const current = live.deal.dcaTrail
+      let next: DcaTrail
+      if (!current) {
+        const perc = trailPercOf(settings.dcaExecution)
+        const st = startTrail({
+          side: entryTrailSide(this.isLong),
+          d: perc,
+          price,
+          now: Date.now(),
+        })
+        next = {
+          startedAt: st.startedAt,
+          best: st.best,
+          trigger: st.trigger,
+          levels: [level],
+        }
+        this.handleLog(
+          `Deal ${dealId}: DCA level ${level} (${levelDesc}) reached at ${price}; trailing ${perc}% before sending (trigger ${st.trigger})`,
+        )
+      } else {
+        if (current.levels.includes(level)) {
+          return
+        }
+        next = {
+          ...current,
+          levels: [...current.levels, level].sort((a, b) => a - b),
+        }
+        this.handleLog(
+          `Deal ${dealId}: DCA level ${level} (${levelDesc}) joins the trailing DCA orders [${next.levels.join(', ')}]`,
+        )
+      }
+      live.deal.dcaTrail = next
+      await this.saveDeal(live, { dcaTrail: next })
+      ;(this.dcaTrailDeals ??= new Set()).add(dealId)
+      const fresh = this.getDeal(dealId) ?? live
+      if (this.dealsDCAByMarket.has(dealId)) {
+        this.dealsDCAByMarket.set(dealId, this.getDealDCAByMarketToCheck(fresh))
+        this.checkDealsPriceExtremum()
+      }
+    }
+
+    /** Drop a deal's trailing DCA wait and persist it. */
+    async clearDcaTrail(deal: FullDeal<ExcludeDoc<Deal>>, why: string) {
+      const dealId = `${deal.deal._id}`
+      this.dcaTrailDeals?.delete(dealId)
+      if (!deal.deal.dcaTrail) {
+        return
+      }
+      this.handleLog(
+        `Deal ${dealId}: trailing DCA orders [${deal.deal.dcaTrail.levels.join(', ')}] dropped: ${why}`,
+      )
+      deal.deal.dcaTrail = undefined
+      await this.saveDeal(deal, { dcaTrail: undefined })
+      const fresh = this.getDeal(dealId)
+      if (fresh && (await this.isDealForDCAByMarketCheck(fresh))) {
+        this.dealsDCAByMarket.set(dealId, this.getDealDCAByMarketToCheck(fresh))
+      }
+    }
+
+    /** Spec 408 §4.2 — one price update of a deal's trailing DCA wait. */
+    async stepDcaTrail(deal: FullDeal<ExcludeDoc<Deal>>, price: number) {
+      const dealId = `${deal.deal._id}`
+      const t = deal.deal.dcaTrail
+      if (!t || this.dcaTrailFiring?.has(dealId)) {
+        return
+      }
+      const settings = await this.getAggregatedSettings(deal.deal)
+      if (!this.dcaTrailOn(settings)) {
+        await this.clearDcaTrail(deal, 'trailing for DCA orders was switched off')
+        return
+      }
+      const step = stepTrail(
+        {
+          startedAt: t.startedAt,
+          startPrice: t.best,
+          best: t.best,
+          trigger: t.trigger,
+          // §4.2: no expiry.
+          expiresAt: 0,
+        },
+        {
+          side: entryTrailSide(this.isLong),
+          d: trailPercOf(settings.dcaExecution),
+          price,
+          now: Date.now(),
+        },
+      )
+      if (step.fired) {
+        return this.fireDcaTrail(deal, t, price, settings)
+      }
+      if (step.state.best !== t.best || step.state.trigger !== t.trigger) {
+        const live = this.getDeal(dealId) ?? deal
+        const next = {
+          ...(live.deal.dcaTrail ?? t),
+          best: step.state.best,
+          trigger: step.state.trigger,
+        }
+        live.deal.dcaTrail = next
+        await this.saveDeal(live, { dcaTrail: next })
+      }
+    }
+
+    /**
+     * Spec 408 §4.2 — price turned: send every waiting level's DCA order at
+     * its planned size, in level order. The wait is removed and saved first,
+     * so a restart or a second tick cannot send it twice. Each level goes
+     * through the same checks and send as a DCA order by market.
+     */
+    async fireDcaTrail(
+      deal: FullDeal<ExcludeDoc<Deal>>,
+      t: DcaTrail,
+      price: number,
+      settings: { dcaExecution?: OrderExecution | null },
+    ) {
+      const dealId = `${deal.deal._id}`
+      this.dcaTrailFiring ??= new Set()
+      this.dcaTrailFiring.add(dealId)
+      try {
+        const live = this.getDeal(dealId) ?? deal
+        live.deal.dcaTrail = undefined
+        await this.saveDeal(live, { dcaTrail: undefined })
+        this.dcaTrailDeals?.delete(dealId)
+        const execution = trailFireExecution(settings.dcaExecution, 'dca')
+        const chase = execution.mode === 'chase'
+        this.handleLog(
+          `Deal ${dealId}: trailing DCA orders fired at ${price} (trigger ${t.trigger}, best ${t.best}); sending levels [${t.levels.join(', ')}] ${chase ? 'by chasing limit' : 'at market'}`,
+        )
+        const chaseLevels: Grid[] = []
+        for (const level of [...t.levels].sort((a, b) => a - b)) {
+          const current = this.getDeal(dealId)
+          if (!current || current.deal.status !== DCADealStatusEnum.open) {
+            this.handleLog(
+              `Deal ${dealId} is no longer open; trailing DCA level ${level} not sent`,
+            )
+            break
+          }
+          const order = current.currentOrders.find(
+            (o) =>
+              o.type === TypeOrderEnum.dealRegular &&
+              (o.levelNumber ?? o.number) === level,
+          )
+          if (!order) {
+            if (
+              (await this.getAggregatedSettings(current.deal)).dcaCondition ===
+              DCAConditionEnum.indicators
+            ) {
+              // An indicator DCA level is built when it is sent.
+              if (chase) {
+                const built = await this.indicatorDcaLevelGrid(current, level - 1, price)
+                if (built) {
+                  chaseLevels.push(built)
+                }
+                continue
+              }
+              await this.sendIndicatorDcaLevel(current, level - 1)
+              continue
+            }
+            this.handleLog(
+              `Deal ${dealId}: trailing DCA level ${level} is no longer on the ladder; not sent`,
+            )
+            continue
+          }
+          if (chase) {
+            chaseLevels.push(order)
+            continue
+          }
+          await this.sendDcaLevelAtMarket(current, order)
+        }
+        if (chase && chaseLevels.length) {
+          const current = this.getDeal(dealId)
+          if (current && current.deal.status === DCADealStatusEnum.open) {
+            await this.startDcaChase(current, chaseLevels, price, execution)
+          }
+        }
+      } finally {
+        this.dcaTrailFiring.delete(dealId)
+        const fresh = this.getDeal(dealId)
+        if (fresh && (await this.isDealForDCAByMarketCheck(fresh))) {
+          this.dealsDCAByMarket.set(
+            dealId,
+            this.getDealDCAByMarketToCheck(fresh),
+          )
+          this.checkDealsPriceExtremum()
+        }
+      }
+    }
+
+    /**
+     * Send one DCA level as a market order: the send `checkDCAByMarketLevel`
+     * makes when price reaches a level, with the same holds, claim and
+     * refusal handling (spec 408 §4.2 reuses it at the trail's fire).
+     */
+    async sendDcaLevelAtMarket(deal: FullDeal<ExcludeDoc<Deal>>, order: Grid) {
+      const dealId = `${deal.deal._id}`
+      const key = `${order.price}@${dealId}`
+      if (this.dealsByMarketProcessing.has(key)) {
+        return
+      }
+      const symbol = deal.deal.symbol.symbol
+      if (
+        (await this.holdDcaOrderAgainstOpposingPosition(symbol)) ||
+        (await this.holdForTokenRatioChange(dealId)) ||
+        (await this.holdForSpotShortfall(dealId))
+      ) {
+        this.handleLog(
+          `Deal ${dealId}: trailing DCA level ${order.levelNumber} held; it is sent when price reaches it again`,
+        )
+        return
+      }
+      const ed = await this.getExchangeInfo(symbol)
+      if (!ed) {
+        return
+      }
+      const prepared = this.convertGridToOrder(
+        order,
+        {
+          dealId,
+          type: 'MARKET',
+          positionSide: this.hedge
+            ? this.isLong
+              ? PositionSide.LONG
+              : PositionSide.SHORT
+            : PositionSide.BOTH,
+        },
+        ed,
+      )
+      if (!prepared) {
+        return
+      }
+      if (this.getOrderFromMap(prepared.clientOrderId)?.status === 'FILLED') {
+        return
+      }
+      this.dealsByMarketProcessing.add(key)
+      try {
+        const result = await this.sendOrderToExchange(prepared, true)
+        if (typeof result === 'string') {
+          const setError = this.needToSendOrder(prepared)
+          this.handleOrderErrors(
+            result,
+            prepared,
+            'limitOrders()',
+            `Send new order request ${prepared.clientOrderId}, qty ${prepared.origQty}, price ${prepared.price}, side ${prepared.side}`,
+            setError,
+            setError,
+          )
+          return
+        }
+        if (result && result.status === 'FILLED') {
+          this.processFilledOrder(result)
+        }
+      } finally {
+        this.dealsByMarketProcessing.delete(key)
+      }
+    }
+
+    /**
+     * Spec 408 §4.2 — the trailing DCA fire with `dcaExecution.mode: 'chase'`:
+     * each waiting level is sent as its own limit at the top of the book
+     * (spec 242 §4.3.1), cancelled and re-placed every `repriceSec`, never
+     * past `maxChasePerc` from the fire price, and what is left after
+     * `timeoutSec` (35 s when absent / 0) goes at market. A part filled before
+     * a re-price is booked and only the rest is re-placed. The state is saved
+     * on the deal (`dcaChase`) before every send; a restart sends what is
+     * left at market (`restoreDcaChase`).
+     */
+    async startDcaChase(
+      deal: FullDeal<ExcludeDoc<Deal>>,
+      grids: Grid[],
+      price: number,
+      execution: OrderExecution,
+    ) {
+      const dealId = `${deal.deal._id}`
+      const symbol = deal.deal.symbol.symbol
+      if (
+        (await this.holdDcaOrderAgainstOpposingPosition(symbol)) ||
+        (await this.holdForTokenRatioChange(dealId)) ||
+        (await this.holdForSpotShortfall(dealId))
+      ) {
+        this.handleLog(
+          `Deal ${dealId}: trailing DCA levels [${grids.map((g) => g.levelNumber).join(', ')}] held; they are sent when price reaches them again`,
+        )
+        return
+      }
+      const chase: DcaChase = {
+        firePrice: price,
+        startedAt: Date.now(),
+        repriceSec: execution.repriceSec || 10,
+        timeoutSec: execution.timeoutSec || 35,
+        maxChasePerc: execution.maxChasePerc ?? 0,
+        levels: grids.map(
+          (g): DcaChaseLevel => ({
+            level: (g.levelNumber ?? g.number) as number,
+            qty: g.qty,
+            remaining: g.qty,
+            grid: { ...g },
+          }),
+        ),
+      }
+      this.handleLog(
+        `Deal ${dealId}: chasing DCA levels [${chase.levels.map((l) => l.level).join(', ')}], re-priced every ${chase.repriceSec}s${chase.maxChasePerc > 0 ? `, at most ${chase.maxChasePerc}% from ${price}` : ''}, the rest at market after ${chase.timeoutSec}s`,
+      )
+      await this.saveDcaChase(deal, chase)
+      await this.tickDcaChase(dealId)
+    }
+
+    /** Is this level being chased on this deal (spec 408 §4.2)? */
+    isDcaChaseLevel(deal: { dcaChase?: DcaChase | null }, level?: number) {
+      return (
+        level !== undefined &&
+        !!deal.dcaChase?.levels.some((l) => l.level === level && l.remaining > 0)
+      )
+    }
+
+    /** Is this order a DCA chase order (resting now or a cancelled part)? */
+    isDcaChaseOrder(order: { dealId?: string; clientOrderId: string }) {
+      const deal = order.dealId ? this.getDeal(`${order.dealId}`) : undefined
+      return (
+        !!deal &&
+        (!!deal.deal.dcaChase?.levels.some(
+          (l) => l.orderId === order.clientOrderId,
+        ) ||
+          !!deal.deal.dcaChaseParts?.includes(order.clientOrderId))
+      )
+    }
+
+    /**
+     * Does this FILLED / CANCELED row count as a DCA level (or base order)
+     * filled? Bybit counts any row that executed something (its market orders
+     * end CANCELED); elsewhere a FILLED row. A DCA chase order is a part until
+     * it is known to complete its level (spec 408 §4.2): its id is put in
+     * `dcaChaseParts` before it is sent and taken out only when it fills in
+     * full, so a level counts once, on its last piece — whatever cancel,
+     * reload or venue report books the pieces before it.
+     */
+    countsAsLevelFill(
+      deal: { dcaChaseParts?: string[] },
+      o: { clientOrderId: string; status: string; executedQty: string },
+    ) {
+      if ((deal.dcaChaseParts ?? []).includes(o.clientOrderId)) {
+        return false
+      }
+      return this.data?.exchange === ExchangeEnum.bybit
+        ? (o.status === 'FILLED' || o.status === 'CANCELED') &&
+            +o.executedQty !== 0
+        : o.status === 'FILLED'
+    }
+
+    /** A chase order that filled in full completes its level (spec 408). */
+    private isFullChaseFill(o: { executedQty?: string; origQty?: string }) {
+      const executed = +(o.executedQty ?? 0)
+      const ordered = +(o.origQty ?? 0)
+      return (
+        !(executed > 0) || !(ordered > 0) || executed >= ordered * (1 - 1e-9)
+      )
+    }
+
+    /**
+     * Take a chase order out of `dcaChaseParts`: it completed its level, so it
+     * is the row the level counts on. In memory at once (the level count reads
+     * the live deal), then saved.
+     */
+    private unmarkDcaChasePart(dealId: string, id: string) {
+      const live = this.getDeal(dealId)
+      const prev: string[] = live?.deal.dcaChaseParts ?? []
+      if (!live || !prev.includes(id)) {
+        return
+      }
+      const parts = prev.filter((p) => p !== id)
+      live.deal.dcaChaseParts = parts
+      void this.saveDeal(live, { dcaChaseParts: parts })
+    }
+
+    /**
+     * The end of a chase order, from whichever path learned it first (the
+     * fill, the re-price cancel, a load): in full, it completes its level and
+     * becomes the counted row; in part, the level keeps the rest to buy and
+     * the order stays a part. Returns what is left of the level, or undefined
+     * if the order is not this deal's current chase order.
+     */
+    private finishDcaChaseOrder(
+      dealId: string,
+      order: { clientOrderId: string; executedQty?: string; origQty?: string },
+      full = this.isFullChaseFill(order),
+    ): number | undefined {
+      const chase = this.getDeal(dealId)?.deal.dcaChase
+      const lv = chase?.levels.find((l) => l.orderId === order.clientOrderId)
+      if (full) {
+        this.unmarkDcaChasePart(dealId, order.clientOrderId)
+      }
+      if (!lv) {
+        return undefined
+      }
+      lv.orderId = undefined
+      lv.remaining = full
+        ? 0
+        : Math.max(0, +(lv.remaining - (+(order.executedQty ?? 0) || 0)).toFixed(12))
+      return lv.remaining
+    }
+
+    private async saveDcaChase(
+      deal: FullDeal<ExcludeDoc<Deal>>,
+      chase: DcaChase | undefined,
+    ) {
+      const live = this.getDeal(`${deal.deal._id}`) ?? deal
+      live.deal.dcaChase = chase
+      // The same object stays on the live deal, so the fill path and the
+      // chase step read and change one state.
+      await this.saveDeal(live, { dcaChase: chase })
+    }
+
+    private armDcaChase(dealId: string, ms: number) {
+      this.dcaChaseTimers ??= new Map()
+      const t = this.dcaChaseTimers.get(dealId)
+      if (t) {
+        clearTimeout(t)
+      }
+      this.dcaChaseTimers.set(
+        dealId,
+        setTimeout(() => void this.tickDcaChase(dealId), Math.max(0, ms)),
+      )
+    }
+
+    private stopDcaChaseTimer(dealId: string) {
+      const t = this.dcaChaseTimers?.get(dealId)
+      if (t) {
+        clearTimeout(t)
+      }
+      this.dcaChaseTimers?.delete(dealId)
+    }
+
+    /** End a deal's DCA chase and drop its state. */
+    async clearDcaChase(dealId: string, why: string) {
+      this.stopDcaChaseTimer(dealId)
+      const deal = this.getDeal(dealId)
+      if (!deal?.deal.dcaChase) {
+        return
+      }
+      this.handleLog(`Deal ${dealId}: DCA chase ended: ${why}`)
+      if (deal.deal.status === DCADealStatusEnum.open) {
+        await this.saveDcaChase(deal, undefined)
+      } else {
+        deal.deal.dcaChase = undefined
+      }
+    }
+
+    /**
+     * One chase step: settle every resting chase order (cancel it; book a
+     * part that filled), then re-place the rest at the top of the book, or —
+     * once `timeoutSec` has passed — send the rest at market. The next step is
+     * never later than the timeout, so a chase order never outlives it.
+     */
+    async tickDcaChase(dealId: string) {
+      this.dcaChaseTimers?.delete(dealId)
+      if (this.dcaChaseBusy?.has(dealId)) {
+        return
+      }
+      ;(this.dcaChaseBusy ??= new Set()).add(dealId)
+      try {
+        const deal = this.getDeal(dealId)
+        const chase = deal?.deal.dcaChase
+        if (!deal || !chase) {
+          this.stopDcaChaseTimer(dealId)
+          return
+        }
+        if (deal.deal.status !== DCADealStatusEnum.open) {
+          // The close path cancels the deal's orders; one still resting here
+          // (the close raced this step) is cancelled, and nothing is sent.
+          for (const lv of chase.levels) {
+            const row = lv.orderId ? this.getOrderFromMap(lv.orderId) : undefined
+            if (row && (row.status === 'NEW' || row.status === 'PARTIALLY_FILLED')) {
+              await this.cancelOrderOnExchange(row)
+            }
+          }
+          await this.clearDcaChase(dealId, 'the deal is no longer open')
+          return
+        }
+        let unconfirmed = false
+        for (const lv of chase.levels) {
+          if (!lv.orderId) {
+            continue
+          }
+          const left = await this.settleDcaChaseOrder(deal, lv)
+          if (left === null) {
+            unconfirmed = true
+            continue
+          }
+          lv.remaining = left
+          lv.orderId = undefined
+        }
+        await this.saveDcaChase(deal, chase)
+        if (chase.levels.every((l) => l.remaining <= 0 && !l.orderId)) {
+          await this.clearDcaChase(dealId, 'every level filled')
+          return
+        }
+        const live = this.getDeal(dealId)
+        if (!live || live.deal.status !== DCADealStatusEnum.open) {
+          await this.clearDcaChase(dealId, 'the deal is no longer open')
+          return
+        }
+        const timeoutMs = chase.timeoutSec * 1000
+        const elapsed = Date.now() - chase.startedAt
+        const timedOut = elapsed >= timeoutMs
+        if (timedOut) {
+          for (const lv of chase.levels) {
+            if (lv.orderId || lv.remaining <= 0) {
+              continue
+            }
+            this.handleLog(
+              `Deal ${dealId}: DCA level ${lv.level} chase timed out after ${chase.timeoutSec}s; sending ${lv.remaining} at market`,
+            )
+            await this.sendDcaChaseOrder(live, chase, lv, 'MARKET')
+            if (!lv.orderId) {
+              // Not sent (refused): what was left is reported, not retried.
+              lv.remaining = 0
+            }
+          }
+          await this.saveDcaChase(live, chase)
+          if (unconfirmed || chase.levels.some((l) => l.orderId)) {
+            // A cancel the venue did not confirm, or a market order not
+            // answered as filled yet: settle it before the chase ends.
+            this.armDcaChase(dealId, 5_000)
+            return
+          }
+          await this.clearDcaChase(dealId, 'the rest was sent at market')
+          return
+        }
+        const symbol = live.deal.symbol.symbol
+        const side: 'BUY' | 'SELL' = this.isLong ? 'BUY' : 'SELL'
+        const last = this.getLastStreamData(symbol)?.price || chase.firePrice
+        const limit = clampChasePrice({
+          price: await this.chasePrice(symbol, side, last),
+          triggerPrice: chase.firePrice,
+          maxChasePerc: chase.maxChasePerc,
+          side,
+        })
+        for (const lv of chase.levels) {
+          if (lv.orderId || lv.remaining <= 0) {
+            continue
+          }
+          await this.sendDcaChaseOrder(live, chase, lv, 'LIMIT', limit)
+        }
+        await this.saveDcaChase(live, chase)
+        if (chase.levels.every((l) => l.remaining <= 0)) {
+          await this.clearDcaChase(dealId, 'every level filled')
+          return
+        }
+        this.armDcaChase(
+          dealId,
+          unconfirmed
+            ? Math.min(5_000, timeoutMs - elapsed)
+            : Math.min(chase.repriceSec * 1000, timeoutMs - elapsed),
+        )
+      } finally {
+        this.dcaChaseBusy?.delete(dealId)
+      }
+    }
+
+    /**
+     * Take a resting chase order off the book. Returns what is left to buy for
+     * the level, or null when the venue did not confirm the cancel (the order
+     * may still rest: sending again could fill it twice).
+     */
+    private async settleDcaChaseOrder(
+      deal: FullDeal<ExcludeDoc<Deal>>,
+      lv: DcaChaseLevel,
+    ): Promise<number | null> {
+      const dealId = `${deal.deal._id}`
+      const id = lv.orderId as string
+      let row = this.getOrderFromMap(id)
+      if (!row || row.status === 'CANCELED' || row.status === 'EXPIRED') {
+        // Off the book without this cancel: filled, or ended on the venue
+        // (or by a reload's cancel of the whole book).
+        const stored = row ?? (await this.findOwnOrder(id))
+        if (!stored) {
+          if (this.processedFilled.get(dealId)?.has(id)) {
+            this.finishDcaChaseOrder(dealId, { clientOrderId: id }, true)
+            return 0
+          }
+          // Never reached the venue.
+          return lv.remaining
+        }
+        if (stored.status === 'FILLED' && this.isFullChaseFill(stored)) {
+          return this.finishDcaChaseOrder(dealId, stored, true) ?? 0
+        }
+        // Ended in part without this cancel. Its part is booked by the path
+        // that reported it (the fill path for a cancel that promoted it, the
+        // venue-cancel booking of spec 216, or the load check for fills not
+        // booked) — never here, which cannot tell whether that already
+        // happened before a restart. It stays a part.
+        await this.markDcaChasePart(deal, id)
+        return this.finishDcaChaseOrder(dealId, stored, false) ?? lv.remaining
+      }
+      if (row.status === 'FILLED') {
+        // Reported filled, booked by the fill path.
+        return (
+          this.finishDcaChaseOrder(dealId, row, this.isFullChaseFill(row)) ?? 0
+        )
+      }
+      const cancelled = await this.cancelOrderOnExchange(row, true, true, false)
+      if (!cancelled) {
+        return null
+      }
+      row = { ...row, ...cancelled }
+      const executed = +(row.executedQty ?? 0) || 0
+      const eps = lv.remaining * 1e-9
+      if (
+        (cancelled.status === 'FILLED' && this.isFullChaseFill(row)) ||
+        executed >= lv.remaining - eps
+      ) {
+        // Filled before the cancel landed: the level is done, and this is the
+        // row it counts on — taken out of the parts before it is booked.
+        this.finishDcaChaseOrder(dealId, row, true)
+        if (!this.processedFilled.get(dealId)?.has(id)) {
+          void this.handleUnknownOrder({ ...row, status: 'FILLED' })
+        }
+        return 0
+      }
+      if (executed > 0) {
+        this.handleLog(
+          `Deal ${dealId}: DCA level ${lv.level} chase order ${id} filled ${executed} of ${row.origQty} before its re-price; booking the part`,
+        )
+        await this.bookDcaChasePart(deal, row)
+      }
+      return this.finishDcaChaseOrder(dealId, row, false) ?? lv.remaining
+    }
+
+    /**
+     * Book the part of a chase order this process cancelled (its own cancel:
+     * nothing else books it), once (`processedFilled`), as a part: it stays
+     * in `dcaChaseParts`, so it moves the deal's balances and average but is
+     * not counted as a DCA level.
+     */
+    private async bookDcaChasePart(deal: FullDeal<ExcludeDoc<Deal>>, row: Order) {
+      const dealId = `${deal.deal._id}`
+      const id = row.clientOrderId
+      await this.markDcaChasePart(deal, id)
+      if (
+        !(+row.executedQty > 0) ||
+        this.processedFilled.get(dealId)?.has(id)
+      ) {
+        return
+      }
+      this.processedFilled.set(
+        dealId,
+        (this.processedFilled.get(dealId) ?? new Set<string>()).add(id),
+      )
+      this.ordersInBetweenUpdates.add(id)
+      await this.updateDeal(this.botId, row)
+    }
+
+    private async markDcaChasePart(deal: FullDeal<ExcludeDoc<Deal>>, id: string) {
+      const live = this.getDeal(`${deal.deal._id}`) ?? deal
+      const prev: string[] = live.deal.dcaChaseParts ?? []
+      if (prev.includes(id)) {
+        return
+      }
+      const parts = [...prev, id]
+      live.deal.dcaChaseParts = parts
+      await this.saveDeal(live, { dcaChaseParts: parts })
+    }
+
+    /**
+     * Send what is left of a chased level: a limit at `price`, or at market.
+     * A fresh client order id each time; the id is saved before the send.
+     */
+    private async sendDcaChaseOrder(
+      deal: FullDeal<ExcludeDoc<Deal>>,
+      chase: DcaChase,
+      lv: DcaChaseLevel,
+      type: 'LIMIT' | 'MARKET',
+      price?: number,
+    ) {
+      const dealId = `${deal.deal._id}`
+      const symbol = deal.deal.symbol.symbol
+      const ed = await this.getExchangeInfo(symbol)
+      if (!ed) {
+        return
+      }
+      const precision = await this.baseAssetPrecision(ed.pair)
+      let qty = this.math.round(lv.remaining, precision, true)
+      const at =
+        price ?? this.getLastStreamData(symbol)?.price ?? chase.firePrice
+      if (
+        !(qty > 0) ||
+        qty < ed.baseAsset.minAmount ||
+        qty * at < ed.quoteAsset.minAmount
+      ) {
+        // A rest below the exchange minimum cannot rest as a limit. Bought at
+        // market, raised to the minimum (as an indicator DCA order is), so the
+        // level completes with a filled order and is never trailed again.
+        qty = Math.max(
+          ed.baseAsset.minAmount,
+          this.math.round(ed.quoteAsset.minAmount / at, precision, false, true),
+        )
+        this.handleLog(
+          `Deal ${dealId}: DCA level ${lv.level} has ${lv.remaining} left, below the exchange minimum; buying ${qty} at market`,
+        )
+        type = 'MARKET'
+        price = undefined
+      }
+      const grid: Grid = {
+        ...lv.grid,
+        qty,
+        price:
+          type === 'LIMIT' && price
+            ? this.math.round(price, ed.priceAssetPrecision)
+            : lv.grid.price,
+        newClientOrderId: this.getOrderId(this.combo ? 'CMB-RO' : 'D-RO'),
+      }
+      const prepared = this.convertGridToOrder(
+        grid,
+        {
+          dealId,
+          type,
+          positionSide: this.hedge
+            ? this.isLong
+              ? PositionSide.LONG
+              : PositionSide.SHORT
+            : PositionSide.BOTH,
+        },
+        ed,
+      )
+      if (!prepared) {
+        return
+      }
+      // The level's own price, as a DCA order by market carries it: the fill
+      // price against it re-anchors the ladder the same way.
+      prepared.origPrice = `${lv.grid.price}`
+      // A part until it is known to complete its level: marked in the same
+      // save that records the order, before it is sent.
+      lv.orderId = prepared.clientOrderId
+      const live = this.getDeal(dealId) ?? deal
+      const parts = [
+        ...((live.deal.dcaChaseParts ?? []) as string[]),
+        prepared.clientOrderId,
+      ]
+      live.deal.dcaChaseParts = parts
+      live.deal.dcaChase = chase
+      await this.saveDeal(live, { dcaChase: chase, dcaChaseParts: parts })
+      const result = await this.sendOrderToExchange(prepared, true)
+      if (typeof result === 'string') {
+        lv.orderId = undefined
+        const setError = this.needToSendOrder(prepared)
+        this.handleOrderErrors(
+          result,
+          prepared,
+          'limitOrders()',
+          `Send new order request ${prepared.clientOrderId}, qty ${prepared.origQty}, price ${prepared.price}, side ${prepared.side}`,
+          setError,
+          setError,
+        )
+        return
+      }
+      if (!result) {
+        lv.orderId = undefined
+        return
+      }
+      this.handleLog(
+        `Deal ${dealId}: DCA level ${lv.level} ${type === 'LIMIT' ? `chase limit ${prepared.price}` : 'remainder at market'}, qty ${qty} (${prepared.clientOrderId})`,
+      )
+      if (result.status === 'FILLED') {
+        // Settled here before the fill is booked, so the level counts on it.
+        this.finishDcaChaseOrder(dealId, result)
+        this.processFilledOrder(result)
+      }
+    }
+
+    /**
+     * A chase order reported FILLED (a fill, or a cancel that promoted a part
+     * fill). Runs before the fill is booked: a full fill completes its level
+     * and is taken out of the parts first, so the level count includes it; a
+     * promoted part stays a part and the rest of the level goes on.
+     */
+    onDcaChaseFilled(dealId: string, order: Order) {
+      const deal = this.getDeal(dealId)
+      const chase = deal?.deal.dcaChase
+      const full = this.isFullChaseFill(order)
+      const left = this.finishDcaChaseOrder(dealId, order, full)
+      if (!deal || !chase || left === undefined) {
+        return
+      }
+      if (chase.levels.every((l) => l.remaining <= 0 && !l.orderId)) {
+        void this.clearDcaChase(dealId, 'every level filled')
+        return
+      }
+      void this.saveDcaChase(deal, chase)
+      if (!full && !this.dcaChaseTimers?.has(dealId)) {
+        this.armDcaChase(dealId, 1_000)
+      }
+    }
+
+    /**
+     * Spec 408 §4.2 restart: a chase is not resumed. Its resting orders are
+     * cancelled (parts booked) and what is left goes at market at once.
+     */
+    async restoreDcaChase(deal: FullDeal<ExcludeDoc<Deal>>) {
+      const chase = deal.deal.dcaChase
+      if (!chase) {
+        return
+      }
+      const dealId = `${deal.deal._id}`
+      this.handleLog(
+        `Deal ${dealId}: DCA chase of levels [${chase.levels.map((l) => l.level).join(', ')}] found on load; sending what is left at market`,
+      )
+      chase.startedAt = 0
+      await this.tickDcaChase(dealId)
+    }
+
+    /**
+     * Spec 408 §5 — a trailing reduce funds that fired with
+     * `execution.mode: 'chase'`: the reduction is sent as a chasing limit on
+     * the closing side (a sell for a long, a buy for a short) at the top of the
+     * book, through `reduceDealFunds` like any reduce (the take profits are
+     * pulled and re-placed for the remaining position the same way), re-priced
+     * every `repriceSec` (10), never past `maxChasePerc` from the fire price,
+     * and the rest at market after `timeoutSec` (35). Parts are booked once by
+     * the reduce fill path; it never sends more than was asked. Saved on the
+     * deal (`reduceChase`); a restart sends the rest at market.
+     */
+    async startReduceChase(
+      deal: FullDeal<ExcludeDoc<Deal>>,
+      settings: AddFundsSettings,
+    ) {
+      const dealId = `${deal.deal._id}`
+      const symbol = deal.deal.symbol.symbol
+      const price = await this.getLatestPrice(symbol)
+      const ed = await this.getExchangeInfo(symbol)
+      if (!price || !ed) {
+        return this.handleErrors(`Cannot get price`, '')
+      }
+      const precision = await this.baseAssetPrecision(symbol)
+      const raw =
+        settings.type === AddFundsTypeEnum.perc
+          ? (await this.percentFundsBasis(deal.deal)) * (+settings.qty / 100)
+          : settings.asset === OrderSizeTypeEnum.base
+            ? +settings.qty
+            : +settings.qty / price
+      const qty = this.math.round(raw, precision)
+      if (!(qty > 0) || !Number.isFinite(qty)) {
+        return this.handleErrors(`Reduce funds order qty is 0`, '', '', false)
+      }
+      const e = settings.execution as OrderExecution
+      const existing = deal.deal.reduceChase
+      if (existing) {
+        // A second trailing reduce while one chases: one order, both sizes.
+        existing.qty = +(existing.qty + qty).toFixed(12)
+        existing.remaining = +(existing.remaining + qty).toFixed(12)
+        this.handleLog(
+          `Deal ${dealId}: reduce funds ${qty} joins the running chase (${existing.remaining} to reduce)`,
+        )
+        await this.saveReduceChase(deal, existing)
+        return
+      }
+      const chase: ReduceChase = {
+        firePrice: price,
+        startedAt: Date.now(),
+        repriceSec: e.repriceSec || 10,
+        timeoutSec: e.timeoutSec || 35,
+        maxChasePerc: e.maxChasePerc ?? 0,
+        qty,
+        remaining: qty,
+      }
+      this.handleLog(
+        `Deal ${dealId}: reduce funds ${qty} by chasing limit, re-priced every ${chase.repriceSec}s${chase.maxChasePerc > 0 ? `, at most ${chase.maxChasePerc}% from ${price}` : ''}, the rest at market after ${chase.timeoutSec}s`,
+      )
+      await this.saveReduceChase(deal, chase)
+      // Deferred: the caller holds this deal's reduce-funds lock, which every
+      // order of the chase takes again.
+      this.armReduceChase(dealId, 0)
+    }
+
+    private async saveReduceChase(
+      deal: FullDeal<ExcludeDoc<Deal>>,
+      chase: ReduceChase | undefined,
+    ) {
+      const live = this.getDeal(`${deal.deal._id}`) ?? deal
+      live.deal.reduceChase = chase
+      await this.saveDeal(live, { reduceChase: chase })
+    }
+
+    private armReduceChase(dealId: string, ms: number) {
+      this.reduceChaseTimers ??= new Map()
+      const t = this.reduceChaseTimers.get(dealId)
+      if (t) {
+        clearTimeout(t)
+      }
+      this.reduceChaseTimers.set(
+        dealId,
+        setTimeout(() => void this.tickReduceChase(dealId), Math.max(0, ms)),
+      )
+    }
+
+    private stopReduceChaseTimer(dealId: string) {
+      const t = this.reduceChaseTimers?.get(dealId)
+      if (t) {
+        clearTimeout(t)
+      }
+      this.reduceChaseTimers?.delete(dealId)
+    }
+
+    async clearReduceChase(dealId: string, why: string) {
+      this.stopReduceChaseTimer(dealId)
+      const deal = this.getDeal(dealId)
+      if (!deal?.deal.reduceChase) {
+        return
+      }
+      this.handleLog(`Deal ${dealId}: reduce funds chase ended: ${why}`)
+      if (deal.deal.status === DCADealStatusEnum.open) {
+        await this.saveReduceChase(deal, undefined)
+      } else {
+        deal.deal.reduceChase = undefined
+      }
+    }
+
+    /** One step of a reduce chase: settle the resting order, then re-place
+     * the rest at the book or, past the timeout, send it at market. */
+    async tickReduceChase(dealId: string) {
+      this.reduceChaseTimers?.delete(dealId)
+      if (this.reduceChaseBusy?.has(dealId)) {
+        return
+      }
+      ;(this.reduceChaseBusy ??= new Set()).add(dealId)
+      try {
+        const deal = this.getDeal(dealId)
+        const chase = deal?.deal.reduceChase
+        if (!deal || !chase) {
+          this.stopReduceChaseTimer(dealId)
+          return
+        }
+        if (deal.deal.status !== DCADealStatusEnum.open) {
+          // Closed (take profit, stop loss, a manual close): the close path
+          // cancels the deal's orders; one still resting is cancelled here,
+          // and nothing more is sent.
+          const row = chase.orderId ? this.getOrderFromMap(chase.orderId) : undefined
+          if (row && (row.status === 'NEW' || row.status === 'PARTIALLY_FILLED')) {
+            await this.cancelOrderOnExchange(row)
+          }
+          await this.clearReduceChase(dealId, 'the deal is no longer open')
+          return
+        }
+        const eps = chase.qty * 1e-9
+        if (chase.orderId) {
+          const left = await this.settleReduceChaseOrder(deal, chase)
+          if (left === null) {
+            this.armReduceChase(dealId, 5_000)
+            return
+          }
+          chase.remaining = left
+          chase.orderId = undefined
+          chase.fundsId = undefined
+          await this.saveReduceChase(deal, chase)
+        }
+        if (chase.remaining <= eps) {
+          await this.clearReduceChase(dealId, 'reduced in full')
+          return
+        }
+        const live = this.getDeal(dealId)
+        if (!live || live.deal.status !== DCADealStatusEnum.open) {
+          await this.clearReduceChase(dealId, 'the deal is no longer open')
+          return
+        }
+        const timeoutMs = chase.timeoutSec * 1000
+        const elapsed = Date.now() - chase.startedAt
+        if (elapsed >= timeoutMs) {
+          this.handleLog(
+            `Deal ${dealId}: reduce funds chase timed out after ${chase.timeoutSec}s; reducing ${chase.remaining} at market`,
+          )
+          const sent = await this.sendReduceChaseOrder(live, chase)
+          if (sent && chase.orderId) {
+            // Not answered as filled yet: settle it before the chase ends.
+            this.armReduceChase(dealId, 5_000)
+            return
+          }
+          await this.clearReduceChase(
+            dealId,
+            sent ? 'the rest was reduced at market' : 'the rest was not accepted',
+          )
+          return
+        }
+        const symbol = live.deal.symbol.symbol
+        const side: 'BUY' | 'SELL' = this.isLong ? 'SELL' : 'BUY'
+        const last = this.getLastStreamData(symbol)?.price || chase.firePrice
+        const limit = clampChasePrice({
+          price: await this.chasePrice(symbol, side, last),
+          triggerPrice: chase.firePrice,
+          maxChasePerc: chase.maxChasePerc,
+          side,
+        })
+        const sent = await this.sendReduceChaseOrder(live, chase, limit)
+        if (!sent) {
+          await this.clearReduceChase(dealId, 'the order was not accepted')
+          return
+        }
+        if (!chase.orderId && chase.remaining <= eps) {
+          await this.clearReduceChase(dealId, 'reduced in full')
+          return
+        }
+        this.armReduceChase(
+          dealId,
+          Math.min(chase.repriceSec * 1000, timeoutMs - elapsed),
+        )
+      } finally {
+        this.reduceChaseBusy?.delete(dealId)
+      }
+    }
+
+    /**
+     * Send what is left of a reduce chase through `reduceDealFunds`: a limit
+     * at `limit`, or at market. Its `reduceFundsId` is chosen and saved first.
+     * False when no order went out.
+     */
+    private async sendReduceChaseOrder(
+      deal: FullDeal<ExcludeDoc<Deal>>,
+      chase: ReduceChase,
+      limit?: number,
+    ): Promise<boolean> {
+      const dealId = `${deal.deal._id}`
+      const fundsId = v4()
+      chase.fundsId = fundsId
+      await this.saveReduceChase(deal, chase)
+      this.lastReduceOrderId?.delete(dealId)
+      await this.reduceDealFunds(this.botId, dealId, {
+        qty: `${chase.remaining}`,
+        asset: OrderSizeTypeEnum.base,
+        type: AddFundsTypeEnum.fixed,
+        useLimitPrice: !!limit,
+        ...(limit ? { limitPrice: `${limit}` } : {}),
+        slice: true,
+        fundsId,
+      })
+      const id = this.lastReduceOrderId?.get(dealId)
+      if (chase.fundsId !== fundsId) {
+        // Filled inside the send: the fill path already counted it.
+        return true
+      }
+      const current = this.getDeal(dealId)
+      if (!current || current.deal.status !== DCADealStatusEnum.open) {
+        // The reduce covered the whole position and closed the deal.
+        return true
+      }
+      if (!id || this.sliceNotPlaced(dealId, id)) {
+        chase.fundsId = undefined
+        await this.saveReduceChase(current, chase)
+        return false
+      }
+      chase.orderId = id
+      await this.saveReduceChase(current, chase)
+      this.handleLog(
+        `Deal ${dealId}: reduce funds chase ${limit ? `limit ${limit}` : 'at market'}, qty ${chase.remaining} (${id})`,
+      )
+      return true
+    }
+
+    /**
+     * Take the resting reduce order off the book. Returns what is left to
+     * reduce, or null when the venue did not confirm the cancel. Parts are
+     * booked by the reduce fill path (a cancel that reports a fill is sent
+     * there, once); a cancel with nothing filled drops the pending entry and
+     * the take profit is re-sized for the position.
+     */
+    private async settleReduceChaseOrder(
+      deal: FullDeal<ExcludeDoc<Deal>>,
+      chase: ReduceChase,
+    ): Promise<number | null> {
+      const dealId = `${deal.deal._id}`
+      const id = chase.orderId as string
+      const row = this.getOrderFromMap(id)
+      // Measured from the rest before this order, whatever the fill path
+      // (run from a cancel below) does to the live state meanwhile.
+      const before = chase.remaining
+      const left = (executed: number) =>
+        Math.max(0, +(before - executed).toFixed(12))
+      if (!row || row.status === 'CANCELED' || row.status === 'EXPIRED') {
+        // Ended without this cancel (the venue, or a reload's cancel of the
+        // book). Its pending entry is the record that survives a restart:
+        // booking a reduce fill takes it off, so while it stands the order is
+        // not booked yet — book what executed, or drop the entry.
+        const stored = row ?? (await this.findOwnOrder(id))
+        if (!stored) {
+          return this.processedFilled.get(dealId)?.has(id) ? 0 : chase.remaining
+        }
+        const executed = +(stored.executedQty ?? 0) || 0
+        const pending = (
+          this.getDeal(dealId)?.deal.pendingReduceFunds ?? []
+        ).some((r) => r.id === (stored.reduceFundsId ?? chase.fundsId))
+        if (pending) {
+          if (executed > 0) {
+            this.processedFilled.set(
+              dealId,
+              (this.processedFilled.get(dealId) ?? new Set<string>()).add(id),
+            )
+            await this.updateDeal(this.botId, stored)
+          } else {
+            await this.dropCanceledReduceFunds(stored)
+          }
+        }
+        return left(executed)
+      }
+      if (row.status === 'FILLED') {
+        return left(+(row.executedQty ?? row.origQty) || 0)
+      }
+      const cancelled = await this.cancelOrderOnExchange(row)
+      if (!cancelled) {
+        return null
+      }
+      const merged: Order = { ...row, ...cancelled }
+      const executed = +(merged.executedQty ?? 0) || 0
+      if (merged.status === 'FILLED') {
+        // Filled, or a part the cancel reported: booked by the fill path.
+        if (!this.processedFilled.get(dealId)?.has(id)) {
+          void this.handleUnknownOrder(merged)
+        }
+        return left(executed)
+      }
+      if (executed > 0) {
+        // A part the cancel did not promote: book it as the venue-cancel
+        // path would.
+        await this.updateDeal(this.botId, merged)
+        return left(executed)
+      }
+      // Nothing filled: its pending entry goes, the take profit is re-placed.
+      await this.dropCanceledReduceFunds(merged)
+      return chase.remaining
+    }
+
+    /**
+     * A reduce chase order filled (or a cancel promoted its part). Matched on
+     * its `reduceFundsId`, known before the send, so an order that fills
+     * inside the send is counted too.
+     */
+    onReduceChaseFilled(dealId: string, order: Order) {
+      const deal = this.getDeal(dealId)
+      const chase = deal?.deal.reduceChase
+      if (
+        !deal ||
+        !chase ||
+        !(
+          (chase.fundsId && order.reduceFundsId === chase.fundsId) ||
+          (chase.orderId && chase.orderId === order.clientOrderId)
+        )
+      ) {
+        return
+      }
+      const executed = +(order.executedQty ?? order.origQty) || 0
+      chase.remaining = Math.max(0, +(chase.remaining - executed).toFixed(12))
+      chase.orderId = undefined
+      chase.fundsId = undefined
+      if (chase.remaining <= chase.qty * 1e-9) {
+        void this.clearReduceChase(dealId, 'reduced in full')
+        return
+      }
+      void this.saveReduceChase(deal, chase)
+      if (!this.reduceChaseTimers?.has(dealId)) {
+        this.armReduceChase(dealId, 1_000)
+      }
+    }
+
+    /** Spec 408 §5 restart: not resumed; settled, the rest at market. */
+    async restoreReduceChase(deal: FullDeal<ExcludeDoc<Deal>>) {
+      const chase = deal.deal.reduceChase
+      if (!chase) {
+        return
+      }
+      this.handleLog(
+        `Deal ${deal.deal._id}: reduce funds chase (${chase.remaining} left) found on load; reducing the rest at market`,
+      )
+      chase.startedAt = 0
+      await this.tickReduceChase(`${deal.deal._id}`)
+    }
+
+    /**
+     * Spec 408 — on load: drop trailing entries a stopped bot or a removed
+     * pair left behind (§10.3), and apply a switch of `dcaExecution.trail`
+     * on the open deals: on cancels the DCA orders resting on the exchange
+     * (those levels follow the trail), off drops the wait (the ladder is
+     * placed as usual). A running bot resumes its trails from the stored best.
+     */
+    async restoreTrailState() {
+      const pairs = this.data?.settings.pair ?? []
+      if (this.data?.status === BotStatusEnum.closed) {
+        this.dropAllTrailEntries('the bot is stopped')
+      } else {
+        for (const e of this.data?.trailEntries ?? []) {
+          if (!pairs.includes(e.symbol)) {
+            this.dropTrailEntry(e.symbol, 'the pair was removed from the bot')
+          }
+        }
+        const settings = await this.getAggregatedSettings()
+        if ((this.data?.trailEntries ?? []).length && !this.entryTrailOn(settings)) {
+          this.dropAllTrailEntries('trailing for the base order was switched off')
+        }
+      }
+      if (this.combo) {
+        return
+      }
+      for (const d of this.getOpenDeals()) {
+        if (d.deal.status !== DCADealStatusEnum.open) {
+          continue
+        }
+        if (d.deal.dcaChase) {
+          await this.restoreDcaChase(d)
+        }
+        if (d.deal.reduceChase) {
+          await this.restoreReduceChase(d)
+        }
+        const settings = await this.getAggregatedSettings(d.deal)
+        if (!this.dcaTrailOn(settings)) {
+          if (d.deal.dcaTrail) {
+            await this.clearDcaTrail(d, 'trailing for DCA orders was switched off')
+          }
+          continue
+        }
+        if (d.deal.action === ActionsEnum.useOppositeBalance) {
+          continue
+        }
+        const resting = this.getOrdersByStatusAndDealId({
+          dealId: `${d.deal._id}`,
+          status: ['NEW', 'PARTIALLY_FILLED'],
+        }).filter(
+          (o) =>
+            o.typeOrder === TypeOrderEnum.dealRegular &&
+            !o.addFundsId &&
+            !this.isDcaChaseOrder(o),
+        )
+        if (resting.length) {
+          this.handleLog(
+            `Deal ${d.deal._id}: trailing DCA orders on; cancelling ${resting.length} DCA orders resting on the exchange`,
+          )
+          for (const o of resting) {
+            await this.cancelOrderOnExchange(o)
+          }
+        }
+      }
+      this.indexDcaTrailDeals()
+    }
+
     /** Watch a deal's funds triggers, or stop watching when it has none. */
     setDealForFundsTriggers(deal: FullDeal<ExcludeDoc<Deal>>) {
       const triggers = deal.deal.fundsTriggers ?? []
@@ -37920,8 +39699,12 @@ function createDCABotHelper<
       settings: AddFundsSettings,
     ): Promise<boolean> {
       const symbol = deal.deal.symbol.symbol
+      // Spec 408 §5: a trailing add / reduce waits here too — from now when
+      // it has no trigger price, else from when price reaches it.
+      const trailOn = isTrailOn(settings.execution)
+      const hasPrice = !!settings.triggerPrice
       let triggerPrice = +(settings.triggerPrice ?? 0)
-      if (!Number.isFinite(triggerPrice) || triggerPrice <= 0) {
+      if (hasPrice && (!Number.isFinite(triggerPrice) || triggerPrice <= 0)) {
         this.handleErrors(
           `${kind === 'add' ? 'Add' : 'Reduce'} funds trigger price must be greater than zero`,
           '',
@@ -37945,18 +39728,35 @@ function createDCABotHelper<
         )
         return true
       }
-      if (current === triggerPrice) {
+      if (!trailOn && current === triggerPrice) {
         return false
       }
       const { triggerPrice: _t, ...rest } = settings
+      const now = +new Date()
+      let trail: FundsTriggerTrail | undefined
+      if (trailOn) {
+        const perc = trailPercOf(settings.execution)
+        const startNow = !hasPrice || current === triggerPrice
+        trail = {
+          perc,
+          expireMin: +(settings.execution?.trailExpireMin ?? 0) || 0,
+          onExpire: trailOnExpireOf(settings.execution),
+          startedAt: startNow ? now : 0,
+          best: startNow ? current : 0,
+          trigger: startNow
+            ? trailTrigger(fundsTrailSide(kind, this.isLong), current, perc)
+            : 0,
+        }
+      }
       const trigger: FundsTrigger = {
         id: v4(),
         kind,
-        triggerPrice,
+        triggerPrice: hasPrice ? triggerPrice : 0,
         // Fixed now: the side of the current price the trigger sits on.
-        direction: triggerPrice < current ? 'down' : 'up',
-        createdAt: +new Date(),
+        direction: hasPrice && triggerPrice >= current ? 'up' : 'down',
+        createdAt: now,
         settings: rest,
+        ...(trail ? { trail } : {}),
       }
       const live = this.getDeal(`${deal.deal._id}`) ?? deal
       const fundsTriggers = [...(live.deal.fundsTriggers ?? []), trigger]
@@ -37964,9 +39764,167 @@ function createDCABotHelper<
       await this.saveDeal(live, { fundsTriggers })
       this.setDealForFundsTriggers(this.getDeal(`${deal.deal._id}`) ?? live)
       this.handleLog(
-        `Deal ${deal.deal._id}: ${kind} funds waits for price ${trigger.direction === 'down' ? '<=' : '>='} ${triggerPrice} (now ${current})`,
+        trail?.startedAt
+          ? `Deal ${deal.deal._id}: trailing ${kind} funds started at ${current}, sends when price turns back ${trail.perc}% (trigger ${trail.trigger})`
+          : `Deal ${deal.deal._id}: ${trail ? 'trailing ' : ''}${kind} funds waits for price ${trigger.direction === 'down' ? '<=' : '>='} ${triggerPrice} (now ${current})`,
       )
       return true
+    }
+
+    /** Spec 408 §5: replace one trigger's trail state and persist it. */
+    async updateFundsTriggerTrail(
+      dealId: string,
+      triggerId: string,
+      trail: FundsTriggerTrail,
+    ) {
+      const deal = this.getDeal(dealId)
+      if (!deal) {
+        return
+      }
+      const fundsTriggers = (deal.deal.fundsTriggers ?? []).map((t) =>
+        t.id === triggerId ? { ...t, trail } : t,
+      )
+      deal.deal.fundsTriggers = fundsTriggers
+      await this.saveDeal(deal, { fundsTriggers })
+      this.setDealForFundsTriggers(this.getDeal(dealId) ?? deal)
+    }
+
+    /**
+     * Spec 408 §5 — one price update of a trailing add / reduce funds: wait
+     * for the trigger price (if any), then trail; expiry counts from the
+     * start of the trail. Fire sends the request exactly as an untrailed one
+     * sent now, with the request's execution mode.
+     */
+    async stepFundsTrail(dealId: string, t: FundsTrigger, price: number) {
+      const trail = t.trail
+      if (!trail) {
+        return
+      }
+      const side = fundsTrailSide(t.kind, this.isLong)
+      const now = +new Date()
+      if (!trail.startedAt) {
+        const reached =
+          t.triggerPrice <= 0 ||
+          (t.direction === 'down'
+            ? price <= t.triggerPrice
+            : price >= t.triggerPrice)
+        if (!reached) {
+          return
+        }
+        const started = startTrail({ side, d: trail.perc, price, now })
+        await this.updateFundsTriggerTrail(dealId, t.id, {
+          ...trail,
+          startedAt: started.startedAt,
+          best: started.best,
+          trigger: started.trigger,
+        })
+        this.handleLog(
+          `Deal ${dealId}: ${t.kind} funds trigger ${t.triggerPrice} reached at ${price}; trailing ${trail.perc}% from here (trigger ${started.trigger})`,
+        )
+        return
+      }
+      const step = stepTrail(
+        {
+          startedAt: trail.startedAt,
+          startPrice: trail.best,
+          best: trail.best,
+          trigger: trail.trigger,
+          expiresAt:
+            trail.expireMin > 0
+              ? trail.startedAt + trail.expireMin * 60_000
+              : 0,
+        },
+        { side, d: trail.perc, price, now },
+      )
+      if (step.expired && trail.onExpire !== 'market') {
+        if (await this.removeFundsTrigger(dealId, t.id)) {
+          const message = trailFundsExpiredMessage(t.kind, trail.expireMin)
+          this.handleLog(`Deal ${dealId}: ${message}`)
+          const deal = this.getDeal(dealId)
+          this.botEventDb.createData({
+            userId: this.userId,
+            botId: this.botId,
+            event: 'Deal',
+            botType: this.botType,
+            description: message,
+            paperContext: !!this.data?.paperContext,
+            deal: dealId,
+            symbol: deal?.deal.symbol.symbol,
+            type: MessageTypeEnum.info,
+          })
+        }
+        return
+      }
+      if (step.expired || step.fired) {
+        const execution = step.expired
+          ? ({ mode: 'market' } as OrderExecution)
+          : trailFireExecution(t.settings.execution, t.kind)
+        this.handleLog(
+          step.expired
+            ? `Deal ${dealId}: trailing ${t.kind} funds ran out of time; sending at market at ${price}`
+            : `Deal ${dealId}: trailing ${t.kind} funds fired at ${price} (trigger ${step.state.trigger}, best ${step.state.best}), ${execution.mode}`,
+        )
+        return this.fireFundsTrigger(dealId, t, price, execution)
+      }
+      if (
+        step.state.best !== trail.best ||
+        step.state.trigger !== trail.trigger
+      ) {
+        await this.updateFundsTriggerTrail(dealId, t.id, {
+          ...trail,
+          best: step.state.best,
+          trigger: step.state.trigger,
+        })
+      }
+    }
+
+    /**
+     * Send a funds trigger's add / reduce. The trigger is removed and saved
+     * before the request is sent, so a restart or a second tick can never
+     * send it twice. `execution` replaces the request's own (spec 408: the
+     * trail's fire mode, never trailing again).
+     */
+    async fireFundsTrigger(
+      dealId: string,
+      t: FundsTrigger,
+      price: number,
+      execution?: OrderExecution,
+    ) {
+      if (this.fundsTriggerFiring.has(t.id)) {
+        return
+      }
+      this.fundsTriggerFiring.add(t.id)
+      try {
+        if (!(await this.removeFundsTrigger(dealId, t.id))) {
+          this.fundsTriggerFiring.delete(t.id)
+          return
+        }
+        const settings: AddFundsSettings = execution
+          ? { ...t.settings, execution }
+          : t.settings
+        const send =
+          t.kind === 'add'
+            ? this.addDealFunds(this.botId, dealId, settings)
+            : this.reduceDealFunds(this.botId, dealId, settings)
+        send
+          .catch((e) =>
+            this.handleErrors(
+              `${t.kind === 'add' ? 'Add' : 'Reduce'} funds at ${price} failed: ${(e as Error)?.message ?? e}`,
+              'checkFundsTriggers',
+              '',
+              false,
+            ),
+          )
+          .finally(() => this.fundsTriggerFiring.delete(t.id))
+      } catch (e) {
+        this.fundsTriggerFiring.delete(t.id)
+        this.handleErrors(
+          `Funds trigger ${t.id} on deal ${dealId}: ${(e as Error)?.message ?? e}`,
+          'checkFundsTriggers',
+          '',
+          false,
+        )
+      }
     }
 
     /** Drop one trigger from its deal. True when it was there. */
@@ -38007,6 +39965,13 @@ function createDCABotHelper<
           continue
         }
         for (const t of triggers) {
+          if (t.trail) {
+            // Spec 408 §5: a trailing add / reduce.
+            if (!this.fundsTriggerFiring.has(t.id)) {
+              await this.stepFundsTrail(dealId, t, price)
+            }
+            continue
+          }
           const reached =
             t.direction === 'down'
               ? price <= t.triggerPrice
@@ -38091,6 +40056,13 @@ function createDCABotHelper<
                 false,
                 false,
               )
+              continue
+            }
+            // Spec 408 §4.2: on a trailing-DCA deal reaching the level starts
+            // (or joins) the trail; the order is sent when price turns.
+            const levelSettings = await this.getAggregatedSettings(deal.deal)
+            if (this.dcaTrailOn(levelSettings)) {
+              await this.joinDcaTrail(deal, order, price, levelSettings)
               continue
             }
             // Spec 285 §4.3: held, not marked processing — the next tick past
@@ -39236,6 +41208,10 @@ function createDCABotHelper<
       if (this.fundsTriggerWatch.size) {
         await this.checkFundsTriggers(msg.price, msg.symbol)
       }
+      // Spec 408: trailing entries and trailing DCA waits follow every price.
+      if (this.hasTrailWork()) {
+        await this.checkTrails(msg.price, msg.symbol)
+      }
       const hasAllowed = this.hasAllowedStopLossMethods()
       const lastCheck =
         +new Date() - (this.lastCheckPerSymbol.get(msg.symbol) ?? 0) >
@@ -39952,6 +41928,15 @@ function createDCABotHelper<
         orders,
         'reduceFundsId',
       )
+      // Spec 408 §5: a reduce chase's entry is settled by its own restore
+      // (cancel, book the part, the rest at market), never re-sent here at
+      // its old chase price.
+      const chaseFundsId = d.deal.reduceChase?.fundsId
+      if (chaseFundsId) {
+        const own = reduce.resend.filter((r) => r.id === chaseFundsId)
+        reduce.resend = reduce.resend.filter((r) => r.id !== chaseFundsId)
+        reduce.standing = [...reduce.standing, ...own]
+      }
       if (reduce.resend.length) {
         d.deal.pendingReduceFunds = reduce.standing
         this.saveDeal(d, { pendingReduceFunds: reduce.standing })
@@ -40793,10 +42778,7 @@ function createDCABotHelper<
               (o.typeOrder === TypeOrderEnum.dealRegular ||
                 (!findDeal.deal.parent &&
                   o.typeOrder === TypeOrderEnum.dealStart)) &&
-              (this.data?.exchange === ExchangeEnum.bybit
-                ? (o.status === 'FILLED' || o.status === 'CANCELED') &&
-                  +o.executedQty !== 0
-                : o.status === 'FILLED'),
+              this.countsAsLevelFill(findDeal.deal, o),
           ).length ?? 1) + (findDeal.deal.parent ? 1 : 0)
         findDeal.deal.levels = {
           complete: completeLevels,
@@ -42558,7 +44540,7 @@ function createDCABotHelper<
         )
       }
       if (
-        settings.triggerPrice &&
+        (settings.triggerPrice || isTrailOn(settings.execution)) &&
         (await this.armFundsTrigger(deal, 'add', settings))
       ) {
         this.endMethod(_id)
@@ -42827,9 +44809,17 @@ function createDCABotHelper<
         )
       }
       if (
-        settings.triggerPrice &&
+        (settings.triggerPrice || isTrailOn(settings.execution)) &&
         (await this.armFundsTrigger(deal, 'reduce', settings))
       ) {
+        this.endMethod(_id)
+        return
+      }
+      // Spec 408 §5: a trailing reduce that fired with a chasing limit. Only a
+      // trailing fire passes an execution here; the chase's own orders come
+      // back with `slice`.
+      if (settings.execution?.mode === 'chase' && !settings.slice) {
+        await this.startReduceChase(deal, settings)
         this.endMethod(_id)
         return
       }
@@ -43012,7 +45002,7 @@ function createDCABotHelper<
       } finally {
         this.clearCancelBatch()
       }
-      const reduceFundsId = v4()
+      const reduceFundsId = settings.fundsId || v4()
       const order: Order = {
         symbol: deal.deal.symbol.symbol,
         orderId: '-1',
@@ -43054,9 +45044,10 @@ function createDCABotHelper<
         // Same as addDealFunds: build on the current map entry, not the copy
         // read before the exchange round trip.
         const live = this.getDeal(dealId) ?? deal
+        const { fundsId: _fundsId, slice: _slice, ...kept } = settings
         live.deal.pendingReduceFunds = [
           ...(live.deal.pendingReduceFunds ?? []),
-          { ...settings, id: reduceFundsId, limitPrice: price },
+          { ...kept, id: reduceFundsId, limitPrice: price },
         ] as Deal['pendingReduceFunds']
         this.saveDeal(live, {
           pendingReduceFunds: live.deal.pendingReduceFunds,
