@@ -20596,7 +20596,11 @@ function createDCABotHelper<
           await this.restoreSettledBaseEntryAverage(d)
           await this.refreshAddFundsDisplayAvg(d)
           if (!serviceRestart) {
-            this.updateDealBalances(d)
+            // Spec `402`: a fill the order checks above just handed to
+            // `processFilledOrder` is still queued for its own `updateDeal`,
+            // which adds it to the ledger. Counting it here as well booked it
+            // twice on a reload.
+            this.updateDealBalances(d, true)
             const completeLevels =
               (this.getOrdersByStatusAndDealId({
                 dealId: `${d.deal._id}`,
