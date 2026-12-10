@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.143.2] - 2026-12-10
+
+### Fixed
+
+- Orders the bot puts back after an exchange cancel are no longer dropped when the exchange is briefly accepting only post-only orders: they are placed again once it accepts regular orders, and the user is told once
+
 ## [1.143.1] - 2026-12-09
 
 ### Changed
