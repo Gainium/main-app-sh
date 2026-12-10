@@ -307,6 +307,29 @@ describe('spec 264: orders outside a known price band are held, not re-sent', ()
     ])
   })
 
+  it('a re-planned take profit replaces the deal\'s earlier held one, per target', () => {
+    const bot = makeBot(accept, { price: 125.6 })
+    const tp = (price: number, qty: string, target?: string, dealId = 'deal-a') => ({
+      ...sell(price),
+      typeOrder: TypeOrderEnum.dealTP,
+      minigridId: null,
+      origQty: qty,
+      dealId,
+      tpSlTarget: target,
+    })
+    // add funds moved the single take profit from 176.47 to 159.99
+    bot.holdOutOfBand(tp(176.47, '0.3092'), 0.1, 125.6)
+    bot.holdOutOfBand(tp(170, '0.1', undefined, 'deal-b'), 0.1, 125.6)
+    bot.holdOutOfBand(tp(159.99, '0.5454'), 0.1, 125.6)
+    expect(bot.heldOutOfBandForDeal('deal-a').map((h: Row) => h.price)).to.deep.equal([159.99])
+    expect(bot.heldOutOfBandForDeal('deal-b')).to.have.length(1)
+    // multi-target: each target keeps its own line; a re-plan replaces per target
+    bot.holdOutOfBand(tp(180, '0.2', 't1', 'deal-c'), 0.1, 125.6)
+    bot.holdOutOfBand(tp(190, '0.2', 't2', 'deal-c'), 0.1, 125.6)
+    bot.holdOutOfBand(tp(175, '0.3', 't1', 'deal-c'), 0.1, 125.6)
+    expect(bot.heldOutOfBandForDeal('deal-c').map((h: Row) => h.price)).to.deep.equal([190, 175])
+  })
+
   it('an order inside the band goes to the venue as before', async () => {
     const market = { price: 385 }
     await makeBot(refuseBand, market).sendOrderToExchange(sell(LEVELS[0]), true)

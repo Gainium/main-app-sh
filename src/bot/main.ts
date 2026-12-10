@@ -3143,6 +3143,21 @@ class MainBot<T extends IMainBot> {
       )
     }
     held.delete(key)
+    if (!prev && order.typeOrder === TypeOrderEnum.dealTP) {
+      // Held by price, so a re-planned take profit (add funds, a settings
+      // edit) is held under a new key. The deal's earlier take profit for the
+      // same target is gone: drop it, or the chart shows both.
+      const target = order.tpSlTarget ?? ''
+      for (const [k, h] of held) {
+        if (
+          h.order.dealId === order.dealId &&
+          h.order.typeOrder === TypeOrderEnum.dealTP &&
+          (h.order.tpSlTarget ?? '') === target
+        ) {
+          held.delete(k)
+        }
+      }
+    }
     held.set(key, { order, band, since: prev?.since ?? Date.now() })
     if (held.size > 1000) {
       const oldest = held.keys().next().value
