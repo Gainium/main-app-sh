@@ -4352,7 +4352,13 @@ function createComboBotHelper<
         const isClosingGrid = (g: Grid) =>
           g.type === TypeOrderEnum.dealGrid && g.side === closingSide
         const pending = orders.new.filter(isClosingGrid)
-        if (!pending.length) {
+        // Spec `409` §4.1: a grid pass may refill closing levels kept off.
+        const refill =
+          !!this.getDeal(dealId) &&
+          [...orders.new, ...orders.cancel].some(
+            (g) => g.type === TypeOrderEnum.dealGrid,
+          )
+        if (!pending.length && !refill) {
           return orders
         }
         const deal = this.getDeal(dealId)
@@ -4390,8 +4396,17 @@ function createComboBotHelper<
           room: cap - (live.length - resting.length) - otherNew,
           isLong: this.isLong,
         })
+        // Spec `409` §3.2: room left after this pass's own sends and cancels.
+        const free =
+          cap -
+          (live.length - resting.length) -
+          otherNew -
+          (resting.length - plan.cancel.length) -
+          (pending.length - plan.hold.length)
         if (!plan.hold.length && !plan.cancel.length) {
-          return orders
+          return refill && free > 0
+            ? await this.refillReduceOnlyCap(dealId, pair, cap, orders, free)
+            : orders
         }
         const held = new Set(plan.hold)
         for (const g of pending) {
@@ -4418,6 +4433,110 @@ function createComboBotHelper<
       } catch (e) {
         this.handleWarn(
           `Deal ${dealId}: reduce-only cap check skipped: ${(e as Error)?.message ?? e}`,
+        )
+        return orders
+      }
+    }
+
+    /**
+     * Spec `409`. A non-smart combo diffs its grid against its grid after a
+     * fill, so a closing level kept off the book by the venue's reduce-only
+     * cap is never offered again. Add the deal's closing levels that are in
+     * the grid but not on the book to the pass, nearest first, up to the
+     * `free` slots left under the cap. Never cancels; fail-open.
+     */
+    private async refillReduceOnlyCap(
+      dealId: string,
+      pair: string,
+      cap: number,
+      orders: { new: Grid[]; cancel: Grid[] },
+      free: number,
+    ): Promise<{ new: Grid[]; cancel: Grid[] }> {
+      try {
+        const deal = this.getDeal(dealId)
+        if (
+          !deal ||
+          deal.deal.status !== DCADealStatusEnum.open ||
+          deal.closeBySl ||
+          deal.closeByTp ||
+          this.isDealClosing(dealId) ||
+          this.dealBookRebuildInFlight(dealId) ||
+          this.validGridShortfallHold(deal)
+        ) {
+          return orders
+        }
+        const settings = await this.getAggregatedSettings(deal.deal)
+        if (settings.comboUseSmartGrids) {
+          return orders
+        }
+        const now = Date.now()
+        // A grid fill of the deal still queued: its pass holds the exits to
+        // the position (spec 048) and refills after it.
+        if (
+          this.getOrdersByStatusAndDealId({ status: 'FILLED', dealId }).some(
+            (o) =>
+              o.status === 'FILLED' &&
+              o.typeOrder === TypeOrderEnum.dealGrid &&
+              !this.comboGridFillsTaken.has(o.clientOrderId) &&
+              +o.updateTime >= now - 60_000,
+          )
+        ) {
+          return orders
+        }
+        const closingSide = this.isLong ? OrderSideEnum.sell : OrderSideEnum.buy
+        const inPass = new Set(orders.new.map(gridLevelKey))
+        let slots = Math.floor(free)
+        const missing: Grid[] = []
+        for (const m of this.comboLiveMinigrids(dealId)) {
+          const id = `${m.schema._id}`
+          const behind = this.gridHeldBehind.get(id)
+          const inFlight = (this.pendingOrdersList.get(id) ?? []).filter(
+            (g) =>
+              g.type === TypeOrderEnum.dealGrid &&
+              g.side === closingSide &&
+              !inPass.has(gridLevelKey(g)),
+          )
+          // §3.2: a level still on its way takes a slot.
+          slots -= inFlight.length
+          const flying = new Set(inFlight.map(gridLevelKey))
+          const since = +(m.schema.updateTime ?? 0) || 0
+          for (const g of m.currentOrders) {
+            const k = gridLevelKey(g)
+            if (
+              g.type === TypeOrderEnum.dealGrid &&
+              g.side === closingSide &&
+              !inPass.has(k) &&
+              !flying.has(k) &&
+              !behind?.has(k) &&
+              !this.minigridLevelOnBook(m, g, since, now)
+            ) {
+              missing.push(g)
+            }
+          }
+        }
+        if (slots <= 0 || !missing.length) {
+          return orders
+        }
+        const lines = missing
+          .sort((a, b) =>
+            this.isLong ? +a.price - +b.price : +b.price - +a.price,
+          )
+          .slice(0, slots)
+          .map((g) => ({ ...g, newClientOrderId: this.getOrderId('CMB-GR') }))
+        for (const g of lines) {
+          const id = `${g.minigridId}`
+          this.pendingOrdersList.set(
+            id,
+            (this.pendingOrdersList.get(id) ?? []).concat(g),
+          )
+        }
+        this.handleLog(
+          `Deal ${dealId}: ${pair} reduce-only cap ${cap} has room, sending ${lines.length} closing level(s) kept off the book (${lines.map((g) => g.price).join(', ')})`,
+        )
+        return { ...orders, new: [...orders.new, ...lines] }
+      } catch (e) {
+        this.handleWarn(
+          `Deal ${dealId}: reduce-only cap refill skipped: ${(e as Error)?.message ?? e}`,
         )
         return orders
       }

@@ -353,3 +353,185 @@ describe('combo closing levels over a venue reduce-only cap (spec 408)', () => {
     ])
   })
 })
+
+/**
+ * Spec `409`: closing levels kept off the book by the cap come back as slots
+ * free up. Grid: 160 closing sells 17.037 + 0.03·n (level n); the sell at
+ * level 0 has just filled, its paired buy 17.007 is the pass.
+ */
+describe('combo closing levels kept off at the cap are sent when slots free (spec 409)', () => {
+  const p = (n: number) => +(17.037 + n * 0.03).toFixed(3)
+  const sell = (n: number) =>
+    ({
+      ...pendingSell(p(n)),
+      newClientOrderId: `CMB-GR-model${n}`,
+      number: n,
+    }) as any
+  const COUNTER = {
+    ...pendingSell(17.007),
+    newClientOrderId: 'CMB-GR-counter',
+    side: OrderSideEnum.buy,
+  } as any
+  const build = (opts: { resting: number[]; grid: number[] }) => {
+    const bot = buildBot(opts.resting.map((n) => restingSell(p(n))))
+    const mg: any = {
+      initialGrids: Array.from({ length: 160 }, (_, n) => ({
+        number: n,
+        price: { buy: +(p(n) - 0.03).toFixed(3), sell: p(n) },
+        type: TypeOrderEnum.dealGrid,
+        dealId: DEAL_ID,
+        minigridId: MINIGRID,
+      })),
+      currentOrders: [
+        { ...COUNTER, number: 0 },
+        ...opts.grid.map(sell),
+      ],
+      schema: {
+        _id: MINIGRID,
+        dealId: DEAL_ID,
+        botId: BOT_ID,
+        status: 'active',
+        symbol: { symbol: PAIR },
+        currentBalances: { base: 0, quote: 0 },
+        updateTime: Date.now() - 1000,
+      },
+    }
+    let id = 0
+    bot.getMinigridByDealId = () => [mg]
+    bot.getOrderId = (prefix: string) => `${prefix}-refill${++id}`
+    return bot
+  }
+  const range = (a: number, b: number) =>
+    Array.from({ length: b - a + 1 }, (_, i) => a + i)
+
+  before(function () {
+    this.timeout(240000)
+    if (!Combo) {
+      const req = createRequire(__filename)
+      const Dca = req('./dcaHelper').default(FakeBase)
+      Dca.prototype.placeOrdersHoldingDealLock = async function (
+        _b: string,
+        _s: string,
+        _d: string,
+        orders: any,
+      ) {
+        placed.push({ new: [...orders.new], cancel: [...orders.cancel] })
+      }
+      Combo = req('./comboHelper').default(Dca)
+    }
+  })
+  beforeEach(async () => {
+    useStore()
+    placed = []
+    await ReduceOnlyCap.record(ExchangeEnum.okxLinear, PAIR, 150)
+  })
+  afterEach(releaseStore)
+
+  it('§4.2 an exit fill frees a slot: the nearest level kept off is sent with the counter-order', async () => {
+    const bot = build({ resting: range(1, 149), grid: range(1, 159) })
+    await place(bot, [COUNTER])
+    expect(last().new.map((g) => g.price)).to.deep.equal([17.007, p(150)])
+    expect(last().cancel).to.deep.equal([])
+    expect(last().new[1].newClientOrderId).to.match(/^CMB-GR-refill/)
+    expect(
+      bot.pendingOrdersList.get(MINIGRID).map((g: any) => g.price),
+    ).to.deep.equal([p(150)])
+  })
+
+  it('§4.2 several free slots take the nearest missing levels, up to the room', async () => {
+    const bot = build({ resting: range(5, 149), grid: range(1, 159) })
+    await place(bot, [COUNTER])
+    expect(last().new.map((g) => g.price)).to.deep.equal([
+      17.007,
+      p(1),
+      p(2),
+      p(3),
+      p(4),
+      p(150),
+    ])
+  })
+
+  it('§4.3 a full book gets nothing added and nothing cancelled', async () => {
+    const bot = build({ resting: range(1, 150), grid: range(1, 159) })
+    await place(bot, [COUNTER])
+    expect(last().new.map((g) => g.price)).to.deep.equal([17.007])
+    expect(last().cancel).to.deep.equal([])
+  })
+
+  it('§1.3 a level not in the grid (trimmed to the position) is not sent', async () => {
+    const bot = build({ resting: range(1, 149), grid: range(1, 149) })
+    await place(bot, [COUNTER])
+    expect(last().new.map((g) => g.price)).to.deep.equal([17.007])
+  })
+
+  it('§4.4 a level in flight takes its slot and is not sent again', async () => {
+    const bot = build({ resting: range(1, 149), grid: range(1, 159) })
+    bot.pendingOrdersList.set(MINIGRID, [sell(150)])
+    await place(bot, [COUNTER])
+    expect(last().new.map((g) => g.price)).to.deep.equal([17.007])
+  })
+
+  it('§4.4 a level held behind (spec 336) is skipped for the next one', async () => {
+    const bot = build({ resting: range(1, 149), grid: range(1, 159) })
+    ;(bot as any).gridHeldBehind.set(
+      MINIGRID,
+      new Set([`${MINIGRID}|${OrderSideEnum.sell}|${p(150)}`]),
+    )
+    await place(bot, [COUNTER])
+    expect(last().new.map((g) => g.price)).to.deep.equal([17.007, p(151)])
+  })
+
+  it('§4.1 smart grids: nothing added', async () => {
+    const bot = build({ resting: range(1, 149), grid: range(1, 159) })
+    bot.data.settings.comboUseSmartGrids = true
+    await place(bot, [COUNTER])
+    expect(last().new.map((g) => g.price)).to.deep.equal([17.007])
+  })
+
+  it('§4.1 a position-shortfall hold: nothing added', async () => {
+    const bot = build({ resting: range(1, 149), grid: range(1, 159) })
+    ;(bot as any).gridShortfallHolds = new Map([
+      [
+        DEAL_ID,
+        {
+          levels: new Set(),
+          fingerprint: 'x',
+          gap: 0,
+          until: Date.now() + 60_000,
+        },
+      ],
+    ])
+    await place(bot, [COUNTER])
+    expect(last().new.map((g) => g.price)).to.deep.equal([17.007])
+  })
+
+  it('§4.1 a deal closing by stop loss: nothing added', async () => {
+    const bot = build({ resting: range(1, 149), grid: range(1, 159) })
+    bot.getDeal(DEAL_ID).closeBySl = true
+    await place(bot, [COUNTER])
+    expect(last().new.map((g) => g.price)).to.deep.equal([17.007])
+  })
+
+  it('§4.1 another grid fill of the deal still queued: nothing added', async () => {
+    const queued = {
+      ...restingSell(p(0)),
+      clientOrderId: 'CMB-GR-queued',
+      status: 'FILLED',
+      executedQty: '1',
+      updateTime: Date.now(),
+    }
+    const book = [...range(1, 149).map((n) => restingSell(p(n))), queued]
+    const bot = build({ resting: [], grid: range(1, 159) })
+    bot.getOrdersByStatusAndDealId = (q: any) =>
+      book.filter((o) => [q?.status ?? []].flat().includes(o.status))
+    await place(bot, [COUNTER])
+    expect(last().new.map((g) => g.price)).to.deep.equal([17.007])
+  })
+
+  it('§4.1 no learned cap: nothing added', async () => {
+    store.clear()
+    const bot = build({ resting: range(1, 149), grid: range(1, 159) })
+    await place(bot, [COUNTER])
+    expect(last().new.map((g) => g.price)).to.deep.equal([17.007])
+  })
+})
