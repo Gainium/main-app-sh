@@ -142,3 +142,19 @@ export const balanceRefusalGaveUpNotice = (input: {
 /** What the user is told, once per pair per closed spell. */
 export const marketClosedNotice = (symbol: string): string =>
   `The exchange's market for ${symbol} is closed right now, so the bot's orders for it could not be placed. The bot will place them automatically when trading reopens; there is nothing you need to do.`
+
+/**
+ * Is `reason` a venue saying the pair's market takes post-only orders only
+ * right now? Kraken Futures switches a market to post-only for a while (after
+ * maintenance, in fast markets) and refuses every other order with the bare
+ * status `marketIsPostOnly`, which the connector passes on as the reason. The
+ * refusal is about the market, not the order, so the order is held and placed
+ * again on the closed-market back-off. Order-specific statuses such as
+ * `postWouldExecute` are not. Spec 407.
+ */
+export const isVenuePostOnlyRefusal = (reason: unknown): boolean =>
+  `${reason ?? ''}`.trim() === 'marketIsPostOnly'
+
+/** What the user is told, once per pair per post-only spell. Spec 407. */
+export const postOnlyRefusalNotice = (symbol: string): string =>
+  `The exchange is accepting only post-only orders on ${symbol} right now, so the bot's orders for it could not be placed. The bot will place them again automatically once the exchange accepts regular orders; there is nothing you need to do.`

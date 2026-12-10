@@ -111,6 +111,7 @@ import {
   indicatorsError,
   marketClosed,
   orderPrice,
+  orderProcessing,
   orderWaitingForPrice,
   positionLeftOpen,
   unplaceableGridOrderSubType,
@@ -132,6 +133,8 @@ import {
   isBalanceRetriedOrder,
   marketClosedLevelKey,
   marketClosedNotice,
+  isVenuePostOnlyRefusal,
+  postOnlyRefusalNotice,
   marketClosedRetryDelay,
   takeDueLevels,
 } from './marketClosedRetry'
@@ -2496,7 +2499,7 @@ class MainBot<T extends IMainBot> {
     }
     const placed = await this.replaceVenueCanceledBatch(this.botId, wanted)
     this.handleLog(
-      `Placed ${placed}/${wanted.length} order(s) again after exchange cancels`,
+      `Sent ${placed}/${wanted.length} order(s) again after exchange cancels`,
     )
   }
 
@@ -2604,8 +2607,16 @@ class MainBot<T extends IMainBot> {
     return { attempt, firstAt, delay }
   }
 
-  /** Tell the user `message` once per `key` per spell. Spec 248, spec 271. */
-  protected noticeOncePerSpell(key: string, message: string, symbol: string) {
+  /**
+   * Tell the user `message` once per `key` per spell, filed under `subType`
+   * (default: by the key's kind). Spec 248, spec 271, spec 407.
+   */
+  protected noticeOncePerSpell(
+    key: string,
+    message: string,
+    symbol: string,
+    subType?: string,
+  ) {
     const now = Date.now()
     const noticed = (this.marketClosedNoticedAt ??= new Map())
     const lastNotice = noticed.get(key)
@@ -2628,7 +2639,10 @@ class MainBot<T extends IMainBot> {
               symbol,
               MessageTypeEnum.warning,
               'Bot warning',
-              key.startsWith('balance|') ? 'Not enough balance' : marketClosed,
+              subType ??
+                (key.startsWith('balance|')
+                  ? 'Not enough balance'
+                  : marketClosed),
             ),
       )
       .catch(() => undefined)
@@ -2650,6 +2664,29 @@ class MainBot<T extends IMainBot> {
       order.symbol,
       marketClosedNotice(order.symbol),
       order.symbol,
+    )
+  }
+
+  /**
+   * The venue refused `order` because its market for the pair takes post-only
+   * orders only for now. Keep it and place it again later on the closed-market
+   * back-off, like a closed market; the user is told once per pair per spell.
+   * Spec 407.
+   */
+  protected notePostOnlyRefusal(order: Order) {
+    if (
+      !this.holdRefusedForRetry(
+        order,
+        `${order.symbol} market accepts post-only orders only`,
+      )
+    ) {
+      return
+    }
+    this.noticeOncePerSpell(
+      `postOnly|${order.symbol}`,
+      postOnlyRefusalNotice(order.symbol),
+      order.symbol,
+      orderProcessing,
     )
   }
 
@@ -2823,7 +2860,7 @@ class MainBot<T extends IMainBot> {
     }
     const placed = await this.replaceVenueCanceledBatch(this.botId, wanted)
     this.handleLog(
-      `Sent ${placed}/${wanted.length} order(s) again after a closed-market or balance refusal`,
+      `Sent ${placed}/${wanted.length} order(s) again after a closed-market, post-only or balance refusal`,
     )
   }
 
@@ -12656,6 +12693,10 @@ class MainBot<T extends IMainBot> {
               // id, but kept by level and placed again later. Spec 248.
               if (refusalSubType === marketClosed) {
                 this.noteMarketClosedRefusal(order)
+              } else if (isVenuePostOnlyRefusal(request.reason)) {
+                // The venue takes post-only orders only for a while: not
+                // about this order, so it is held and sent again. Spec 407.
+                this.notePostOnlyRefusal(order)
               } else if (
                 refusalSubType === orderPrice ||
                 isPriceBandRefusal(request.reason, false)
