@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.143.3] - 2026-12-10
+
+### Fixed
+
+- A DCA entry order that filled while the bot reloaded no longer counts twice in the deal size, so the take profit is no longer sized above the real position
+
 ## [1.143.2] - 2026-12-10
 
 ### Fixed
