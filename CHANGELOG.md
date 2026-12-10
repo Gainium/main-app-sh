@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.144.0] - 2026-12-10
+
+### Added
+
+- Trailing in the order execution block: base order, DCA orders, Add funds and Reduce funds can wait for the price to turn before they are sent; take profit and stop loss trailing closes use the stage's execution (market, chasing limit, split); combo bots trail take profit on net profit
+
 ## [1.143.5] - 2026-12-10
 
 ### Fixed
