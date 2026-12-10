@@ -256,7 +256,7 @@ describe('held grid levels dropped by the retry pass (spec 356)', () => {
       expect(g.qty).to.equal(QTY)
     }
     expect(logs).to.include(
-      `Sent ${SELLS.length}/${SELLS.length} order(s) again after a closed-market or balance refusal`,
+      `Sent ${SELLS.length}/${SELLS.length} order(s) again after a closed-market, post-only or balance refusal`,
     )
     expect(heldKeys(bot), 'nothing left held').to.have.length(0)
   })
