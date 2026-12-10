@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.145.1] - 2026-12-10
+
+### Fixed
+
+- Combo take profit trailing runs only after the owner turns it on; a trailing flag stored before the feature existed no longer changes how a deal closes
+
 ## [1.145.0] - 2026-12-10
 
 ### Changed
