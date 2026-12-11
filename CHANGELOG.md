@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.145.7] - 2026-12-11
+
+### Fixed
+
+- A take profit or stop loss switched on for a merged deal created before close conditions were stored on merged deals is now placed when the hosting bot has its own take profit or stop loss off.
+
 ## [1.145.6] - 2026-12-11
 
 ### Fixed
