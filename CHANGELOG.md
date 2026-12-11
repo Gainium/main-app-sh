@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.145.4] - 2026-12-11
+
+### Fixed
+
+- Grid bot waiting for its start price no longer drops the initial buy chosen at start ("Buy all" / "Buy X" / "Buy difference") when its settings are edited before the price is reached
+
 ## [1.145.3] - 2026-12-11
 
 ### Fixed
