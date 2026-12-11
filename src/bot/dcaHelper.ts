@@ -183,6 +183,7 @@ import {
 import utils from '../utils'
 import { isInSession } from '@gainium/indicators'
 import { IdMute, IdMutex } from '../utils/mutex'
+import { InFlightWork, TrackInFlight } from './inFlightWork'
 import {
   applyConditionStatus,
   buildIndicatorConfig,
@@ -1403,6 +1404,13 @@ function createDCABotHelper<
     closeAfterTpFilled: boolean
     /** Spec `202`. `stop()` calls still running on this bot. */
     stopsInFlight = 0
+    /**
+     * Spec `416`. Base-order placements and deal starts still running: a deal
+     * being opened that has not finished placing its orders. A reload waits
+     * for them, up to `dealStartSettleMs`.
+     */
+    dealStartWork = new InFlightWork()
+    dealStartSettleMs = 60_000
     /** Timer for time base trigger */
     timer: NodeJS.Timeout | null
     /** Timeout first time */
@@ -12490,6 +12498,7 @@ function createDCABotHelper<
      *
      * @param {Order} orderBo Base order
      */
+    @TrackInFlight('dealStartWork')
     @IdMute(mutex, (order: Order) => `${order.botId}${order.clientOrderId}`)
     async startDeal(orderBo: Order) {
       const _id = this.startMethod('startDeal')
@@ -17086,6 +17095,7 @@ function createDCABotHelper<
      * Place base order<br />
      * @param {string} [oldDealId] Deal id to create a new base order
      */
+    @TrackInFlight('dealStartWork')
     @IdMute(
       mutex,
       (botId: string, symbol: string) => `${botId}placeBaseOrder${symbol}`,
@@ -41802,6 +41812,20 @@ function createDCABotHelper<
         for (const [id, timer] of this.openNewDealTimer.entries()) {
           clearInterval(timer)
           this.openNewDealTimer.delete(id)
+        }
+        // Spec `416`. A deal being opened is still placing its orders. The
+        // reload below reloads every order and re-places the ones it does not
+        // find, so starting now places that deal's orders a second time.
+        const opening = this.dealStartWork
+        if (opening?.size > 0) {
+          this.handleLog(
+            `Reload waits for ${opening.size} deal start(s) in progress`,
+          )
+          if (!(await opening.settled(this.dealStartSettleMs))) {
+            this.handleWarn(
+              `Reload goes ahead after ${this.dealStartSettleMs}ms with a deal still opening`,
+            )
+          }
         }
         const stopped =
           this.data?.status === BotStatusEnum.closed ||

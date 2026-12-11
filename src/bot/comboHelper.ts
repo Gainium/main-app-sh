@@ -75,6 +75,7 @@ import { observedFeeOnSide, observedFeeSplit } from './orderFee'
 import { HEDGE_FUNDING_ACTIONS, comboFeeOrderQty } from './baseFunding'
 import { observedFeeLegs, accrueFeeLedger } from './feeLedger'
 import { IdMute, IdMutex } from '../utils/mutex'
+import { TrackInFlight } from './inFlightWork'
 import utils from '../utils'
 const { sleep } = utils
 import { RunWithDelay } from '../utils/delay'
@@ -7099,6 +7100,7 @@ function createComboBotHelper<
       }
     }
 
+    @TrackInFlight('dealStartWork')
     @IdMute(mutex, (order: Order) => `${order.botId}${order.clientOrderId}`)
     override async startDeal(orderBo: Order) {
       const _id = this.startMethod('startDeal')
@@ -8833,6 +8835,7 @@ function createComboBotHelper<
       return
     }
 
+    @TrackInFlight('dealStartWork')
     @IdMute(
       mutex,
       (botId: string, symbol: string) => `${botId}placeBaseOrder${symbol}`,
