@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.145.6] - 2026-12-11
+
+### Fixed
+
+- A take profit set on a merged deal is now placed on the exchange when the original deals closed manually
+
 ## [1.145.5] - 2026-12-11
 
 ### Fixed
