@@ -2124,6 +2124,8 @@ export interface DCADealsSchema extends SchemaI {
     limitPrice?: number
     /** The close order on the book. */
     orderId?: string
+    /** Spec 412 — the close of a trailing take profit. */
+    trailTp?: boolean
   } | null
   isDeleted?: boolean
   feeBalance?: number

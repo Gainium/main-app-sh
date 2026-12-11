@@ -341,3 +341,12 @@ export const trailingCloseFailedMessage = (
   attempts: number,
 ): string =>
   `Trailing take profit for deal ${dealId} on ${symbol} could not be executed - the exchange refused the closing order ${attempts} time(s) (last reason: ${reason}). The deal is still open and its trailing take profit is paused until the price returns to the take profit level, so please manage this deal yourself and check the position on the exchange.`
+
+/**
+ * Spec 412 — bot-message text for a trailing take profit that fired but did
+ * not close. States the outcome the user cares about: the deal is still open,
+ * its orders are back, and the trail waits for the take profit again (so a
+ * later close never acts on this trigger).
+ */
+export const trailingTpAbandonedMessage = (why: string): string =>
+  `Trailing take profit did not close: ${why}. The deal stays open with its orders placed again, and the trailing take profit waits for the take profit price again.`

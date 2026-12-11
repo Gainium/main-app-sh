@@ -9647,6 +9647,29 @@ function createComboBotHelper<
       )
     }
 
+    /**
+     * Spec 412 — a combo trailing take profit follows net profit, so its
+     * close is below break-even when net profit at the live price is at or
+     * under 0 (the same floor `stepComboPnlTrail` disarms at).
+     */
+    protected override async trailingTpCloseBelowBreakEven(
+      d: FullDeal<CleanComboDealsSchema>,
+    ): Promise<boolean> {
+      const price = this.getLastStreamData(d.deal.symbol.symbol)?.price
+      if (!price) {
+        return false
+      }
+      const pnl = comboPercentAtPrice(await this.tpSolveInput(d), price)
+      return Number.isFinite(pnl) && pnl <= 0
+    }
+
+    /** Spec 412 — a combo deal trails net profit in `comboTrail`. */
+    protected override async disarmAbandonedTrailingTp(
+      d: FullDeal<CleanComboDealsSchema>,
+    ) {
+      await this.disarmComboTrail(d)
+    }
+
     /** Spec 408 §6.3: drop an armed combo trail and persist it. */
     private async disarmComboTrail(d: FullDeal<CleanComboDealsSchema>) {
       if (!d.deal.comboTrail) {

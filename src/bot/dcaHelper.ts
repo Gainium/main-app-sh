@@ -471,6 +471,7 @@ import {
 } from './dca/strandedStartClose'
 import {
   closeIsAboveBreakEven,
+  trailingTpAbandonedMessage,
   isRetryableTrailingCloseRejection,
   isTrailingRetryPending,
   trailingCloseFailedMessage,
@@ -1426,6 +1427,11 @@ function createDCABotHelper<
         orderId?: string
         /** Close orders lost to the venue and replaced so far. */
         lost?: number
+        /**
+         * Spec 412 — the close of a trailing take profit. Re-checked against
+         * break-even before every re-price and before it goes to market.
+         */
+        trailTp?: boolean
       }
     >
     /** Spec 242 §4.3.1 — last book read per symbol, reused for 1 s. */
@@ -11375,6 +11381,7 @@ function createDCABotHelper<
                   book:
                     stage !== 'close' &&
                     storedChase(stage, closeSettings, trigger),
+                  ...(trailing === 'tp' ? { trailTp: true } : {}),
                 }
                 this.closeExecutionContext.set(dealId, ctx)
                 this.persistExecutionState(dealId)
@@ -11721,6 +11728,10 @@ function createDCABotHelper<
                       // The deal stays managed (`releaseMinValueRefusedClose`
                       // below), so the bot is not put in error, and the user
                       // hears about it once per run, not once a minute.
+                      // Spec 412: read before the spec 049 disarm below.
+                      const trailingTpClose =
+                        this.trailingCloseStage(findDeal.deal, closeTrigger) ===
+                        'tp'
                       const minValueRefusal =
                         !heldAgainstMessage &&
                         this.isMinValueRefusalToRetry(`${result}`)
@@ -11830,6 +11841,23 @@ function createDCABotHelper<
                       if (realFeeFateUnconfirmed) {
                         this.handleDebug(
                           `close refused | deal ${dealId} (${symbol.pair}) not restoring: real-fee close ${realFeeOrder.newClientOrderId} may be live on the venue`,
+                        )
+                      } else if (
+                        !retrying &&
+                        trailingTpClose &&
+                        !minValueRefusal
+                      ) {
+                        // Spec 412 §2.1: a trailing take profit the venue
+                        // refused for good. The close already cancelled the
+                        // deal's orders, so the deal goes back to the state
+                        // it had before the trail armed: orders placed again,
+                        // stop loss watched, trail waiting for the take
+                        // profit. After this close releases the deal lock.
+                        void this.resumeAfterTrailingTpAbandoned(
+                          this.botId,
+                          `${dealId}`,
+                          `the exchange refused the closing order (${result})`,
+                          MessageTypeEnum.warning,
                         )
                       } else if (!retrying) {
                         await this.restoreOrReportRefusedClose(
@@ -14671,6 +14699,24 @@ function createDCABotHelper<
         ) {
           this.armCloseTimer(dealId, id, closeType, reopen, checkProfit, true)
           return
+        }
+        // Spec 412 §2.2: a trailing take profit's close re-checks break-even
+        // before it is re-priced or sent to market. Not a combo / Hyperliquid
+        // close already part-filled: there the part fill books as the close.
+        if (
+          running?.trailTp &&
+          find &&
+          find.status !== 'FILLED' &&
+          !(partFilled && (this.combo || this.hyperliquid))
+        ) {
+          const live = this.getDeal(dealId)
+          if (live && (await this.trailingTpCloseBelowBreakEven(live))) {
+            this.tpRecheckAttempts?.delete(id)
+            return this.abandonTrailingTpClose(
+              dealId,
+              this.getLastStreamData(live.deal.symbol.symbol)?.price,
+            )
+          }
         }
         if (
           !running &&
@@ -31775,6 +31821,7 @@ function createDCABotHelper<
         book: !!close.book,
         ...(close.limitPrice ? { limitPrice: close.limitPrice } : {}),
         ...(close.orderId ? { orderId: close.orderId } : {}),
+        ...(close.trailTp ? { trailTp: true } : {}),
       }
       if (!resting) {
         // Its order is gone. Within the window that is the restart itself;
@@ -31901,6 +31948,7 @@ function createDCABotHelper<
               book: !!ctx.book,
               ...(ctx.limitPrice ? { limitPrice: ctx.limitPrice } : {}),
               ...(ctx.orderId ? { orderId: ctx.orderId } : {}),
+              ...(ctx.trailTp ? { trailTp: true } : {}),
             }
           : null
       if (
@@ -33377,6 +33425,14 @@ function createDCABotHelper<
       if (!ctx) {
         return
       }
+      // Spec 412 §2.2: also on the restart path, which comes straight here.
+      const live = ctx.trailTp ? this.getDeal(dealId) : undefined
+      if (live && (await this.trailingTpCloseBelowBreakEven(live))) {
+        return this.abandonTrailingTpClose(
+          dealId,
+          this.getLastStreamData(live.deal.symbol.symbol)?.price,
+        )
+      }
       const timeoutMs = (ctx.execution.timeoutSec ?? 0) * 1000
       const overdue = timeoutMs > 0 && Date.now() - ctx.startedAt >= timeoutMs
       // A limit close goes back at its own price, not at the market.
@@ -34824,6 +34880,111 @@ function createDCABotHelper<
         }), resuming in ${Math.max(delay, 0)}ms`,
       )
       this.scheduleTrailingRetry(d.deal._id, delay)
+    }
+
+    /**
+     * Spec 412 §2.2 — is a running trailing take-profit close now below
+     * break-even? Only on evidence: no tick answers false, and the close goes
+     * on as before.
+     */
+    protected async trailingTpCloseBelowBreakEven(
+      d: FullDeal<ExcludeDoc<Deal>>,
+    ): Promise<boolean> {
+      if (!this.getLastStreamData(d.deal.symbol.symbol)?.price) {
+        return false
+      }
+      return !(await this.trailingCloseStillProfitable(d))
+    }
+
+    /**
+     * Spec 412 §2.2 — give up a chasing (or limit) trailing take-profit close
+     * whose price fell back below break-even before it filled. The resting
+     * order is cancelled by the rebuild in `resumeAfterTrailingTpAbandoned`;
+     * a fill that lands first is the close and is processed as one.
+     */
+    protected abandonTrailingTpClose(dealId: string, price?: number) {
+      this.handleLog(
+        `Deal ${dealId} trailing take profit close given up: price ${price ?? '?'} fell back below break-even before it filled`,
+      )
+      void this.resumeAfterTrailingTpAbandoned(
+        this.botId,
+        dealId,
+        'the price fell back below break-even before the closing order filled',
+        MessageTypeEnum.info,
+      )
+    }
+
+    /** Spec 412 — drop the trail of a trailing take profit that did not close. */
+    protected async disarmAbandonedTrailingTp(d: FullDeal<ExcludeDoc<Deal>>) {
+      if (d.deal.trailingMode || d.deal.trailingLevel) {
+        await this.disarmTrailing(d)
+      }
+    }
+
+    /**
+     * Spec 412 §2 — a trailing take profit that fired but did not close
+     * (refused for good by the venue, or given up below break-even) puts the
+     * deal back where it was before the trail armed: its orders placed again
+     * (the close cancelled them), the stop loss watched again, and the trail
+     * waiting for the take profit price. Before this, the deal stayed marked
+     * as closing in memory, so neither its stop loss nor its trail could act
+     * until the worker restarted.
+     *
+     * Queued behind the deal lock: the refusal is handled inside
+     * `closeDealById`, which holds it, and `rebuildDealOrders` places through
+     * `placeOrders`, which takes it. Same key as `restartDeal`, which runs the
+     * same rebuild.
+     */
+    @IdMute(
+      mutex,
+      (botId: string, dealId: string) => `restartDeal${botId}${dealId}`,
+    )
+    async resumeAfterTrailingTpAbandoned(
+      _botId: string,
+      dealId: string,
+      why: string,
+      type: MessageTypeEnum,
+    ) {
+      try {
+        const dealKey = `${this.botId}${dealId}`
+        await mutex.lock(dealKey)
+        mutex.release(dealKey)
+        const live = this.getDeal(dealId)
+        if (
+          !live ||
+          live.deal.status !== DCADealStatusEnum.open ||
+          this.pendingClose.has(dealId) ||
+          !this.shouldProceed()
+        ) {
+          return
+        }
+        this.endCloseExecution(dealId)
+        await this.disarmAbandonedTrailingTp(live)
+        live.closeBySl = false
+        live.notCheckSl = false
+        this.dealsForStopLoss.delete(dealId)
+        await this.setDealForStopLoss(live)
+        const symbol = live.deal.symbol.symbol
+        this.handleLog(
+          `Deal ${dealId} trailing take profit did not close (${why}); placing the deal's orders again, trailing waits for the take profit`,
+        )
+        this.botEventDb.createData({
+          userId: this.userId,
+          botId: this.botId,
+          event: 'Take Profit',
+          botType: this.botType,
+          description: trailingTpAbandonedMessage(why),
+          paperContext: !!this.data?.paperContext,
+          deal: dealId,
+          symbol,
+          type,
+        })
+        await this.rebuildDealOrders(this.getDeal(dealId) ?? live, dealId)
+      } catch (e) {
+        this.handleWarn(
+          `Deal ${dealId} could not be restored after its trailing take profit did not close: ${(e as Error)?.message ?? e}`,
+        )
+      }
     }
 
     /**
