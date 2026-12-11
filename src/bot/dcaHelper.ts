@@ -3322,6 +3322,39 @@ function createDCABotHelper<
         // view is overridden here; the bot's DCA settings are kept.
         ...(!deal && this.singlePositionActive ? { useDca: false } : {}),
       }
+      // Spec 415: merged deals written before `mergeDealsBody` stored close
+      // conditions have none of their own, and the only bot conditions a
+      // merge follows are `techInd` and `webhook`. Any other inherited value except `tp` (`manual`, which
+      // the dashboard stores whenever the bot's TP/SL is off, or
+      // `dynamicAr`) is not a choice made for this deal: it is treated as
+      // missing, so a take profit or stop loss switched on later is placed
+      // and armed.
+      const mergedUnset = (
+        own: CloseConditionEnum | undefined,
+        inherited: CloseConditionEnum | undefined,
+      ) =>
+        !!deal?.parent &&
+        own == null &&
+        inherited != null &&
+        inherited !== CloseConditionEnum.tp &&
+        inherited !== CloseConditionEnum.techInd &&
+        inherited !== CloseConditionEnum.webhook
+      if (
+        mergedUnset(
+          deal?.settings?.dealCloseCondition,
+          settings.dealCloseCondition,
+        )
+      ) {
+        settings.dealCloseCondition = undefined
+      }
+      if (
+        mergedUnset(
+          deal?.settings?.dealCloseConditionSL,
+          settings.dealCloseConditionSL,
+        )
+      ) {
+        settings.dealCloseConditionSL = undefined
+      }
       if (deal?._id) {
         // Spec 272 §1.6: remembered for `checkDealsStopLoss`. Created here
         // too: a helper built off the prototype has no field initialisers.
