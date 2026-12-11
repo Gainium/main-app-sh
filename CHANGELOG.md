@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.145.8] - 2026-12-11
+
+### Changed
+
+- Signal Bot secrets can be sealed by the host's credential sealer; stored values are upgraded on first read
+
 ## [1.145.7] - 2026-12-11
 
 ### Fixed
