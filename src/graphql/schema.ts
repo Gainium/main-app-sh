@@ -4215,6 +4215,7 @@ export const BotSchema = /* GraphQL */ `
     trailingSl: Boolean
     trailingTp: Boolean
     trailingTpPerc: String
+    comboTrailOptIn: Boolean
     useCloseAfterX: Boolean
     useCloseAfterXwin: Boolean
     closeAfterXwin: String
