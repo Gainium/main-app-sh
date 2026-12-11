@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.145.5] - 2026-12-11
+
+### Fixed
+
+- Coin-margined (inverse) futures positions now average their entry the way the exchange does (contracts divided by their value in coin), so take profit, stop loss and the trailing take profit's break-even check are priced from the real entry; open deals get the corrected average on start
+
 ## [1.145.4] - 2026-12-11
 
 ### Fixed
