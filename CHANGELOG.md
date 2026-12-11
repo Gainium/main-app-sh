@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.145.9] - 2026-12-11
+
+### Fixed
+
+- A settings save made while a DCA or Combo deal is being opened now waits for that deal to place its orders, so the deal no longer gets a second take profit or DCA order
+
 ## [1.145.8] - 2026-12-11
 
 ### Changed
