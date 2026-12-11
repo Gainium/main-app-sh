@@ -43903,6 +43903,18 @@ function createDCABotHelper<
                   botSettings.dealCloseConditionSL ===
                     CloseConditionEnum.webhook)
               : !!(followSl && botSettings.useSl)
+          // The merged deal keeps its own close conditions. Without them it
+          // reads the bot's, and a bot that closes manually (a terminal deal
+          // opened without a take profit) made a take profit set on the merged
+          // deal later a no-op: saved and shown, never sent to the exchange.
+          // An exit it follows keeps the bot's condition; one it does not
+          // follow is a percentage exit, so turning it on later places it.
+          const dealCloseCondition = useTp
+            ? (botSettings.dealCloseCondition ?? CloseConditionEnum.tp)
+            : CloseConditionEnum.tp
+          const dealCloseConditionSL = useSl
+            ? (botSettings.dealCloseConditionSL ?? CloseConditionEnum.tp)
+            : CloseConditionEnum.tp
           const followDca = !!options?.useDca && mergeDcaSupported(botSettings)
           const botOrders = Math.max(1, +(botSettings.ordersCount ?? 1) || 1)
           const dcaOrders = followDca
@@ -43986,6 +43998,8 @@ function createDCABotHelper<
               orderSize: followDca ? botSettings.orderSize : `${initialQuote}`,
               useTp,
               useSl,
+              dealCloseCondition,
+              dealCloseConditionSL,
               slPerc: this.data.settings.slPerc,
               useDca: followDca,
               useSmartOrders: followDca && !!botSettings.useSmartOrders,

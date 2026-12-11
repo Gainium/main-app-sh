@@ -541,6 +541,39 @@ describe('mergeDeals — the merged deal follows the bot TP / SL on request', ()
     expect(s.useSl).to.equal(false)
   })
 
+  it('a manual-close bot: the merged deal gets its own percentage close conditions', async function () {
+    // A terminal deal opened without a take profit closes manually. The merged
+    // deal must not inherit that, or a take profit set on it later is never
+    // placed.
+    this.timeout(10_000)
+    const s = await merge({
+      useTp: false,
+      dealCloseCondition: 'manual',
+      useSl: false,
+      dealCloseConditionSL: 'manual',
+    })
+    expect(s.useTp).to.equal(false)
+    expect(s.dealCloseCondition).to.equal('tp')
+    expect(s.dealCloseConditionSL).to.equal('tp')
+  })
+
+  it('a followed exit keeps the bot close condition', async function () {
+    this.timeout(10_000)
+    const hook = await merge({
+      useTp: true,
+      dealCloseCondition: 'webhook',
+      useSl: true,
+      dealCloseConditionSL: 'techInd',
+    })
+    expect(hook.useTp).to.equal(true)
+    expect(hook.dealCloseCondition).to.equal('webhook')
+    expect(hook.useSl).to.equal(true)
+    expect(hook.dealCloseConditionSL).to.equal('techInd')
+    const pct = await merge(percentExits, { useTp: true, useSl: true })
+    expect(pct.dealCloseCondition).to.equal('tp')
+    expect(pct.dealCloseConditionSL).to.equal('tp')
+  })
+
   it('a bot without that exit, or with risk-reward exits, gives none', async function () {
     this.timeout(10_000)
     const off = await merge(
