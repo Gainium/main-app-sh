@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.145.10] - 2026-12-11
+
+### Fixed
+
+- A DCA futures deal no longer counts an entry fill twice when its ledger is rebuilt while the fill's booking is still queued, which left the deal larger than its position and the final close refused as "nothing left to close"
+
 ## [1.145.9] - 2026-12-11
 
 ### Fixed
