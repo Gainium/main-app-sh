@@ -336,7 +336,7 @@ describe('terminal import with an unusable size (spec 262)', () => {
       precision: 3,
       rows: [row({ origQty: 'NaN', executedQty: 'NaN' })],
     })
-    expect(await bot.getAvgPrice(DEAL_ID)).to.deep.equal({ avg: 0, display: 0 })
+    expect(await bot.getAvgPrice(DEAL_ID)).to.deep.include({ avg: 0, display: 0 })
   })
 
   it('§1.4 a fold whose entries all moved something is unchanged', async () => {

@@ -13911,7 +13911,7 @@ function createDCABotHelper<
     private async getAvgPrice(
       dealId: string,
       asOf?: number,
-    ): Promise<{ avg: number; display: number }> {
+    ): Promise<{ avg: number; display: number; qty?: number }> {
       // A base order that ended CANCELED with a fill is the deal's entry
       // all the same: `findBaseOrderByDeal`, `updateUsage` and
       // `updateDealBalances` count it, and `updateUsage` divides the quote it
@@ -13962,7 +13962,7 @@ function createDCABotHelper<
           )
         }
         const avg = Number.isFinite(pos.price) ? pos.price : 0
-        return { avg, display: avg }
+        return { avg, display: avg, qty: pos.qty }
       }
       const filledDealOrder = entryRows.filter(
         (o) =>
@@ -20206,6 +20206,19 @@ function createDCABotHelper<
       this.handleLog(
         `Deal ${dealId} average ${d.deal.settings.avgPrice || d.deal.avgPrice} left out its settled base order, set ${avg}`,
       )
+      await this.applyRestoredAverage(d, avg, display)
+    }
+
+    /**
+     * Write a recomputed average to an open deal and rebuild `currentOrders`
+     * from it. Sends and cancels nothing (spec 129 §4.4).
+     */
+    private async applyRestoredAverage(
+      d: FullDeal<ExcludeDoc<Deal>>,
+      avg: number,
+      display: number,
+    ) {
+      const dealId = `${d.deal._id}`
       d.deal.avgPrice = avg
       d.deal.displayAvg = display
       d.deal.settings.avgPrice = avg
@@ -20226,6 +20239,59 @@ function createDCABotHelper<
         d.deal,
         false,
       )
+    }
+
+    /**
+     * Spec 414: bring an open coin-margined deal's stored average to the
+     * contract-weighted harmonic mean of its fills on start.
+     *
+     * The fold averaged inverse contracts arithmetically before spec 414,
+     * and `getAvgPrice` only runs on a fill, so a deal averaged before the
+     * fix keeps an entry above the real one, pricing its take profit, stop
+     * loss and trailing break-even floor off it, until its next fill, which
+     * may never come. Same write as spec 129: places and cancels nothing, so
+     * a resting take profit keeps its price until something re-places it.
+     * Bitget coin-margined positions are sized in base and were already
+     * right; Combo has its own `restoreWork`.
+     */
+    private async restoreCoinmAverage(d: FullDeal<ExcludeDoc<Deal>>) {
+      if (
+        !this.futures ||
+        !this.coinm ||
+        this.isBitget ||
+        this.combo ||
+        d.deal.parent
+      ) {
+        return
+      }
+      const { avg, display, qty } = await this.getAvgPrice(`${d.deal._id}`)
+      if (!(avg > 0) || !isFinite(avg)) {
+        return
+      }
+      // On a service restart the order map comes from a delayed snapshot
+      // that can miss the latest fill. Write only when the fold accounts for
+      // the position the deal itself booked, fill by fill, so a partial map
+      // never replaces a good average with a worse one.
+      const booked = this.isLong
+        ? d.deal.currentBalances.base
+        : d.deal.initialBalances.base - d.deal.currentBalances.base
+      if (
+        !(qty !== undefined && booked > 0) ||
+        Math.abs(qty - booked) > booked * 0.0025
+      ) {
+        return
+      }
+      const stored = d.deal.avgPrice
+      if (
+        Math.abs(avg - stored) <= 1e-9 * avg &&
+        Math.abs(avg - (d.deal.settings.avgPrice ?? 0)) <= 1e-9 * avg
+      ) {
+        return
+      }
+      this.handleLog(
+        `Deal ${d.deal._id} coin-margined average ${stored} was not the harmonic mean of its fills, set ${avg}`,
+      )
+      await this.applyRestoredAverage(d, avg, display)
     }
 
     /**
@@ -20739,6 +20805,8 @@ function createDCABotHelper<
           this.resumeBaseEntryRemainder(d)
           // Spec 129: before anything below places from `currentOrders`.
           await this.restoreSettledBaseEntryAverage(d)
+          // Spec 414: same point, same rule (places nothing).
+          await this.restoreCoinmAverage(d)
           await this.refreshAddFundsDisplayAvg(d)
           if (!serviceRestart) {
             // Spec `402`: a fill the order checks above just handed to

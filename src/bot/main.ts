@@ -1,5 +1,6 @@
 import { isMainThread, parentPort, threadId } from 'worker_threads'
 import { profitByHourInc, type FiatProfitPart } from '../utils/fiatProfit'
+import { inverseAverageEntry } from './inverseEntry'
 import { v4 } from 'uuid'
 import type DB from '../db'
 import type {
@@ -9012,10 +9013,17 @@ class MainBot<T extends IMainBot> {
         this.coinm && !this.isBitget
           ? positionCoinm + orderCoinm
           : qty + current.qty
+      // Spec 414: an inverse contract's entry is the contract-weighted
+      // HARMONIC mean, not the arithmetic one (which sits above it).
       current.price =
         this.coinm && !this.isBitget
           ? this.math.round(
-              (positionCoinm * current.price + orderCoinm * price) / totalQty,
+              inverseAverageEntry(
+                positionCoinm,
+                current.price,
+                orderCoinm,
+                price,
+              ),
               ed?.priceAssetPrecision,
             )
           : this.math.round(
