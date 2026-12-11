@@ -6644,6 +6644,17 @@ function createBotHelper<
       // No teardown here: `start()` cancels the whole book once, right before
       // the fresh grid is placed, so the bot is not left without orders for
       // the whole load. Every `start()` exit before that point sweeps it.
+      // A grid still waiting for its start price has bought nothing yet: an
+      // edit that sends no buy type keeps the one chosen at start (spec 413).
+      if (
+        !buyType &&
+        !this.data?.haveStarted &&
+        this.swapType !== BuyTypeEnum.proceed
+      ) {
+        buyType = this.swapType
+        buyCount = `${this.swapSellCount}`
+        buyAmount = this.swapOrderQty
+      }
       if (!buyType) {
         this.restart = true
       } else {
