@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.145.3] - 2026-12-11
+
+### Fixed
+
+- A trailing take profit that fired but did not close (refused by the exchange, or a chasing close whose price fell back below break-even) now puts the deal back to waiting for the take profit, with its orders placed again, instead of leaving it marked as closing or selling at a loss at market
+
 ## [1.145.2] - 2026-12-11
 
 ### Fixed
