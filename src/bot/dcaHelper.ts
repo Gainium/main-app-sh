@@ -1534,6 +1534,12 @@ function createDCABotHelper<
     processedFilled: Map<string, Set<string>> = new Map()
     /** Processed deal update list */
     dealUpdateOrders: Map<string, Set<string>> = new Map()
+    /**
+     * Spec `417`. Entry fills the last ledger rebuild of a deal
+     * (`updateDealBalances`) counted before their `updateDeal` booked them.
+     * `updateDeal` must not add them to `currentBalances` a second time.
+     */
+    ledgerCountedFills: Map<string, Set<string>> = new Map()
     feeProcessed: Map<string, Set<string>> = new Map()
     /** Lock sl check */
     lockSLCheck = false
@@ -14112,7 +14118,16 @@ function createDCABotHelper<
         findDeal.deal.lastPrice = this.isLong
           ? Math.min(findDeal.deal.lastPrice, parseFloat(order.price))
           : Math.max(findDeal.deal.lastPrice, parseFloat(order.price))
-        if (!roa) {
+        // Spec `417`. A ledger rebuild that ran while this booking was queued
+        // has counted this fill already.
+        const countedFills = this.ledgerCountedFills?.get(dealId)
+        const alreadyCounted = !!countedFills?.delete(clientOrderId)
+        if (!roa && alreadyCounted) {
+          this.handleLog(
+            `Order ${clientOrderId} already counted in deal ${dealId} balances`,
+          )
+        }
+        if (!roa && !alreadyCounted) {
           findDeal.deal.currentBalances = {
             base:
               findDeal.deal.currentBalances.base +
@@ -41628,6 +41643,8 @@ function createDCABotHelper<
       this.currentMethods = new Map()
       this.afterIndicatorsConnected = []
       this.ordersInBetweenUpdates = new Set()
+      // Spec `417`: deals are reloaded with their persisted balances.
+      this.ledgerCountedFills = new Map()
       this.dealsByMarketProcessing = new Set()
       this.zeroFee = false
       this.startSent = false
@@ -42052,6 +42069,23 @@ function createDCABotHelper<
               o.typeOrder !== TypeOrderEnum.dealTP ||
               !partialTp.has(o.clientOrderId),
           )
+        // Spec `417`. A rebuild that counts an entry fill whose `updateDeal`
+        // is still queued already holds it; record that so the queued booking
+        // does not add it again. Each rebuild replaces the deal's record.
+        const bookedFills = this.dealUpdateOrders?.get(`${findDeal.deal._id}`)
+        this.ledgerCountedFills?.set(
+          `${findDeal.deal._id}`,
+          new Set(
+            filled
+              .filter(
+                (o) =>
+                  o.typeOrder === TypeOrderEnum.dealRegular &&
+                  !isAddFundsOrder(o) &&
+                  !bookedFills?.has(o.clientOrderId),
+              )
+              .map((o) => o.clientOrderId),
+          ),
+        )
         const filledBase =
           filled.reduce(
             (acc, v) => acc + executedFillQty(v) * (v.side === 'BUY' ? 1 : -1),
