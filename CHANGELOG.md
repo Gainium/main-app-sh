@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.145.2] - 2026-12-11
+
+### Fixed
+
+- Combo bot settings now report whether the take profit trail is switched on by the owner, so the dashboard can show the trailing switch as the engine applies it
+
 ## [1.145.1] - 2026-12-10
 
 ### Fixed
