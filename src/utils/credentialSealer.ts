@@ -38,6 +38,12 @@ export type ApiKeyIdentity = {
   id: string
 }
 
+/** One Signal Bot's secret, identified by its owner and container bot id. */
+export type SignalSecretIdentity = {
+  userId: string
+  botId: string
+}
+
 /** The three stored fields of one connection, in plaintext. */
 export type ConnectionPlaintext = {
   key: string
@@ -72,6 +78,14 @@ export interface CredentialSealer {
 
   /** Seal one API-key secret. */
   sealApiSecret(identity: ApiKeyIdentity, plaintext: string): Promise<string>
+  /**
+   * Seal one Signal Bot secret. Optional: a host without it keeps the local
+   * at-rest format for these.
+   */
+  sealSignalSecret?(
+    identity: SignalSecretIdentity,
+    plaintext: string,
+  ): Promise<string>
 }
 
 let sealer: CredentialSealer | null = null

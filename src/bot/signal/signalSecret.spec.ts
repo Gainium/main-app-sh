@@ -7,6 +7,8 @@ process.env.NODE_ENV = 'testing'
  */
 import { describe, it } from 'mocha'
 import { expect } from 'chai'
+import { setCredentialSealer } from '../../utils/credentialSealer'
+import { setCredentialResolver } from '../../utils/credentialResolver'
 import {
   SIGNAL_SECRET_CHARS,
   SIGNAL_SECRET_MISMATCH,
@@ -15,7 +17,9 @@ import {
   openSignalSecret,
   redactSecretIn,
   sealSignalSecret,
+  sealSignalSecretLocal,
   secretsMatch,
+  signalSecretNeedsReseal,
   signalSecretRefusal,
 } from './signalSecret'
 
@@ -32,13 +36,50 @@ describe('spec 347 — Signal Bot secret', () => {
     expect(SIGNAL_SECRET_CHARS).to.be.at.least(32)
   })
 
-  it('is stored encrypted, never in clear, and reads back', () => {
+  it('is stored encrypted, never in clear, and reads back', async () => {
     const s = newSignalSecret()
-    const sealed = sealSignalSecret(s)
+    const sealed = await sealSignalSecret(s, { userId: 'u', botId: 'b' })
     expect(sealed).not.to.contain(s)
-    expect(openSignalSecret(sealed)).to.equal(s)
-    expect(openSignalSecret(undefined)).to.equal(undefined)
-    expect(openSignalSecret('')).to.equal(undefined)
+    expect(await openSignalSecret(sealed)).to.equal(s)
+    expect(await openSignalSecret(sealSignalSecretLocal(s))).to.equal(s)
+    expect(await openSignalSecret(undefined)).to.equal(undefined)
+    expect(await openSignalSecret('')).to.equal(undefined)
+    // No host sealer: nothing is due an upgrade.
+    expect(signalSecretNeedsReseal(sealed)).to.equal(false)
+  })
+
+  it('uses the host sealer when it has one, and flags local values for upgrade', async () => {
+    const store = new Map<string, string>()
+    setCredentialResolver({
+      canResolve: (v: string) => store.has(v),
+      resolve: async (v: string) => store.get(v)!,
+    } as never)
+    setCredentialSealer({
+      sealConnection: async () => {
+        throw new Error('unused')
+      },
+      sealApiSecret: async () => {
+        throw new Error('unused')
+      },
+      sealSignalSecret: async (id, plain) => {
+        const blob = `host:${id.userId}:${id.botId}:${store.size}`
+        store.set(blob, plain)
+        return blob
+      },
+    })
+    try {
+      const s = newSignalSecret()
+      const local = sealSignalSecretLocal(s)
+      expect(signalSecretNeedsReseal(local)).to.equal(true)
+      const host = await sealSignalSecret(s, { userId: 'u1', botId: 'b1' })
+      expect(host.startsWith('host:u1:b1:')).to.equal(true)
+      expect(signalSecretNeedsReseal(host)).to.equal(false)
+      expect(await openSignalSecret(host)).to.equal(s)
+      expect(await openSignalSecret(local)).to.equal(s)
+    } finally {
+      setCredentialSealer(null)
+      setCredentialResolver(null)
+    }
   })
 
   it('compares in constant time (digests), any lengths', () => {

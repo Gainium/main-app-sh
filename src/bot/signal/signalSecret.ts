@@ -2,13 +2,18 @@
  * Spec 347 — the per-bot Signal Bot secret.
  *
  * The container uuid says which bot a signal is for; the secret proves the
- * sender may drive it. Generated with the crypto RNG, stored encrypted with
- * the platform's at-rest helper (`utils/crypto`, the same one exchange keys
- * use), compared in constant time, and never written to a log, a bot message,
+ * sender may drive it. Generated with the crypto RNG, stored encrypted the
+ * way exchange keys are (the host's sealer when it registers one, otherwise
+ * the local at-rest helper `utils/crypto`), compared in constant time, and never written to a log, a bot message,
  * a notice or the signal log's raw payload.
  */
 import { createHash, randomBytes, timingSafeEqual } from 'crypto'
-import { decrypt, encrypt } from '../../utils/crypto'
+import { decryptAsync, encrypt } from '../../utils/crypto'
+import {
+  getCredentialSealer,
+  type SignalSecretIdentity,
+} from '../../utils/credentialSealer'
+import { isResolverManaged } from '../../utils/credentialResolver'
 import { REDACTED } from './signalPayload'
 
 export { REDACTED }
@@ -24,13 +29,41 @@ export function newSignalSecret(): string {
   return randomBytes(30).toString('base64url').slice(0, SIGNAL_SECRET_CHARS)
 }
 
-export const sealSignalSecret = (secret: string): string => encrypt(secret)
+/**
+ * The local at-rest form, for a secret whose bot id is not known yet (create).
+ * The first read upgrades it to the host's form (`signalSecretNeedsReseal`).
+ */
+export const sealSignalSecretLocal = (secret: string): string => encrypt(secret)
+
+/** The stored form of a secret: the host's sealer when it has one, else local. */
+export async function sealSignalSecret(
+  secret: string,
+  identity: SignalSecretIdentity,
+): Promise<string> {
+  const sealer = getCredentialSealer()
+  if (sealer?.sealSignalSecret) {
+    return sealer.sealSignalSecret(identity, secret)
+  }
+  return encrypt(secret)
+}
+
+/**
+ * True when a stored value is in the local format while the host could seal it
+ * its own way — i.e. it is due an upgrade.
+ */
+export const signalSecretNeedsReseal = (stored: unknown): boolean =>
+  typeof stored === 'string' &&
+  stored !== '' &&
+  !isResolverManaged(stored) &&
+  !!getCredentialSealer()?.sealSignalSecret
 
 /** The stored secret in clear, or undefined when absent / unreadable. */
-export function openSignalSecret(sealed: unknown): string | undefined {
+export async function openSignalSecret(
+  sealed: unknown,
+): Promise<string | undefined> {
   if (typeof sealed !== 'string' || !sealed) return undefined
   try {
-    const clear = decrypt(sealed)
+    const clear = await decryptAsync(sealed)
     return clear ? clear : undefined
   } catch {
     return undefined

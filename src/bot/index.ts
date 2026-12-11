@@ -70,6 +70,8 @@ import {
   newSignalSecret,
   openSignalSecret,
   sealSignalSecret,
+  sealSignalSecretLocal,
+  signalSecretNeedsReseal,
   signalSecretRefusal,
 } from './signal/signalSecret'
 import { buyDialogEventsFor } from './buyDialogEvent'
@@ -5219,7 +5221,7 @@ class Bot<T extends UserSchema = UserSchema> {
       {
         kind: 'signal',
         signalSettings: resolveSignalSettings(input.signalSettings, futures),
-        signalSecret: sealSignalSecret(secret),
+        signalSecret: sealSignalSecretLocal(secret),
       },
     )
     if (created.status === StatusEnum.ok && created.data) {
@@ -5418,13 +5420,41 @@ class Bot<T extends UserSchema = UserSchema> {
       (
         await hedgeDCABotDb.readData(
           { _id: containerId, kind: 'signal' },
-          { signalSecret: 1 },
+          { signalSecret: 1, userId: 1 },
         )
-      )?.data?.result as { signalSecret?: string } | undefined | null
+      )?.data?.result as
+        | { signalSecret?: string; userId?: string }
+        | undefined
+        | null
     const doc = await read()
     if (!doc) return undefined
-    const current = openSignalSecret(doc.signalSecret)
-    if (current) return current
+    const identity = { userId: String(doc.userId ?? ''), botId: containerId }
+    const current = await openSignalSecret(doc.signalSecret)
+    if (current) {
+      if (signalSecretNeedsReseal(doc.signalSecret)) {
+        // Upgrade the stored form in place. Compare-and-swap on the value
+        // read, so a concurrent regenerate wins; a failure keeps the old form.
+        try {
+          await hedgeDCABotDb.updateData(
+            {
+              _id: containerId,
+              kind: 'signal',
+              signalSecret: doc.signalSecret,
+            } as any,
+            {
+              $set: { signalSecret: await sealSignalSecret(current, identity) },
+            },
+          )
+        } catch (e) {
+          logger.warn(
+            `${loggerPrefix} Signal Bot ${containerId} secret reseal skipped: ${
+              (e as Error)?.message ?? e
+            }`,
+          )
+        }
+      }
+      return current
+    }
     await hedgeDCABotDb.updateData(
       {
         _id: containerId,
@@ -5435,7 +5465,11 @@ class Bot<T extends UserSchema = UserSchema> {
           { signalSecret: '' },
         ],
       } as any,
-      { $set: { signalSecret: sealSignalSecret(newSignalSecret()) } },
+      {
+        $set: {
+          signalSecret: await sealSignalSecret(newSignalSecret(), identity),
+        },
+      },
     )
     return openSignalSecret((await read())?.signalSecret)
   }
@@ -5460,7 +5494,11 @@ class Bot<T extends UserSchema = UserSchema> {
     const secret = newSignalSecret()
     const res = await hedgeDCABotDb.updateData(
       { _id: botId, userId, kind: 'signal' },
-      { $set: { signalSecret: sealSignalSecret(secret) } },
+      {
+        $set: {
+          signalSecret: await sealSignalSecret(secret, { userId, botId }),
+        },
+      },
     )
     if (res.status === StatusEnum.notok) return res
     logger.info(`${loggerPrefix} Signal Bot ${botId} secret regenerated`)
