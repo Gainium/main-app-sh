@@ -14462,12 +14462,23 @@ class MainBot<T extends IMainBot> {
    * branches around the order-processing path), so gating only these four call
    * sites on the flag left the module self-contradictory.
    *
-   * The OKX arm still consults it, and must: `okx` also matches OKX **spot**,
-   * where base sizing is correct. `okxLinear`/`okxInverse` carry
-   * `settings.futures === true`.
+   * The OKX arm is keyed on the exchange for the same reason: `okx` also
+   * matches OKX **spot**, where base sizing is correct, so only the contract
+   * venues `okxLinear`/`okxInverse` qualify. It used to be `okx && futures`,
+   * and a spot OKX bot whose stored `settings.futures` was `true` (saved via an
+   * imported settings blob) had every order multiplied by the lot-step
+   * denominator — up to 10^8x — on the way out.
    */
   get sizedInContracts() {
-    return this.kucoinFutures || (this.okx && this.futures)
+    return this.kucoinFutures || this.okxContracts
+  }
+
+  /** OKX contract venues (sized in contracts); never OKX spot. */
+  get okxContracts() {
+    return (
+      this.data?.exchange === ExchangeEnum.okxLinear ||
+      this.data?.exchange === ExchangeEnum.okxInverse
+    )
   }
 
   get kucoinSpot() {

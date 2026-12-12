@@ -289,7 +289,10 @@ import {
   HEDGE_DCA_PER_WORKER,
   HEDGE_PER_WORKER,
 } from '../config'
-import { applyGridFuturesConstraints } from '../server/v2/helpers'
+import {
+  applyGridFuturesConstraints,
+  withVenueContractFlags,
+} from '../server/v2/helpers'
 import RedisClient from '../db/redis'
 import {
   restartOrderProjection,
@@ -4078,7 +4081,9 @@ class Bot<T extends UserSchema = UserSchema> {
     paperContext: boolean,
   ) {
     const { vars, ...rawSettings } = _settings
-    const settings = applyGridFuturesConstraints(rawSettings)
+    const settings = applyGridFuturesConstraints(
+      withVenueContractFlags(rawSettings, rawSettings.exchange),
+    )
     if (
       (isPaper(settings.exchange) && !paperContext) ||
       (!isPaper(settings.exchange) && paperContext)
@@ -4439,7 +4444,7 @@ class Bot<T extends UserSchema = UserSchema> {
     // the startDca indicator that prices its ladder, or it can never open a
     // deal. Seed it at creation so no client can produce one without. Bug #463.
     const sourced = prepareIndicatorSources(
-      ensureDynamicArIndicator(rest),
+      ensureDynamicArIndicator(withVenueContractFlags(rest, rest.exchange)),
       rest.exchange,
       filterIndicatorIntervalsByExchange,
     )
@@ -4608,7 +4613,7 @@ class Bot<T extends UserSchema = UserSchema> {
     const { vars, pairSource, ...rest } = _settings
     // Spec 419: normalise and check indicator data sources.
     const sourced = prepareIndicatorSources(
-      ensureDynamicArIndicator(rest),
+      ensureDynamicArIndicator(withVenueContractFlags(rest, rest.exchange)),
       rest.exchange,
       filterIndicatorIntervalsByExchange,
     )
@@ -5732,10 +5737,12 @@ class Bot<T extends UserSchema = UserSchema> {
     }
     const settingKeys = Object.keys(settings)
     if (settingKeys.length > 0) {
-      set.$set.settings = applyGridFuturesConstraints({
-        ...oldSettings.settings,
-        ...settings,
-      })
+      set.$set.settings = applyGridFuturesConstraints(
+        withVenueContractFlags(
+          { ...oldSettings.settings, ...settings },
+          oldSettings.exchange,
+        ),
+      )
     }
     const ignoreChanges = [
       'coinm',
@@ -6174,10 +6181,12 @@ class Bot<T extends UserSchema = UserSchema> {
       // Spec 419: normalise and check indicator data sources on the merged
       // result, so a switch to dynamic ATR/ADR levels cannot strand a source.
       const sourced = prepareIndicatorSources(
-        ensureDynamicArIndicator({
-          ...oldSettings.settings,
-          ...settings,
-        }),
+        ensureDynamicArIndicator(
+          withVenueContractFlags(
+            { ...oldSettings.settings, ...settings },
+            oldSettings.exchange,
+          ),
+        ),
         oldSettings.exchange,
         filterIndicatorIntervalsByExchange,
       )
@@ -6509,10 +6518,12 @@ class Bot<T extends UserSchema = UserSchema> {
       // Spec 419: normalise and check indicator data sources on the merged
       // result, so a switch to dynamic ATR/ADR levels cannot strand a source.
       const sourced = prepareIndicatorSources(
-        ensureDynamicArIndicator({
-          ...oldSettings.settings,
-          ...settings,
-        }),
+        ensureDynamicArIndicator(
+          withVenueContractFlags(
+            { ...oldSettings.settings, ...settings },
+            oldSettings.exchange,
+          ),
+        ),
         oldSettings.exchange,
         filterIndicatorIntervalsByExchange,
       )

@@ -7,6 +7,7 @@ import {
   ExchangeInUser,
   BotSettings,
   StrategyEnum,
+  ExchangeEnum,
 } from '../../../types'
 import { globalVarsDb } from '../../db/dbInit'
 import DB from '../../db'
@@ -396,6 +397,25 @@ export const clonedBotPair = <T, O>(
   overridePair: O | undefined,
 ): T | O =>
   Array.isArray(overridePair) && overridePair.length ? overridePair : sourcePair
+
+/**
+ * `settings.futures` and `settings.coinm` describe the VENUE, not a user
+ * choice, so they are always taken from the bot's exchange and never from the
+ * client. The dashboards' "Import settings" and any API caller can otherwise
+ * save `futures: true` on a spot bot, which the engine then sizes, books and
+ * margins as a futures bot. Same authority the REST v2 create path uses
+ * (`addAditionalFields`).
+ */
+export const withVenueContractFlags = <
+  T extends { futures?: boolean; coinm?: boolean },
+>(
+  settings: T,
+  exchange: ExchangeEnum,
+): T => ({
+  ...settings,
+  futures: isFutures(exchange),
+  coinm: isCoinm(exchange),
+})
 
 export const applyGridFuturesConstraints = <T extends Partial<BotSettings>>(
   settings: T,
