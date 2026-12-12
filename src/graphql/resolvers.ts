@@ -8,6 +8,10 @@ import {
   updateCoinList,
 } from '../coinLists/coinLists'
 import { applyPairSourceToInput } from '../coinLists/pairSource'
+import {
+  getUserDashboards,
+  saveUserDashboard,
+} from '../userDashboards/userDashboards'
 import type { CoinListRole, CoinListSource } from '../../types'
 import { v4 } from 'uuid'
 import AuthFailureGuard from '../bot/authGuard'
@@ -5044,6 +5048,21 @@ const resolvers = <
         total: response.status === StatusEnum.ok ? response.data.count : 0,
       }
     },
+    // Spec 424: the user's dashboards, kept server-side.
+    getUserDashboards: async (
+      _parent: any,
+      _args: any,
+      { token, req }: InputRequest,
+    ) => {
+      if (token === 'demo' || !req.user?.authorized) {
+        return errorAccess()
+      }
+      const user = await findUser(token)
+      if (user.status === StatusEnum.notok) {
+        return user
+      }
+      return getUserDashboards(`${user.data._id}`)
+    },
     // Spec 404: coin lists.
     getCoinLists: async (_parent: any, _args: any, { token }: InputRequest) => {
       const user = await findUser(token)
@@ -5624,6 +5643,22 @@ const resolvers = <
       }
     },
     // Spec 404: coin lists.
+    saveUserDashboard: async (
+      _parent: any,
+      {
+        input,
+      }: { input: { key: string; value: string; baseVersion: number } },
+      { token, req }: InputRequest,
+    ) => {
+      if (token === 'demo' || !req.user?.authorized) {
+        return errorAccess()
+      }
+      const user = await findUser(token)
+      if (user.status === StatusEnum.notok) {
+        return user
+      }
+      return saveUserDashboard(`${user.data._id}`, input)
+    },
     createCoinList: async (
       _parent: any,
       {

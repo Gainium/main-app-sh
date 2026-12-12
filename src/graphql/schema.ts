@@ -7331,6 +7331,45 @@ export const CoinListsSchema = /* GraphQL */ `
   }
 `
 
+/** Spec 424: the user's dashboards, kept server-side. */
+export const UserDashboardsSchema = /* GraphQL */ `
+  type UserDashboard {
+    key: String!
+    "The dashboard store's JSON text; null after the inactive-account cleanup."
+    value: String
+    version: Int!
+    updated: Date
+    clearedAt: Date
+  }
+  type UserDashboardsResponse implements BasicResponse {
+    status: Status
+    reason: String
+    data: [UserDashboard!]
+  }
+  type SaveUserDashboardResult {
+    "False when the save was based on an older version: dashboard is the newer one."
+    saved: Boolean!
+    dashboard: UserDashboard!
+  }
+  type SaveUserDashboardResponse implements BasicResponse {
+    status: Status
+    reason: String
+    data: SaveUserDashboardResult
+  }
+  input SaveUserDashboardInput {
+    key: String!
+    value: String!
+    "The version this value was based on; 0 for the first save."
+    baseVersion: Int!
+  }
+  type Query {
+    getUserDashboards: UserDashboardsResponse
+  }
+  type Mutation {
+    saveUserDashboard(input: SaveUserDashboardInput!): SaveUserDashboardResponse
+  }
+`
+
 export default [
   BasicSchema,
   UserSchema,
@@ -7340,5 +7379,6 @@ export default [
   BotSchema,
   GlobalVariablesSchema,
   CoinListsSchema,
+  UserDashboardsSchema,
   AddExchangeInput,
 ]

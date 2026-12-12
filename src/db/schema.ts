@@ -49,6 +49,7 @@ import type {
   SignalLogSchema,
   GlobalVariablesSchema,
   CoinListSchema,
+  UserDashboardSchema,
   BrokerCodesSchema,
   HedgeComboBacktestingResult,
   HedgeDCABacktestingResult,
@@ -3712,6 +3713,16 @@ const coinListSchema = new Schema<CoinListSchema>({
   ...CreatedUpdated,
 })
 
+// Spec 424: a user's dashboards, one doc per persisted dashboard store.
+const userDashboardSchema = new Schema<UserDashboardSchema>({
+  userId: RequiredString,
+  key: RequiredString,
+  value: { type: String, default: null },
+  version: { type: Number, default: 0 },
+  clearedAt: { type: Date, default: null },
+  ...CreatedUpdated,
+})
+
 const hedgeComboBotSchema = new Schema<HedgeBotSchema>({
   share: Boolean,
   shareId: String,
@@ -3905,6 +3916,10 @@ export const registerIndexes = () => {
   coinListSchema.index({ userId: 1, name: 1 }, { unique: true })
   coinListSchema.index({ userId: 1, role: 1 })
   coinListSchema.index({ role: 1 })
+  // Spec 424: one doc per (user, dashboard store).
+  userDashboardSchema.index({ userId: 1, key: 1 }, { unique: true })
+  // Spec 424: the invariant sentinel's walk over docs no one saved lately.
+  userDashboardSchema.index({ updated: 1, userId: 1 })
   // Spec 406: the bots that follow a list (sparse: most bots follow none).
   dcaBotSchema.index({ 'pairSource.listId': 1 }, { sparse: true })
   comboBotSchema.index({ 'pairSource.listId': 1 }, { sparse: true })
@@ -4505,6 +4520,7 @@ export const registerIndexes = () => {
 const schema = {
   globalVariables: globalVariablesSchema,
   coinLists: coinListSchema,
+  userDashboards: userDashboardSchema,
   user: userSchema,
   botEvent: botEventSchema,
   changeTrail: changeTrailSchema,

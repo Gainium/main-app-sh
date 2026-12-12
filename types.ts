@@ -7114,6 +7114,21 @@ export interface CoinListSchema extends SchemaI {
   pending?: CoinListPending | null
 }
 
+/**
+ * Spec 424: one persisted dashboard store of a user, kept server-side so the
+ * user's dashboards follow them across browsers and devices. `value` is the
+ * store's JSON text (the dashboard's own shape, opaque to the server); null
+ * after the inactive-account cleanup cleared it (`clearedAt` set).
+ */
+export interface UserDashboardSchema extends SchemaI {
+  userId: string
+  key: string
+  value: string | null
+  /** +1 on every write; a save must name the version it was based on. */
+  version: number
+  clearedAt?: Date | null
+}
+
 export type CreateComboBotInput = ComboBotSettings & {
   baseAsset?: string[]
   quoteAsset?: string[]

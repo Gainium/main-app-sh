@@ -43,6 +43,7 @@ import {
   SignalLogSchema,
   GlobalVariablesSchema,
   CoinListSchema,
+  UserDashboardSchema,
   BrokerCodesSchema,
   HedgeComboBacktestingResult,
   HedgeDCABacktestingResult,
@@ -60,6 +61,10 @@ const models = {
   coinLists: model<CoinListSchema>(
     `${collections.coinLists}`,
     schema.coinLists,
+  ),
+  userDashboards: model<UserDashboardSchema>(
+    `${collections.userDashboards}`,
+    schema.userDashboards,
   ),
   user: model<UserSchema>(`${collections.user}`, schema.user),
   botEvent: model<BotEventSchema>(`${collections.botEvent}`, schema.botEvent),
