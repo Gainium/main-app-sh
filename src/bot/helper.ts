@@ -38,6 +38,11 @@ import { observedFeeOnSide, observedFeeSplit } from './orderFee'
 import { estimatedFeeRate } from './placedOrderType'
 import { observedFeeLegs, accrueFeeLedger } from './feeLedger'
 import { gridBudgetVerdict, gridBudgetRefusalMessage } from './gridBudgetGuard'
+import {
+  isPositionFill,
+  positionRebuildSlice,
+  reduceLevelOverCovers,
+} from './gridPositionFills'
 import { marketClosedLevelKey } from './marketClosedRetry'
 
 import type {
@@ -257,6 +262,7 @@ function createBotHelper<
       this.swapAssetData = null
       this.priceUpdateCallback = this.priceUpdateCallback.bind(this)
       this.processFilledOrder = this.processFilledOrder.bind(this)
+      this.processCanceledOrder = this.processCanceledOrder.bind(this)
       this.processFilledSwap = this.processFilledSwap.bind(this)
       this.processLiquidationOrder = this.processLiquidationOrder.bind(this)
       this.handleUnknownOrder = this.handleUnknownOrder.bind(this)
@@ -271,6 +277,7 @@ function createBotHelper<
       this.cbFunctions = {
         sort: this.sortQueue,
         onFilled: this.processFilledOrder,
+        onCanceled: this.processCanceledOrder,
         onLiquidation: this.processLiquidationOrder,
       }
       this.callbackAfterUserStream = this.checkOrdersAfterReconnect.bind(this)
@@ -376,14 +383,18 @@ function createBotHelper<
             [...orders]
               .sort((a, b) => b.updateTime - a.updateTime)
               .find((o) => o.typeOrder === TypeOrderEnum.stop)?.updateTime ?? 0
-          const positionOrders = orders.filter(
-            (o) =>
-              o.status === 'FILLED' &&
-              o.updateTime > lastTP &&
-              (this.data?.lastPositionChange
-                ? o.updateTime > this.data.lastPositionChange
-                : true) &&
-              o.typeOrder !== TypeOrderEnum.stab,
+          // A level the venue cancelled after executing part of it moved the
+          // position by that part; `_loadOrders` leaves CANCELED rows out, so
+          // read those separately (spec 420).
+          const loaded = new Set(orders.map((o) => o.clientOrderId))
+          const canceledPartials = (await this.readCanceledPartials()).filter(
+            (o) => !loaded.has(o.clientOrderId),
+          )
+          const positionOrders = positionRebuildSlice(
+            [...orders, ...canceledPartials],
+            lastTP,
+            this.data?.lastPositionChange,
+            TypeOrderEnum.stab,
           )
           this.data.position =
             await this.calculatePositionForOrders(positionOrders)
@@ -1773,6 +1784,18 @@ function createBotHelper<
                       `Order ${updatedOrder.clientOrderId} is CANCELED.`,
                     )
                     this.updateOrderOnDb(updatedOrder)
+                    // Spec 420: what it executed before the cancel moved the
+                    // position, so book it before deciding what to put back.
+                    if (
+                      this.futures &&
+                      updatedOrder.typeOrder === TypeOrderEnum.regular &&
+                      isPositionFill(updatedOrder)
+                    ) {
+                      this.handleLog(
+                        `Order ${updatedOrder.clientOrderId} was cancelled after executing ${updatedOrder.executedQty} of ${updatedOrder.origQty}, booking the executed part into the position`,
+                      )
+                      await this.calculatePosition(updatedOrder)
+                    }
                     canceledOrders.push(o)
                   } else if (updatedOrder.status === 'FILLED') {
                     this.emit('bot update', updatedOrder)
@@ -1822,17 +1845,32 @@ function createBotHelper<
               }
             }
             for (const o of canceledOrders) {
+              const level = this.mapOrderToGrid(o)
+              const overCovers = this.closeLevelOverCovers(level)
+              if (overCovers) {
+                this.handleLog(
+                  `Order ${o.clientOrderId} not sent again: ${overCovers}`,
+                )
+                continue
+              }
               this.handleDebug(
                 `Send order again ${o.clientOrderId}, ${o.side}, base: ${
                   o.origQty
                 }, quote: ${+o.price * +o.origQty}, price: ${o.price}`,
               )
-              await this.placeRegularOrder(this.mapOrderToGrid(o), ed)
+              await this.placeRegularOrder(level, ed)
             }
             for (const g of newOrders) {
               if (
                 !this.filledWhileLoading.has(`${g.side}-${g.price}-${g.qty}`)
               ) {
+                const overCovers = this.closeLevelOverCovers(g)
+                if (overCovers) {
+                  this.handleLog(
+                    `Level ${g.side} ${g.price} not placed: ${overCovers}`,
+                  )
+                  continue
+                }
                 this.handleDebug(
                   `Order wasn't found in orders, but must be in grid ${
                     g.side
@@ -1936,6 +1974,51 @@ function createBotHelper<
       }
     }
     /**
+     * Would placing `level` back leave more reduce-only closes resting than
+     * the position they close (spec 420)? Only a directional futures grid
+     * places its closes reduce-only (`placeRegularOrder`), and only those are
+     * cancelled by the venue for exceeding the position: Bitget hedge mode
+     * cancels its oldest close, Hyperliquid the new one. Placing such a level
+     * back only evicts another, which the bot then puts back in turn.
+     * Returns the reason to skip, or `null` to place.
+     */
+    private closeLevelOverCovers(level: Grid): string | null {
+      if (
+        !this.futures ||
+        this.coinm ||
+        !this.data?.position ||
+        this.futuresStrategy === FuturesStrategyEnum.neutral
+      ) {
+        return null
+      }
+      const long = this.futuresStrategy === FuturesStrategyEnum.long
+      const closeSide = long ? OrderSideEnum.sell : OrderSideEnum.buy
+      if (level.side !== closeSide) {
+        return null
+      }
+      const position = this.data.position
+      const positionQty =
+        position.side === (long ? PositionSide.LONG : PositionSide.SHORT)
+          ? +position.qty
+          : 0
+      const resting = this.getOrdersByStatusAndDealId({
+        defaultStatuses: true,
+      }).filter(
+        (o) =>
+          o.typeOrder === TypeOrderEnum.regular &&
+          o.side === closeSide &&
+          o.clientOrderId !== level.newClientOrderId,
+      )
+      const { over, restingQty } = reduceLevelOverCovers({
+        levelQty: +level.qty,
+        resting,
+        positionQty,
+      })
+      return over
+        ? `resting closes ${restingQty} + ${level.qty} would exceed the position ${positionQty}`
+        : null
+    }
+    /**
      * Place a burst of venue-cancelled or held levels again in one pass, under
      * the mutex `limitOrders` holds so it never interleaves with a ladder
      * rebuild. A level the ladder no longer has (a fill rebuilt it meanwhile)
@@ -1993,6 +2076,11 @@ function createBotHelper<
         }
         if (this.isOrderExist(level, TypeOrderEnum.regular)) {
           this.handleLog(`${what} not placed again: already resting`)
+          continue
+        }
+        const overCovers = this.closeLevelOverCovers(level)
+        if (overCovers) {
+          this.handleLog(`${what} not placed again: ${overCovers}`)
           continue
         }
         const result = await this.placeRegularOrder(level, ed)
@@ -2538,6 +2626,70 @@ function createBotHelper<
         )
       }
       this.endMethod(_id)
+    }
+    /**
+     * Venue cancel of a grid level (spec 420). A level the venue cancelled
+     * after executing part of it moved the futures position by that part, so
+     * fold the executed quantity into `data.position`. Not awaited, like
+     * `onFilled`: the booking waits for the same per-bot lock as
+     * `processFilledOrder` so the two folds never interleave.
+     *
+     * The bot's own cancel of a partial is promoted to FILLED and booked
+     * through `handleUnknownOrder`; `positionBooked` makes whichever of the
+     * two arrives second a no-op.
+     */
+    async processCanceledOrder(
+      order: Order,
+      _updateTime: number,
+      _expired: boolean,
+    ): Promise<void> {
+      if (
+        !this.futures ||
+        order.typeOrder !== TypeOrderEnum.regular ||
+        !isPositionFill(order)
+      ) {
+        return
+      }
+      this.bookCanceledPartial(order)
+    }
+    @IdMute(mutex, (order: Order) => `${order.botId}`)
+    private async bookCanceledPartial(order: Order): Promise<void> {
+      if (!this.loadingComplete) {
+        this.runAfterLoadingQueue.push(() =>
+          this.bookCanceledPartial.bind(this)(order),
+        )
+        return
+      }
+      this.handleLog(
+        `Order ${order.clientOrderId} was cancelled after executing ${order.executedQty} of ${order.origQty}, booking the executed part into the position`,
+      )
+      await this.calculatePosition(order)
+    }
+    /**
+     * CANCELED/EXPIRED regular orders that executed part of their quantity
+     * (spec 420). `_loadOrders` leaves those statuses out; the read is backed
+     * by the `botId` index.
+     */
+    private async readCanceledPartials(): Promise<Order[]> {
+      const read = await this.ordersDb.readData(
+        {
+          botId: this.botId,
+          status: { $in: ['CANCELED', 'EXPIRED'] },
+          typeOrder: TypeOrderEnum.regular,
+          executedQty: { $nin: ['0', '', null] },
+        },
+        {},
+        {},
+        true,
+      )
+      if (read.status !== StatusEnum.ok) {
+        this.handleWarn(
+          `Cannot read cancelled partial fills for the position: ${read.reason}`,
+        )
+        return []
+      }
+      const rows = read.data.result
+      return Array.isArray(rows) ? (rows as Order[]).filter(isPositionFill) : []
     }
     protected resetPosition() {
       if (!this.data || !this.futures) {
@@ -3555,8 +3707,21 @@ function createBotHelper<
           this.ordersDb.readData(
             {
               botId: this.botId,
-              status: 'FILLED',
-              typeOrder: { $in: [TypeOrderEnum.regular, TypeOrderEnum.stop] },
+              // Same rows `loadOrders` rebuilds the position from: a regular
+              // level cancelled after a partial fill counts (spec 420).
+              $or: [
+                {
+                  status: 'FILLED',
+                  typeOrder: {
+                    $in: [TypeOrderEnum.regular, TypeOrderEnum.stop],
+                  },
+                },
+                {
+                  status: { $in: ['CANCELED', 'EXPIRED'] },
+                  typeOrder: TypeOrderEnum.regular,
+                  executedQty: { $nin: ['0', '', null] },
+                },
+              ],
             },
             {
               clientOrderId: 1,
@@ -3623,6 +3788,7 @@ function createBotHelper<
         for (const o of rows) {
           if (
             o.typeOrder !== TypeOrderEnum.regular ||
+            !isPositionFill(o) ||
             o.updateTime <= since ||
             paired.has(o.clientOrderId)
           ) {
