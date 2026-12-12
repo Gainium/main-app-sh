@@ -297,6 +297,8 @@ import {
   type RestartOrderRow,
 } from './restartResumeOrder'
 import { ensureDynamicArIndicator } from '../utils/dynamicArIndicator'
+import { prepareIndicatorSources } from '../indicators/conditions/source'
+import { filterIndicatorIntervalsByExchange } from '../indicators'
 import {
   parseSignalFundsPrice,
   signalFundsPriceNeedsSymbolReason,
@@ -4436,7 +4438,19 @@ class Bot<T extends UserSchema = UserSchema> {
     // Same invariant as changeDCABot: a bot that scales DCA on atr/adr needs
     // the startDca indicator that prices its ladder, or it can never open a
     // deal. Seed it at creation so no client can produce one without. Bug #463.
-    const settings = ensureDynamicArIndicator(rest)
+    const sourced = prepareIndicatorSources(
+      ensureDynamicArIndicator(rest),
+      rest.exchange,
+      filterIndicatorIntervalsByExchange,
+    )
+    if (sourced.reason) {
+      return {
+        status: StatusEnum.notok as const,
+        reason: sourced.reason,
+        data: null,
+      }
+    }
+    const settings = sourced.settings
     // Spec 139 §7 / §2.3.3.
     const singlePositionError = singlePositionSettingsError(settings)
     if (singlePositionError) {
@@ -4592,7 +4606,20 @@ class Bot<T extends UserSchema = UserSchema> {
     // Combo settings extend DCA settings and comboHelper extends dcaHelper, so
     // the atr/adr ladder — and its silent-no-deal failure — applies here too.
     const { vars, pairSource, ...rest } = _settings
-    const settings = ensureDynamicArIndicator(rest)
+    // Spec 419: normalise and check indicator data sources.
+    const sourced = prepareIndicatorSources(
+      ensureDynamicArIndicator(rest),
+      rest.exchange,
+      filterIndicatorIntervalsByExchange,
+    )
+    if (sourced.reason) {
+      return {
+        status: StatusEnum.notok as const,
+        reason: sourced.reason,
+        data: null,
+      }
+    }
+    const settings = sourced.settings
     // Spec 139 §2.4: combo bots do not take single position.
     delete settings.singlePosition
     delete settings.maxPositionEntries
@@ -6135,10 +6162,24 @@ class Bot<T extends UserSchema = UserSchema> {
       // atr/adr without one. A save that never touched the "Base scaling on"
       // field skips the dashboards' own seeding and would otherwise persist a
       // bot that can never open a deal. Bug #463.
-      set.$set.settings = ensureDynamicArIndicator({
-        ...oldSettings.settings,
-        ...settings,
-      })
+      // Spec 419: normalise and check indicator data sources on the merged
+      // result, so a switch to dynamic ATR/ADR levels cannot strand a source.
+      const sourced = prepareIndicatorSources(
+        ensureDynamicArIndicator({
+          ...oldSettings.settings,
+          ...settings,
+        }),
+        oldSettings.exchange,
+        filterIndicatorIntervalsByExchange,
+      )
+      if (sourced.reason) {
+        return {
+          status: StatusEnum.notok as const,
+          reason: sourced.reason,
+          data: null,
+        }
+      }
+      set.$set.settings = sourced.settings
     }
     // A single-pair bot whose stored pair is EMPTY is not the configured bot
     // the refusal below protects — it is a bot the engine emptied when its
@@ -6456,10 +6497,24 @@ class Bot<T extends UserSchema = UserSchema> {
     const settingKeys = Object.keys(settings)
     if (settingKeys.length > 0) {
       // See changeDCABot — combo inherits the same atr/adr ladder. Bug #463.
-      set.$set.settings = ensureDynamicArIndicator({
-        ...oldSettings.settings,
-        ...settings,
-      })
+      // Spec 419: normalise and check indicator data sources on the merged
+      // result, so a switch to dynamic ATR/ADR levels cannot strand a source.
+      const sourced = prepareIndicatorSources(
+        ensureDynamicArIndicator({
+          ...oldSettings.settings,
+          ...settings,
+        }),
+        oldSettings.exchange,
+        filterIndicatorIntervalsByExchange,
+      )
+      if (sourced.reason) {
+        return {
+          status: StatusEnum.notok as const,
+          reason: sourced.reason,
+          data: null,
+        }
+      }
+      set.$set.settings = sourced.settings
     }
     // A single-pair bot whose stored pair is EMPTY is not the configured bot
     // the refusal below protects — it is a bot the engine emptied when its

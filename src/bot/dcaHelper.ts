@@ -191,10 +191,13 @@ import {
   buildXoReferenceConfig,
   evaluateIndicatorCondition,
   indicatorSubscribeInterval,
+  indicatorSubscriptionSource,
   isClockCondition,
   isConditionActive,
   keepConditionBarsMultiplier,
+  readsDynamicLevels,
 } from '../indicators/conditions'
+import { dynamicArFlags } from '../utils/dynamicArIndicator'
 import {
   DCABotSchema,
   PriceMessage,
@@ -1625,6 +1628,8 @@ function createDCABotHelper<
     minigridDealMap: Map<string, Set<string>> = new Map()
     combo = false
     scaleAr = false
+    /** Spec 419: ignored indicator data sources already warned about. */
+    ignoredSourceWarned: Set<string> = new Set()
     useCompountReduce = false
     tpAr = false
     isMonitoring = false
@@ -21548,16 +21553,34 @@ function createDCABotHelper<
         return
       }
       if (indicatorLength && indicatorInterval) {
-        const rrOrAr =
-          indicatorAction === IndicatorAction.riskReward ||
-          (indicatorAction === IndicatorAction.startDca &&
-            this.scaleAr) ||
-          (indicatorAction === IndicatorAction.closeDeal &&
-            section !== IndicatorSection.sl &&
-            this.tpAr) ||
-          (indicatorAction === IndicatorAction.closeDeal &&
-            section === IndicatorSection.sl &&
-            this.slAr)
+        const arFlags = {
+          scaleAr: this.scaleAr,
+          tpAr: this.tpAr,
+          slAr: this.slAr,
+        }
+        const rrOrAr = readsDynamicLevels(i, arFlags)
+        // Spec 419: the series this indicator reads. Only the subscription's
+        // data.symbol / data.exchange take it; every key stays `symbol`.
+        const source = indicatorSubscriptionSource(
+          i,
+          symbol,
+          this.data.exchange,
+          arFlags,
+        )
+        const ignoredKey = `${uuid}|${i.sourceSymbol ?? ''}|${
+          i.sourceExchange ?? ''
+        }|${source.ignored ?? ''}`
+        if (source.ignored && !this.ignoredSourceWarned.has(ignoredKey)) {
+          this.ignoredSourceWarned.add(ignoredKey)
+          this.handleWarn(
+            `Indicator ${uuid} ${symbol}: data source ${i.sourceSymbol ?? ''}${
+              i.sourceExchange ? `@${i.sourceExchange}` : ''
+            } ignored on every pair, reading the bot's own pair: ${source.ignored}`,
+          )
+        }
+        const sourceLabel = source.sourced
+          ? ` (data source ${source.symbol}@${source.exchange})`
+          : ''
         const otherOnType = rrOrAr
           ? []
           : filteredIndicators.filter(
@@ -21601,8 +21624,8 @@ function createDCABotHelper<
           data: {
             indicatorConfig: buildIndicatorConfig(i),
             interval: indicatorSubscribeInterval(type, indicatorInterval),
-            symbol,
-            exchange: this.data.exchange,
+            symbol: source.symbol,
+            exchange: source.exchange,
             test: false,
             limitMultiplier: serviceRestart
               ? this.convertToMultiplier(keepConditionBars)
@@ -21624,9 +21647,12 @@ function createDCABotHelper<
         const { id, room, data, cb } =
           await this.sendIndicatorSubscribeEvent(indicatorData)
         if (!id) {
-          this.handleDebug(
-            `Indicator ${uuid} ${symbol} not connected`,
-          )
+          const notConnected = `Indicator ${uuid} ${symbol} not connected${sourceLabel}`
+          if (source.sourced) {
+            this.handleWarn(notConnected)
+          } else {
+            this.handleDebug(notConnected)
+          }
           return
         }
         const maChild =
@@ -21636,42 +21662,14 @@ function createDCABotHelper<
           maCrossingLength &&
           maUUID &&
           maCrossingValue &&
-          indicatorAction !== IndicatorAction.riskReward &&
-          !(
-            this.scaleAr &&
-            indicatorAction === IndicatorAction.startDca
-          ) &&
-          !(
-            indicatorAction === IndicatorAction.closeDeal &&
-            section !== IndicatorSection.sl &&
-            this.tpAr
-          ) &&
-          !(
-            indicatorAction === IndicatorAction.closeDeal &&
-            section === IndicatorSection.sl &&
-            this.slAr
-          )
+          !rrOrAr
         const xoChild =
           type === IndicatorEnum.xo &&
           xOscillator2 &&
           xOscillator2Interval &&
           xOscillator2length &&
           xoUUID &&
-          indicatorAction !== IndicatorAction.riskReward &&
-          !(
-            this.scaleAr &&
-            indicatorAction === IndicatorAction.startDca
-          ) &&
-          !(
-            indicatorAction === IndicatorAction.closeDeal &&
-            section !== IndicatorSection.sl &&
-            this.tpAr
-          ) &&
-          !(
-            indicatorAction === IndicatorAction.closeDeal &&
-            section === IndicatorSection.sl &&
-            this.slAr
-          )
+          !rrOrAr
         const key = `${uuid}@${symbol}`
         const findInCurrent = serviceRestart
           ? this.data.indicatorsData?.find(
@@ -21714,7 +21712,7 @@ function createDCABotHelper<
           groupId: i.groupId,
           is1d: rrOrAr || hasLower,
         })
-        const text = `Bot connected to ${type} indicator. Id: ${id}, room: ${room}`
+        const text = `Bot connected to ${type} indicator. Id: ${id}, room: ${room}${sourceLabel}`
         if (this.showIndicatorLogs()) {
           this.handleLog(text)
         } else {
@@ -21729,8 +21727,8 @@ function createDCABotHelper<
             data: {
               indicatorConfig: buildMaCrossReferenceConfig(i),
               interval: maCrossingInterval,
-              symbol,
-              exchange: this.data.exchange,
+              symbol: source.symbol,
+              exchange: source.exchange,
               test: false,
               load1d,
             },
@@ -21751,7 +21749,7 @@ function createDCABotHelper<
           )
           if (!idChild) {
             this.handleWarn(
-              `Indicator ${maUUID} ${symbol} not connected`,
+              `Indicator ${maUUID} ${symbol} not connected${sourceLabel}`,
             )
             return
           }
@@ -21803,8 +21801,8 @@ function createDCABotHelper<
             data: {
               indicatorConfig: buildXoReferenceConfig(i),
               interval: xOscillator2Interval || indicatorInterval,
-              symbol,
-              exchange: this.data.exchange,
+              symbol: source.symbol,
+              exchange: source.exchange,
               test: false,
               load1d,
             },
@@ -21824,7 +21822,7 @@ function createDCABotHelper<
           )
           if (!idChild) {
             this.handleWarn(
-              `Indicator ${xoUUID} ${symbol} not connected`,
+              `Indicator ${xoUUID} ${symbol} not connected${sourceLabel}`,
             )
             return
           }
@@ -34549,18 +34547,10 @@ function createDCABotHelper<
         (settings.botActualStart === BotStartTypeEnum.indicators ||
           settings.botActualStart === BotStartTypeEnum.price)
       )
-      this.scaleAr = !!(
-        (settings.dcaCondition === DCAConditionEnum.percentage ||
-          !settings.dcaCondition) &&
-        [ScaleDcaTypeEnum.adr, ScaleDcaTypeEnum.atr].includes(
-          settings.scaleDcaType ?? ScaleDcaTypeEnum.percentage,
-        ) &&
-        settings.useDca
-      )
-      this.tpAr = !!(
-        settings.useTp &&
-        settings.dealCloseCondition === CloseConditionEnum.dynamicAr
-      )
+      // One derivation for the engine and the spec 419 source rules.
+      const arFlags = dynamicArFlags(settings)
+      this.scaleAr = arFlags.scaleAr
+      this.tpAr = arFlags.tpAr
       this.useCompountReduce = !!(
         settings.orderSizeType &&
         [OrderSizeTypeEnum.base, OrderSizeTypeEnum.quote].includes(
@@ -34573,10 +34563,7 @@ function createDCABotHelper<
           settings.futures) &&
         (settings.useRiskReduction || settings.useReinvest)
       )
-      this.slAr = !!(
-        settings.useSl &&
-        settings.dealCloseConditionSL === CloseConditionEnum.dynamicAr
-      )
+      this.slAr = arFlags.slAr
       this.isLong = settings.strategy === StrategyEnum.long
       const timeouts = resolveLimitTimeouts(settings)
       this.orderLimitRepositionTimeout = timeouts.orderLimitRepositionTimeout

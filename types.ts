@@ -732,6 +732,18 @@ export type SettingsIndicators = {
   dcaLevel?: string
   /** Keep the indicator off the dashboard chart. Display only. */
   hideOnChart?: boolean
+  /**
+   * Spec 419: the pair the indicator is computed from, in the source
+   * exchange's own symbol. Unset = the pair the bot trades. Refused where the
+   * indicator's value is used as a price or distance on the traded pair
+   * (`indicatorSourceAllowed`).
+   */
+  sourceSymbol?: string
+  /**
+   * Spec 419: the real (non-paper) exchange the indicator is computed from.
+   * Unset = the bot's exchange. Never set without `sourceSymbol`.
+   */
+  sourceExchange?: ExchangeEnum
   signal?: TradingviewAnalysisSignalEnum
   condition?: TradingviewAnalysisConditionEnum
   checkLevel?: number

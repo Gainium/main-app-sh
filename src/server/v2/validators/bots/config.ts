@@ -64,6 +64,10 @@ import {
 } from '../../../../../types'
 import { CONDITION_INDICATOR_TYPES } from '../../../../indicators/conditions/catalog'
 import {
+  SOURCE_EXCHANGES,
+  SOURCE_SYMBOL_MAX_LENGTH,
+} from '../../../../indicators/conditions/source'
+import {
   KDJLineEnum as IndicatorsKDJLineEnum,
   VWAPAnchorEnum as IndicatorsVWAPAnchorEnum,
   VWAPLineEnum as IndicatorsVWAPLineEnum,
@@ -301,6 +305,18 @@ export const indicatorCoreConfig: Record<string, NestedFieldConfig> = {
   hideOnChart: {
     required: false,
     validators: [ValidatorsEnum.shouldBeBoolean],
+  },
+  // Spec 419: the series the indicator reads. Cross-field rules (no exchange
+  // without a symbol, refused uses, intervals) are in indicatorSourceErrors.
+  sourceSymbol: {
+    required: false,
+    validators: [ValidatorsEnum.shouldBeString],
+    maxLength: SOURCE_SYMBOL_MAX_LENGTH,
+  },
+  sourceExchange: {
+    required: false,
+    validators: [ValidatorsEnum.shouldBeValidEnumValue],
+    enum: SOURCE_EXCHANGES,
   },
   signal: {
     required: false,

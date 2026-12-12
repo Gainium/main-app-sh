@@ -1856,6 +1856,8 @@ SettingsIndicators configuration
 | `orderSize` | string | No | Size of each order |
 | `dcaLevel` | string | No | `startDca` only: the DCA level this condition belongs to. Indicators sharing `dcaLevel` form one level (one DCA order) triggered by that level's groups; omit it to make the indicator a level of its own. The level's `orderSize`/`minPercFromLast` are read from the indicator whose `uuid` equals `dcaLevel`, else its first indicator. |
 | `hideOnChart` | boolean | No | Keep the indicator off the dashboard chart. Display only. |
+| `sourceSymbol` | string | No | Data source pair: the indicator is computed from this pair (source exchange's own symbol) instead of the traded pair. Omit for the bot's pair. Not allowed on `riskReward`, on the ATR/ADR indicator behind dynamic DCA/TP/SL levels, or on types not computed from candles. |
+| `sourceExchange` | enum (real exchanges) | No | Data source exchange (not paper). Omit for the bot's exchange. Requires `sourceSymbol`; the interval must be supported there. |
 | `keepConditionBars` | string | No | Bars to keep condition |
 | `voShort` | number | No | Volume oscillator short period |
 | `voLong` | number | No | Volume oscillator long period |

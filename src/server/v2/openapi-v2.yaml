@@ -3937,6 +3937,51 @@ components:
         hideOnChart:
           type: boolean
           description: Keep the indicator off the dashboard chart. Display only.
+        sourceSymbol:
+          type: string
+          maxLength: 50
+          description: >-
+            Data source pair. The indicator is computed from this pair instead
+            of the pair the bot trades, in the source exchange's own symbol
+            (e.g. BTCUSDT). Omit to use the bot's pair. Every pair of a
+            multi-pair bot reads the same source. Not allowed on a riskReward
+            indicator, on the ATR/ADR indicator behind dynamic DCA, TP or SL
+            levels, or on indicator types not computed from candles (unpnl,
+            session, bullBear, ic).
+          example: BTCUSDT
+        sourceExchange:
+          type: string
+          description: >-
+            Data source exchange (a real exchange, not paper). Omit to use the
+            bot's exchange. Requires sourceSymbol. The indicator interval must
+            be supported by this exchange.
+          enum:
+            - binance
+            - kucoin
+            - kucoinLinear
+            - kucoinInverse
+            - ftx
+            - bybit
+            - binanceUS
+            - ftxUS
+            - binanceCoinm
+            - binanceUsdm
+            - bybitInverse
+            - bybitLinear
+            - okx
+            - okxLinear
+            - okxInverse
+            - coinbase
+            - bitget
+            - bitgetUsdm
+            - bitgetCoinm
+            - mexc
+            - hyperliquid
+            - hyperliquidLinear
+            - kraken
+            - krakenUsdm
+            - krakenCoinm
+          example: bybit
         uuid:
           type: string
           description: Unique identifier

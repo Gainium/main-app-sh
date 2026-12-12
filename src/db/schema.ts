@@ -1483,6 +1483,9 @@ const indicatorsSettings = new Schema({
   uuid: String,
   dcaLevel: String,
   hideOnChart: Boolean,
+  // Spec 419: the series the indicator reads (unset = the bot's own pair).
+  sourceSymbol: String,
+  sourceExchange: { type: String, enum: ExchangeEnum },
   signal: {
     type: String,
     enum: TradingviewAnalysisSignalEnum,
@@ -3905,6 +3908,26 @@ export const registerIndexes = () => {
   // index, so it stays small and the invariant sentinel's §10.2 / §10.3 scan
   // (`find({'trailEntries.symbol': {$exists: true}})`) reads only them.
   dcaBotSchema.index({ 'trailEntries.symbol': 1 }, { sparse: true })
+  // Spec 419: bots with an indicator that reads another pair or exchange.
+  // Sparse for the same reason: few bots set a source, and the invariant
+  // sentinel's 419 pack (`find({'settings.indicators.sourceSymbol' |
+  // 'settings.indicators.sourceExchange': {$exists: true}})`) reads only them.
+  dcaBotSchema.index(
+    { 'settings.indicators.sourceSymbol': 1 },
+    { sparse: true },
+  )
+  comboBotSchema.index(
+    { 'settings.indicators.sourceSymbol': 1 },
+    { sparse: true },
+  )
+  dcaBotSchema.index(
+    { 'settings.indicators.sourceExchange': 1 },
+    { sparse: true },
+  )
+  comboBotSchema.index(
+    { 'settings.indicators.sourceExchange': 1 },
+    { sparse: true },
+  )
 
   reconcileSweepSchema.index({ created: -1 })
   reconcileSweepSchema.index({ exchangeUUID: 1, created: -1 })

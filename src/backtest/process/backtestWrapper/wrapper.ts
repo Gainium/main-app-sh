@@ -25,6 +25,7 @@ import {
   BotStatusEnum,
   type DealStats,
   type RandomEdge,
+  type SettingsIndicators,
 } from '../../../../types'
 
 import type {
@@ -234,7 +235,9 @@ class BacktestWrapper {
                     delete i[k]
                   }
                 }
-                return i
+                // The backtester declares its own ExchangeEnum (spec 419
+                // sourceExchange); the values are the same strings.
+                return i as unknown as SettingsIndicators
               })
             : [],
         cooldownAfterDealStart:

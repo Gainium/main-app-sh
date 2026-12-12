@@ -1,4 +1,5 @@
 import {
+  CloseConditionEnum,
   DCABotSettings,
   DCAConditionEnum,
   IndicatorAction,
@@ -26,6 +27,27 @@ export const scalesOnDynamicAr = (settings: Partial<DCABotSettings>): boolean =>
     !settings.dcaCondition) &&
   (settings.scaleDcaType === ScaleDcaTypeEnum.atr ||
     settings.scaleDcaType === ScaleDcaTypeEnum.adr)
+
+/**
+ * Which of the bot's levels are priced off a dynamic ATR/ADR indicator:
+ * the DCA ladder (`scaleAr`), the take profit (`tpAr`) and the stop loss
+ * (`slAr`). The bot engine sets its `this.scaleAr / tpAr / slAr` from this,
+ * and the indicator data-source rules (spec 419) read the same flags, so the
+ * two cannot drift.
+ */
+export const dynamicArFlags = (
+  settings: Partial<DCABotSettings>,
+): { scaleAr: boolean; tpAr: boolean; slAr: boolean } => ({
+  scaleAr: scalesOnDynamicAr(settings),
+  tpAr: !!(
+    settings.useTp &&
+    settings.dealCloseCondition === CloseConditionEnum.dynamicAr
+  ),
+  slAr: !!(
+    settings.useSl &&
+    settings.dealCloseConditionSL === CloseConditionEnum.dynamicAr
+  ),
+})
 
 /**
  * Dynamic ATR/ADR order spacing is driven by exactly one `startDca` ATR/ADR

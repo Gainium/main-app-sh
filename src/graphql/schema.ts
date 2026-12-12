@@ -3570,6 +3570,8 @@ export const BotSchema = /* GraphQL */ `
     uuid: String
     dcaLevel: String
     hideOnChart: Boolean
+    sourceSymbol: String
+    sourceExchange: String
     signal: String
     condition: String
     checkLevel: Int
@@ -5815,6 +5817,8 @@ export const BotSchema = /* GraphQL */ `
     uuid: String
     dcaLevel: String
     hideOnChart: Boolean
+    sourceSymbol: String
+    sourceExchange: String
     signal: String
     condition: String
     checkLevel: Int

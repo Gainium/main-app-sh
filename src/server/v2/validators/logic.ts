@@ -28,6 +28,8 @@ import { singlePositionSettingsError } from '../../../bot/dca/singlePosition'
 import { billableIndicators } from '../../../bot/billableIndicators'
 import { smoothingSettingsGaps } from '../../../indicators/conditions/smoothing'
 import { indicatorValueRangeProblem } from '../../../indicators/conditions/catalog'
+import { indicatorSourceErrors } from '../../../indicators/conditions/source'
+import { filterIndicatorIntervalsByExchange } from '../../../indicators'
 import {
   divergenceRangeInvalid,
   priceChangeRangeProblem,
@@ -331,6 +333,10 @@ export const indicatorConsistencyErrors = (
   errors.push(...priceChangeRangeErrors(indicators))
   errors.push(...indicatorValueRangeErrors(indicators))
   errors.push(...obvAndPercentileErrors(indicators))
+  // Spec 419: indicator data source (another pair / exchange).
+  errors.push(
+    ...indicatorSourceErrors(input, filterIndicatorIntervalsByExchange),
+  )
 
   if (
     indicatorsCheck.every((check) => !check.condition(input)) &&
