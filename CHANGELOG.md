@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.146.5] - 2026-12-12
+
+### Fixed
+
+- Spot OKX bots no longer size orders as futures contracts when their settings carry a futures flag; a bot's futures/coin-margined flags are now always derived from its exchange on create and edit
+
 ## [1.146.4] - 2026-12-12
 
 ### Fixed
