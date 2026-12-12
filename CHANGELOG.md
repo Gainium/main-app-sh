@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.146.4] - 2026-12-12
+
+### Fixed
+
+- A typed initial price re-bases a grid even when a settings edit is reloading it at the same time
+
 ## [1.146.3] - 2026-12-12
 
 ### Fixed
