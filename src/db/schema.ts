@@ -966,6 +966,11 @@ const botSchema: Schema<BotSchema> = new Schema({
   haveStarted: Boolean,
   lastBalanceChange: Number,
   realInitialBalances: asset,
+  baselineScale: Number,
+  carriedInventory: {
+    type: { qty: Number, price: Number, at: Number },
+    default: undefined,
+  },
   position: {
     side: { type: String, enum: PositionSide },
     qty: Number,

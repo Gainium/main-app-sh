@@ -5899,7 +5899,16 @@ class Bot<T extends UserSchema = UserSchema> {
               botType: BotType.grid,
               botId: id,
               method: 'reloadBot',
-              args: [id, buyType, buyCount, buyAmount, profitChanged],
+              // Spec 421: keep the P&L baseline through the edit unless the
+              // user typed a new initial price (an explicit re-base).
+              args: [
+                id,
+                buyType,
+                buyCount,
+                buyAmount,
+                profitChanged,
+                !(initialPrice && initialPrice !== oldSettings.initialPrice),
+              ],
             })
           }
         } else if (profitChanged) {

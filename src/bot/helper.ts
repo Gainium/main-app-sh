@@ -67,6 +67,18 @@ import { DealStats } from './worker/statsService'
 import { botMonitor, CalculateGridLiveStatsParams } from './botMonitor'
 import { priceMovedSince } from './priceStreamGap'
 import {
+  type Balances,
+  type CarriedInventory,
+  baselineScale,
+  consumeCarried,
+  continuityTarget,
+  excludeFoldedEntries,
+  foldCarriedInventory,
+  geometryChanged,
+  isEntrySide,
+  scaleBalances,
+} from './gridEditContinuity'
+import {
   addGridProfitCorrection,
   invalidGridProfitCorrection,
   type GridCorrectionFill,
@@ -415,10 +427,15 @@ function createBotHelper<
         )
 
         if (this.data?.settings.newProfit || this.profitBase) {
-          filledOrders = orders.filter(
-            (order) =>
-              order.typeOrder === TypeOrderEnum.regular &&
-              order.status === 'FILLED',
+          // Spec 421 §2.2: fills an edit folded into the carry stay out.
+          filledOrders = excludeFoldedEntries(
+            orders.filter(
+              (order) =>
+                order.typeOrder === TypeOrderEnum.regular &&
+                order.status === 'FILLED',
+            ),
+            this.data?.carriedInventory,
+            this.isShort,
           )
         }
 
@@ -5048,14 +5065,40 @@ function createBotHelper<
                 +o.price >= this.data.initialPriceStart)
           let matchedFreeQty = 0
           let matchedFreePrice = 0
-          if (!needMatch && !match) {
+          // Spec 421 §2.2: an unpaired exit fill after a settings edit sold
+          // coins the bot carried into the new levels; book it against what
+          // they cost, above or below the start price.
+          const carried =
+            !match &&
+            this.carriedInventoryApplies() &&
+            !isEntrySide(o.side, this.isShort)
+              ? this.data.carriedInventory
+              : null
+          const useCarried = !!carried && carried.qty > 0 && carried.price > 0
+          if ((useCarried || !needMatch) && !match) {
+            const basis =
+              useCarried && carried
+                ? carried.price
+                : (this.data.initialPriceStart ?? +o.price)
             this.deleteOrder(o.clientOrderId)
-            matchedId = 'initial price'
+            matchedId = useCarried ? 'carried inventory' : 'initial price'
             matchQty = !this.isShort
               ? +o.executedQty
-              : (+o.executedQty * +o.price) /
-                (this.data.initialPriceStart ?? +o.price)
-            matchedPrice = this.data.initialPriceStart ?? +o.price
+              : (+o.executedQty * +o.price) / basis
+            matchedPrice = basis
+            if (useCarried && carried) {
+              const { left } = consumeCarried(
+                carried,
+                this.isShort,
+                +o.executedQty,
+                +o.price,
+              )
+              this.data.carriedInventory = left
+              this.updateData({ carriedInventory: left })
+              this.handleLog(
+                `Sell of carried inventory booked at ${carried.price} (spec 421), left ${left?.qty ?? 0}`,
+              )
+            }
             let selfFind = prices.findIndex((p) =>
               this.isShort ? p.buy === +o.origPrice : p.sell === +o.origPrice,
             )
@@ -5457,6 +5500,157 @@ function createBotHelper<
       }
     }
     /**
+     * Spec 421 §2.1 — the state a settings edit carries across its reload,
+     * snapshot in `reloadBot` before `start()` re-reads the settings.
+     */
+    private editContinuity: {
+      settings: object
+      initialBalances: Balances
+      initialPrice: number
+      currentBalances: Balances
+      profitBase: boolean
+      carried: CarriedInventory | null
+      /** Before a buy-type edit's swap re-sets it. */
+      initialPriceStart: number | null
+    } | null = null
+
+    private armEditContinuity(keep: boolean) {
+      const d = this.data
+      this.editContinuity =
+        keep &&
+        d &&
+        d.haveStarted &&
+        !this.futures &&
+        d.initialPrice > 0 &&
+        d.initialBalances &&
+        d.currentBalances
+          ? {
+              settings: { ...d.settings },
+              initialBalances: { ...d.initialBalances },
+              initialPrice: d.initialPrice,
+              currentBalances: { ...d.currentBalances },
+              profitBase: this.profitBase,
+              carried: d.carriedInventory ?? null,
+              initialPriceStart: d.initialPriceStart ?? null,
+            }
+          : null
+    }
+
+    /**
+     * Spec 421 §2.2 — combinations whose unpaired exits are booked against the
+     * start price. Base-profit long and quote-profit short grids book them
+     * against the adjacent level by design and are left as they are.
+     */
+    private carriedInventoryApplies() {
+      return (
+        !!this.data?.settings.newProfit &&
+        !this.futures &&
+        this.profitBase === this.isShort
+      )
+    }
+
+    /**
+     * Spec 421 — the baseline `generateInitialBalances` stores: the geometry
+     * the levels imply at the initial price, scaled so a settings edit does
+     * not move the bot's P&L. A fresh start (no edit) and a user-typed initial
+     * price reset the scale; any other start re-applies the stored one.
+     */
+    private async keepBaselineThroughEdit(
+      geometry: Balances,
+      onlyBalances: boolean,
+      resetScale: boolean,
+    ): Promise<Balances> {
+      const data = this.data
+      if (!data) {
+        return geometry
+      }
+      const pending = this.editContinuity
+      this.editContinuity = null
+      const stored = data.baselineScale ?? 1
+      let scale = resetScale || (!onlyBalances && !pending) ? 1 : stored
+      if (pending && geometryChanged(pending.settings, data.settings)) {
+        const price = await this.getLatestPrice(data.settings.pair)
+        const { balances: after } = await this.impliedBalances(
+          price,
+          OrderSideEnum.buy,
+        )
+        const target = continuityTarget({
+          initialBalances: pending.initialBalances,
+          initialPrice: pending.initialPrice,
+          currentBefore: pending.currentBalances,
+          currentAfter: after,
+          price,
+          profitBase: pending.profitBase,
+        })
+        const k = baselineScale(
+          geometry,
+          data.initialPrice,
+          target,
+          pending.profitBase,
+        )
+        if (k) {
+          scale = k
+          this.handleLog(
+            `Settings edit keeps the P&L baseline (spec 421): price ${price}, target ${target}, scale ${k}`,
+          )
+        } else {
+          scale = 1
+          this.handleWarn(
+            `Settings edit: baseline not kept (spec 421), target ${target}, price ${price}; using the new levels`,
+          )
+        }
+        if (this.carriedInventoryApplies()) {
+          this.foldEditInventory(pending, after, price)
+        }
+      }
+      if (scale !== stored) {
+        data.baselineScale = scale
+        this.updateData({ baselineScale: scale })
+      }
+      return scale === 1 ? geometry : scaleBalances(geometry, scale)
+    }
+
+    /** Spec 421 §2.2 — record what the edited grid carries and its cost. */
+    private foldEditInventory(
+      pending: NonNullable<BotHelper['editContinuity']>,
+      after: Balances,
+      price: number,
+    ) {
+      const data = this.data
+      if (!data) {
+        return
+      }
+      const isShort = this.isShort
+      const entries = this.getOrdersByStatusAndDealId({
+        status: 'FILLED',
+      }).filter(
+        (o) =>
+          o.typeOrder === TypeOrderEnum.regular && isEntrySide(o.side, isShort),
+      )
+      const pool = foldCarriedInventory({
+        isShort,
+        heldBefore: isShort
+          ? pending.currentBalances.quote
+          : pending.currentBalances.base,
+        heldAfter: isShort ? after.quote : after.base,
+        entries: entries.map((o) => ({
+          qty: +o.executedQty || +o.origQty,
+          price: +o.price,
+        })),
+        previous: pending.carried,
+        initialPriceStart: pending.initialPriceStart,
+        price,
+        at: Date.now(),
+      })
+      entries.forEach((o) => this.deleteOrder(o.clientOrderId))
+      data.carriedInventory = pool
+      this.updateData({ carriedInventory: pool })
+      this.handleLog(
+        `Settings edit carries ${pool?.qty ?? 0} at ${pool?.price ?? 0} (spec 421), folded ${entries.length} unpaired fills`,
+      )
+    }
+
+    /**
      * Calculate initial balances from initial price<br />
      *
      * Save to db, emit updates via {@link BotHelper#ioUpdate}
@@ -5468,6 +5662,7 @@ function createBotHelper<
       price: number,
       from: InitialPriceFromEnum = InitialPriceFromEnum.swap,
       onlyBalances = false,
+      resetScale = false,
     ): Promise<void> {
       if (!onlyBalances) {
         const orders = await this.ordersDb.readData(
@@ -5554,7 +5749,7 @@ function createBotHelper<
           `Calculate diff in generate initial balance ${diff}, all buy - ${allBuysQuote}, current - ${currentQuote}`,
         )
       }
-      const initialBalances = {
+      const geometry = {
         base: initialGrids.reduce(
           (acc, v) => (acc += v.side === OrderSideEnum.sell ? v.qty : 0),
           0,
@@ -5566,6 +5761,11 @@ function createBotHelper<
             0,
           ) + diff,
       }
+      const initialBalances = await this.keepBaselineThroughEdit(
+        geometry,
+        onlyBalances,
+        resetScale,
+      )
       if (this.data) {
         if (
           (this.data.initialBalances.base !== initialBalances.base ||
@@ -5602,10 +5802,14 @@ function createBotHelper<
      *
      * @param {number} price Price to count balances from
      */
-    private async generateCurrentBalances(
+    /**
+     * What the grid's levels imply it holds at `price` (base above, quote
+     * below). Spec 421 values an edit's new levels with it.
+     */
+    private async impliedBalances(
       price: number,
       side: OrderSideEnum,
-    ): Promise<void> {
+    ): Promise<{ balances: Balances; currentGrids: Grid[] }> {
       const currentGrids = await this.generateCurrentGrids(
         price,
         side,
@@ -5635,7 +5839,7 @@ function createBotHelper<
           `Calculate diff in generate current balance ${diff}, all buy - ${allBuysQuote}, current - ${currentQuote}`,
         )
       }
-      const currentBalances = {
+      const balances = {
         base: currentGrids.reduce(
           (acc, v) => (acc += v.side === OrderSideEnum.sell ? v.qty : 0),
           0,
@@ -5647,6 +5851,14 @@ function createBotHelper<
             0,
           ) + diff,
       }
+      return { balances, currentGrids }
+    }
+    private async generateCurrentBalances(
+      price: number,
+      side: OrderSideEnum,
+    ): Promise<void> {
+      const { balances: currentBalances, currentGrids } =
+        await this.impliedBalances(price, side)
       const orders = this.getOrdersByStatusAndDealId({
         defaultStatuses: true,
       })
@@ -6796,6 +7008,7 @@ function createBotHelper<
       buyCount?: string,
       buyAmount?: number,
       profitCurrencyChanged?: boolean,
+      keepBaseline = true,
     ) {
       if (this.reloadTimer) {
         clearTimeout(this.reloadTimer)
@@ -6840,6 +7053,7 @@ function createBotHelper<
         })
       }
       this.profitCurrencyChanged = !!profitCurrencyChanged
+      this.armEditContinuity(keepBaseline && !profitCurrencyChanged)
       this.endMethod(_id)
       try {
         await this.start(true)
@@ -6861,9 +7075,11 @@ function createBotHelper<
           this.emit('bot settings update', { initialPrice })
 
           this.updateData({ initialPrice })
+          // A user-typed initial price is an explicit re-base (spec 421 §2.1).
           this.generateInitialBalances(
             this.data.initialPrice,
             this.data.initialPriceFrom,
+            true,
             true,
           )
           this.avgPrice()

@@ -3287,6 +3287,16 @@ export interface BotSchema extends MainBot<BotSettings> {
   haveStarted?: boolean
   lastBalanceChange?: number | null
   realInitialBalances: Asset | null
+  /**
+   * Spec 421 §2.1: factor on the levels' baseline that keeps a spot grid's
+   * P&L unchanged across settings edits. Absent = 1.
+   */
+  baselineScale?: number
+  /**
+   * Spec 421 §2.2: inventory a spot grid carried into edited levels and its
+   * average entry price; unpaired exits are booked against it.
+   */
+  carriedInventory?: { qty: number; price: number; at: number } | null
   symbol: Symbols
   initialBalances: Asset
   currentBalances: Asset
