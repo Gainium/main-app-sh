@@ -5697,6 +5697,8 @@ class Bot<T extends UserSchema = UserSchema> {
     },
     userId: string,
     paperContext: boolean,
+    actor?: ChangeTrailActor,
+    trail?: ChangeTrailOptions,
   ) {
     if (!this.useBots) {
       return await this.callExternalBotService<BaseReturn<typeof this.getBot>>(
@@ -5706,6 +5708,8 @@ class Bot<T extends UserSchema = UserSchema> {
         input,
         userId,
         paperContext,
+        actor,
+        trail,
       )
     }
     const {
@@ -5889,6 +5893,20 @@ class Bot<T extends UserSchema = UserSchema> {
           ),
         })
       }
+      this.recordChangeTrail({
+        userId,
+        botId: id,
+        botType: BotType.grid,
+        scope: 'bot',
+        action: trail?.action ?? 'update_settings',
+        actor: resolveChangeTrailActor(actor),
+        changes: settingsChanges(
+          oldSettings.settings as unknown as Record<string, unknown>,
+          settings as Record<string, unknown>,
+        ),
+        ...(trail?.reason ? { reason: trail.reason } : {}),
+        paperContext,
+      })
       const profitChanged =
         settings.profitCurrency &&
         oldSettings.settings.profitCurrency !== settings.profitCurrency
