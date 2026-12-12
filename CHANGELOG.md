@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.146.1] - 2026-12-12
+
+### Fixed
+
+- A refused order whose cooldown was lifted by a balance report is lifted again only after the exchange refuses it again, so an unchanged balance reported every minute no longer lifts it each time
+
 ## [1.146.0] - 2026-12-12
 
 ### Added
