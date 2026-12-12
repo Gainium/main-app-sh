@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.146.3] - 2026-12-12
+
+### Fixed
+
+- Editing a running spot grid's range, levels or budget no longer moves its P&L baseline, and coins held through the edit are booked against what they cost (a loss included) instead of the start price or not at all
+
 ## [1.146.2] - 2026-12-12
 
 ### Fixed
