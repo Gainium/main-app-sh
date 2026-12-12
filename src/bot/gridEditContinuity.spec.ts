@@ -529,6 +529,16 @@ describe('grid edit keeps baseline and cost basis (spec 421)', () => {
       expect(bot.data.carriedInventory.price).to.be.closeTo(12, 1e-9)
     })
 
+    it('a user re-base wins over a pending edit snapshot', async () => {
+      const bot = editBot()
+      bot.data.baselineScale = 2
+      await bot.reloadBot(BOT_ID, undefined, undefined, undefined, false, true)
+      bot.data.settings = { ...bot.data.settings, topPrice: 14 }
+      await bot.generateInitialBalances(10, undefined, true, true)
+      expect(bot.data.baselineScale).to.equal(1)
+      expect(bot.data.initialBalances).to.deep.equal({ base: 4, quote: 60 })
+    })
+
     it('a grid that has not started arms nothing', async () => {
       const bot = editBot()
       bot.data.haveStarted = false

@@ -5568,7 +5568,12 @@ function createBotHelper<
       this.editContinuity = null
       const stored = data.baselineScale ?? 1
       let scale = resetScale || (!onlyBalances && !pending) ? 1 : stored
-      if (pending && geometryChanged(pending.settings, data.settings)) {
+      // A user-typed initial price is a re-base: it wins over any edit.
+      if (
+        !resetScale &&
+        pending &&
+        geometryChanged(pending.settings, data.settings)
+      ) {
         const price = await this.getLatestPrice(data.settings.pair)
         const { balances: after } = await this.impliedBalances(
           price,
