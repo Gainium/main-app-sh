@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.147.0] - 2026-12-12
+
+### Added
+
+- Dashboards and widget settings can be kept on the server (getUserDashboards / saveUserDashboard), with version-checked saves so an old tab never overwrites a newer copy
+
 ## [1.146.7] - 2026-12-12
 
 ### Fixed
