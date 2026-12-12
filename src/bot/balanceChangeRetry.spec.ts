@@ -80,6 +80,7 @@ const makeBot = (openOrder: () => Promise<any>) => {
     updates,
     balanceChangeClearedAt: new Map(),
     balanceChangeUnresolved: new Set(),
+    refusedSinceBalanceClear: new Set(),
     lastUserStreamInfoAt: 0,
     userStreamRepairPending: false,
     ackUserStreamInfo: () => undefined,
@@ -344,6 +345,24 @@ describe('bot clears a funded refusal on a balance change (spec 418 §2.2)', () 
     await bot.onAccountBalanceChanged('USDC', 9900)
     expect(store.has(COOLDOWN_KEY)).to.equal(true)
     expect(bot.updates).to.have.length(1)
+  })
+
+  it('the same balance reported every minute clears a key once, until the venue refuses it again', async () => {
+    armFor(KEY)
+    const bot = makeBot(accepted)
+    await bot.onAccountBalanceChanged('USDC', 1926.76)
+    expect(store.has(COOLDOWN_KEY)).to.equal(false)
+    armFor(KEY) // the refusal was not about this balance; cooldown back on
+    bot.balanceChangeClearedAt.set(KEY, Date.now() - 61_000) // a minute on
+    await bot.onAccountBalanceChanged('USDC', 1926.76)
+    expect(store.has(COOLDOWN_KEY), 'no new refusal, no second clear').to.equal(
+      true,
+    )
+    expect(bot.updates).to.have.length(1)
+
+    await bot.updateNotEnoughBalanceErrors(makeOrder()) // refused again
+    await bot.onAccountBalanceChanged('USDC', 1926.76)
+    expect(store.has(COOLDOWN_KEY), 'a new refusal re-opens it').to.equal(false)
   })
 
   it('a pair it cannot resolve keeps its cooldown and warns once', async () => {

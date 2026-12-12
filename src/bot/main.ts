@@ -5585,6 +5585,12 @@ class MainBot<T extends IMainBot> {
   private balanceChangeClearedAt: Map<string, number> = new Map()
   /** Keys whose pair could not be resolved, warned about once each. */
   private balanceChangeUnresolved: Set<string> = new Set()
+  /** Keys the venue refused again since this bot last cleared them on a
+   *  balance change. A key already cleared once is cleared again only after
+   *  a new refusal: some venues report the same balance every minute, and a
+   *  refusal the balance does not explain (e.g. margin on futures) would
+   *  otherwise be cleared on every report. */
+  private refusedSinceBalanceClear: Set<string> = new Set()
 
   /**
    * Spec 418. The account's free balance of `asset` was written.
@@ -5620,6 +5626,7 @@ class MainBot<T extends IMainBot> {
       }
       cleared.add(key)
       this.balanceChangeClearedAt.set(key, now)
+      this.refusedSinceBalanceClear.delete(key)
       await notEnoughBalanceBackoff.clear([this.botId, key])
       if (nb) {
         nb.clearedOnBalanceAt = {
@@ -5652,6 +5659,8 @@ class MainBot<T extends IMainBot> {
         this.spendsAsset(side, info.baseAsset.name, info.quoteAsset.name) !==
           asset ||
         recent(key) ||
+        (this.balanceChangeClearedAt.has(key) &&
+          !this.refusedSinceBalanceClear.has(key)) ||
         !this.clearsRefusedConstraint(key, spendable)
       ) {
         continue
@@ -5772,6 +5781,9 @@ class MainBot<T extends IMainBot> {
       this.data.notEnoughBalance.orders[id] = 0
     }
     this.data.notEnoughBalance.orders[id] += inc
+    if (inc > 0) {
+      this.refusedSinceBalanceClear.add(id)
+    }
     // Cap the counter. It is a trip-wire, not a tally: without a ceiling a
     // stuck order reaches five figures (16,987 was observed on prod), and the
     // `-1` decrement on a recovered balance would then need thousands of
