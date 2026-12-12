@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.145.11] - 2026-12-12
+
+### Fixed
+
+- An order refused for insufficient balance is sent again within seconds of the account receiving the funds, instead of after its 5–60 minute retry wait, and the bot's error status clears once it is placed
+
 ## [1.145.10] - 2026-12-11
 
 ### Fixed
