@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.146.2] - 2026-12-12
+
+### Fixed
+
+- A futures grid bot now counts the executed part of a level the exchange cancelled in its position, live and when rebuilding on restart
+- A futures grid bot no longer places a cancelled close order back when the resting closes would exceed the position
+
 ## [1.146.1] - 2026-12-12
 
 ### Fixed
