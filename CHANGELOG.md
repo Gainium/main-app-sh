@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.146.7] - 2026-12-12
+
+### Fixed
+
+- MainBot.sizedInContracts keyed OKX contract sizing on the se
+
 ## [1.146.6] - 2026-12-12
 
 ### Changed
