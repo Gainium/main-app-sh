@@ -136,6 +136,11 @@ describe('DCA order refused for balance is retried (spec 271)', () => {
         async markDealOrderBlocked(order: any, reason: string | null) {
           blocked.push({ order, reason })
         },
+        restored: 0,
+        async restoreFromErrorUnlessAuthDead() {
+          this.restored++
+          return true
+        },
       }
       const proto = MainBot.prototype as any
       for (const m of [
@@ -168,6 +173,8 @@ describe('DCA order refused for balance is retried (spec 271)', () => {
       bot.noteBalanceRefusal(refused())
       await bot.flushMarketClosed(afterBackOff())
       expect(handed).to.have.length(1)
+      // Spec 418: back on the venue, so the soft error is lifted.
+      expect(bot.restored).to.equal(1)
     })
 
     it('§3.2 places nothing for a bot that is stopped', async () => {
@@ -320,7 +327,9 @@ describe('DCA order refused for balance is retried (spec 271)', () => {
             _id: DEAL_ID,
             status: 'open',
             symbol: { symbol: SYMBOL, baseAsset: 'XAG', quoteAsset: 'USDT' },
-            missedLevels: opts.missed ?? [{ level: 17, price: 53.19, qty: 9.92 }],
+            missedLevels: opts.missed ?? [
+              { level: 17, price: 53.19, qty: 9.92 },
+            ],
           },
           initialOrders: [],
           currentOrders: opts.currentOrders ?? [level20, level21],

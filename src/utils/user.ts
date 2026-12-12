@@ -95,6 +95,7 @@ import {
   streamedFree,
 } from './balanceWrite'
 import { createHoldRefresh } from './holdRefresh'
+import { announceBalanceChange } from './balanceChangeAnnouncer'
 import { pegRateEntries } from './pegRates'
 import { withExchangeCaller } from '../exchange/requestContext'
 import {
@@ -247,6 +248,16 @@ const processBalanceUpdate = async () => {
             `${liveupdate}${userId}`,
             JSON.stringify({ data: { data }, event: 'balance' }),
           )
+          // Spec 418: tell the account's bots, so an order refused for funds
+          // is retried as soon as they can pay for it.
+          for (const d of msg.balances) {
+            announceBalanceChange(
+              e.uuid,
+              user.data.result.exchanges,
+              d.asset,
+              Number(freeOf(d)),
+            )
+          }
 
           for (const d of msg.balances) {
             const getPair = await balanceDb.countData({
@@ -332,6 +343,12 @@ const processBalanceUpdate = async () => {
                 true,
               )
               .then(() => {
+                announceBalanceChange(
+                  e.uuid,
+                  user.data.result.exchanges,
+                  msg.asset,
+                  free,
+                )
                 const data = [
                   {
                     asset: msg.asset,
@@ -400,6 +417,12 @@ const processBalanceUpdate = async () => {
                   true,
                 )
                 .then(() => {
+                  announceBalanceChange(
+                    e.uuid,
+                    user.data.result.exchanges,
+                    b.asset,
+                    free,
+                  )
                   const data = [
                     {
                       asset: b.asset,
@@ -542,10 +565,14 @@ export const updateUserBalance = async (
               true,
               true,
             )
+            announceBalanceChange(e.uuid, user.exchanges, b.asset, b.free)
           } else if (
             getPair &&
             (getPair.free !== b.free || getPair.locked !== b.locked)
           ) {
+            if (getPair.free !== b.free) {
+              announceBalanceChange(e.uuid, user.exchanges, b.asset, b.free)
+            }
             await balanceDb.updateData(
               {
                 asset: b.asset,

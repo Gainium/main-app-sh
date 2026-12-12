@@ -306,6 +306,7 @@ import {
   userStreamAckKey,
   USER_STREAM_ACK_TTL_SEC,
 } from './userStreamLiveness'
+import { parseBalanceChange } from '../utils/balanceChangeAnnouncer'
 import FundingStream, { fundingChannel } from './fundingStream'
 import FundingStore from './fundingStore'
 import { poolCoversQuote, widenByPool } from './pooledMargin'
@@ -1153,6 +1154,9 @@ const notEnoughBalanceBackoff = new RetryBackoff({
   minMs: 5 * 60 * 1000,
   maxMs: 60 * 60 * 1000,
 })
+/** Spec 418: one balance-driven clear per counter key per minute at most, so
+ *  a balance that keeps crossing an order's size cannot turn into a loop. */
+const balanceChangeClearMinGapMs = 60 * 1000
 /**
  * How often the SAME (bot, subType) condition may be raised to the user again.
  *
@@ -2555,6 +2559,12 @@ class MainBot<T extends IMainBot> {
    * Spec 317.
    */
   protected marketClosedDueAt?: Map<string, number>
+  /**
+   * Held levels whose latest hold was a balance refusal (spec 271). A balance
+   * change may bring these forward (spec 418); a closed-market or post-only
+   * hold is never brought forward by money arriving.
+   */
+  protected balanceHeldLevels?: Set<string>
 
   /**
    * Keep a refused `order` by level and schedule the retry pass, backing off
@@ -2572,6 +2582,8 @@ class MainBot<T extends IMainBot> {
     }
     const now = Date.now()
     const key = marketClosedLevelKey(order)
+    // Re-marked by `noteBalanceRefusal` when this hold is a balance one.
+    this.balanceHeldLevels?.delete(key)
     const attempts = (this.marketClosedAttempts ??= new Map())
     const prev = attempts.get(key)
     const sameSpell = !!prev && now - prev.at < MARKET_CLOSED_SPELL_GAP_MS
@@ -2742,6 +2754,7 @@ class MainBot<T extends IMainBot> {
       )
       return
     }
+    ;(this.balanceHeldLevels ??= new Set()).add(key)
     if (spell.attempt === 0) {
       this.noticeOncePerSpell(
         `balance|${order.symbol}`,
@@ -2864,6 +2877,18 @@ class MainBot<T extends IMainBot> {
     this.handleLog(
       `Sent ${placed}/${wanted.length} order(s) again after a closed-market, post-only or balance refusal`,
     )
+    // The refusals that raised `error` are over once every held order is back
+    // on the venue. This path is not a deal placement pass, so nothing else
+    // would turn the badge back until some later, unrelated pass (spec 418).
+    // `restoreFromRangeOrError` still keeps it while a deal shows a blocked
+    // order.
+    if (
+      placed === wanted.length &&
+      !this.marketClosedOrders?.size &&
+      this.data?.status === BotStatusEnum.error
+    ) {
+      await this.restoreFromErrorUnlessAuthDead()
+    }
   }
 
   /**
@@ -4234,6 +4259,23 @@ class MainBot<T extends IMainBot> {
       }
       return
     }
+    const balanceChange = parseBalanceChange(msg)
+    if (balanceChange) {
+      // Spec 418. Not logged at info: an active account writes its balance on
+      // every fill.
+      if (repaired) {
+        this.reconcileAfterUserStreamRepair()
+      }
+      void this.onAccountBalanceChanged(
+        balanceChange.asset,
+        balanceChange.free,
+      ).catch((e) =>
+        this.handleWarn(
+          `${this.notEnoughBalanceLogPrefix} balance change handling failed: ${(e as Error).message}`,
+        ),
+      )
+      return
+    }
     this.handleLog(`${msg}`)
     if (
       repaired &&
@@ -5538,6 +5580,139 @@ class MainBot<T extends IMainBot> {
     })
   }
 
+  /** Last spec 418 clear per counter key, epoch ms. Memory only: a restart
+   *  forgets it, which costs at most one extra clear. */
+  private balanceChangeClearedAt: Map<string, number> = new Map()
+  /** Keys whose pair could not be resolved, warned about once each. */
+  private balanceChangeUnresolved: Set<string> = new Set()
+
+  /**
+   * Spec 418. The account's free balance of `asset` was written.
+   *
+   * 1. Every refused key that spends `asset` and that `free` can now pay for
+   *    loses its not-enough-balance cooldown, so the engine's next attempt
+   *    for it reaches the venue instead of being answered from the window
+   *    (5 to 60 min).
+   * 2. Every DCA / combo level held for a balance retry (spec 271) that
+   *    spends `asset` and that `free` can pay for is made due now, and the
+   *    retry pass runs at once instead of at the level's own back-off.
+   *
+   * Only the windows move. The counter, the refused sizes and
+   * `thresholdPassed` stay until an order actually succeeds, exactly as
+   * before. A signal-driven close is not sent from here: it waits for its
+   * next signal, which now reaches the venue.
+   */
+  protected async onAccountBalanceChanged(asset: string, free: number) {
+    if (!this.data) {
+      return
+    }
+    const nb = this.data.notEnoughBalance
+    const now = Date.now()
+    const spendable = await this.spendableForNotEnoughBalance(asset, free)
+    const recent = (k: string) =>
+      now - (this.balanceChangeClearedAt.get(k) ?? 0) <
+      balanceChangeClearMinGapMs
+    const cleared = new Set<string>()
+    let stamped = false
+    const clearKey = async (key: string) => {
+      if (cleared.has(key)) {
+        return
+      }
+      cleared.add(key)
+      this.balanceChangeClearedAt.set(key, now)
+      await notEnoughBalanceBackoff.clear([this.botId, key])
+      if (nb) {
+        nb.clearedOnBalanceAt = {
+          ...(nb.clearedOnBalanceAt ?? {}),
+          [key]: now,
+        }
+        stamped = true
+      }
+      this.handleLog(
+        `${this.notEnoughBalanceLogPrefix} Balance of ${asset} is now ${free}; retrying refused orders for ${key}`,
+      )
+    }
+
+    for (const key of Object.keys(nb?.orders ?? {})) {
+      const [symbol, side] = key.split('@')
+      if (side !== OrderSideEnum.buy && side !== OrderSideEnum.sell) {
+        continue
+      }
+      const info = await this.getExchangeInfo(symbol).catch(() => null)
+      if (!info?.baseAsset?.name || !info?.quoteAsset?.name) {
+        if (!this.balanceChangeUnresolved.has(key)) {
+          this.balanceChangeUnresolved.add(key)
+          this.handleWarn(
+            `${this.notEnoughBalanceLogPrefix} cannot resolve the assets of ${symbol}; ${key} keeps its cooldown on balance changes`,
+          )
+        }
+        continue
+      }
+      if (
+        this.spendsAsset(side, info.baseAsset.name, info.quoteAsset.name) !==
+          asset ||
+        recent(key) ||
+        !this.clearsRefusedConstraint(key, spendable)
+      ) {
+        continue
+      }
+      await clearKey(key)
+    }
+
+    // Levels held for a balance retry (spec 271).
+    const held = this.marketClosedOrders
+    const balanceHeld = this.balanceHeldLevels
+    let due = 0
+    if (held?.size && balanceHeld?.size) {
+      for (const [levelKey, order] of held) {
+        if (!balanceHeld.has(levelKey)) {
+          continue
+        }
+        if (
+          this.spendsAsset(order.side, order.baseAsset, order.quoteAsset) !==
+            asset ||
+          recent(`level:${levelKey}`) ||
+          !(this.requiredForOrder(order) <= spendable)
+        ) {
+          continue
+        }
+        const nbKey = this.getNotEnoughOrdersIdByOrder(order)
+        if (!this.clearsRefusedConstraint(nbKey, spendable)) {
+          // The cooldown would answer the retry, and a refusal from it would
+          // only lengthen this level's back-off.
+          continue
+        }
+        if (nb?.orders?.[nbKey] !== undefined) {
+          await clearKey(nbKey)
+        }
+        this.balanceChangeClearedAt.set(`level:${levelKey}`, now)
+        ;(this.marketClosedDueAt ??= new Map()).set(levelKey, now)
+        due++
+      }
+    }
+    if (stamped && nb) {
+      this.updateData({ notEnoughBalance: nb })
+    }
+    if (due) {
+      this.handleLog(
+        `${this.notEnoughBalanceLogPrefix} Balance of ${asset} is now ${free}; sending ${due} held order(s) again`,
+      )
+      this.scheduleMarketClosedRetry(this.botId, 0)
+    }
+  }
+
+  /** The asset an order on this side spends. Same rule as
+   *  `getAssetBalanceAndRequiredByOrder`. */
+  private spendsAsset(side: string, base: string, quote: string) {
+    return this.futures
+      ? this.coinm
+        ? base
+        : quote
+      : side === OrderSideEnum.buy
+        ? quote
+        : base
+  }
+
   /**
    * May a success of `amount` retire the not-enough-balance guard for `id`?
    *
@@ -5588,6 +5763,7 @@ class MainBot<T extends IMainBot> {
       this.data.notEnoughBalance.orders = {}
       this.data.notEnoughBalance.refusedRequired = {}
       this.data.notEnoughBalance.refusedRequiredMax = {}
+      this.data.notEnoughBalance.clearedOnBalanceAt = {}
       this.data.notEnoughBalance.thresholdPassed = false
       this.data.notEnoughBalance.thresholdPassedTime = 0
       this.data.notEnoughBalance.keyVersion = notEnoughBalanceKeyVersion
@@ -5618,6 +5794,9 @@ class MainBot<T extends IMainBot> {
       }
       if (this.data.notEnoughBalance.refusedRequiredMax) {
         delete this.data.notEnoughBalance.refusedRequiredMax[id]
+      }
+      if (this.data.notEnoughBalance.clearedOnBalanceAt) {
+        delete this.data.notEnoughBalance.clearedOnBalanceAt[id]
       }
       notEnoughBalanceBackoff.clear([this.botId, id])
     }

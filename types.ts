@@ -3223,6 +3223,10 @@ export interface MainBot<T = BaseSettings> extends SchemaI {
      *  at the size that is actually being refused, so that decision reads this
      *  one. Additive-only field. */
     refusedRequiredMax?: Record<string, number>
+    /** When this bot last dropped a key's cooldown because the account's
+     *  free balance came to cover it (spec 418), epoch ms per counter key.
+     *  Read by the 418 invariant. Additive-only field. */
+    clearedOnBalanceAt?: Record<string, number>
   }
   share?: boolean
   shareId?: string

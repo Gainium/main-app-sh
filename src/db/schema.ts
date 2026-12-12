@@ -829,6 +829,9 @@ const botCommon = {
     // success has to match before it may retire the guard. Persisted for the
     // same reason as `refusedRequired`. Additive-only field.
     refusedRequiredMax: Schema.Types.Map,
+    // When the bot last dropped a key's cooldown because the account's free
+    // balance came to cover it (spec 418). Additive-only field.
+    clearedOnBalanceAt: Schema.Types.Map,
   },
   cost: Number,
   ...CreatedUpdated,
