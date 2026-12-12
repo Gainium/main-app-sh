@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.146.6] - 2026-12-12
+
+### Changed
+
+- Grid bot settings changes are recorded in the change trail with who made them, like DCA and combo changes
+
 ## [1.146.5] - 2026-12-12
 
 ### Fixed
