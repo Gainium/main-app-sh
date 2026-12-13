@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.149.1] - 2026-12-13
+
+### Fixed
+
+- Orders on a pair whose market is closed: one probe order per pair instead of every order being sent and refused, and no bot event per held refusal (the once-per-spell notice stays); bot error events now name the pair
+
 ## [1.149.0] - 2026-12-13
 
 ### Added
