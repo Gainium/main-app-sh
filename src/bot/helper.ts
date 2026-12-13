@@ -1811,7 +1811,7 @@ function createBotHelper<
                       this.handleLog(
                         `Order ${updatedOrder.clientOrderId} was cancelled after executing ${updatedOrder.executedQty} of ${updatedOrder.origQty}, booking the executed part into the position`,
                       )
-                      await this.calculatePosition(updatedOrder)
+                      await this.bookPartialFill(updatedOrder)
                     }
                     canceledOrders.push(o)
                   } else if (updatedOrder.status === 'FILLED') {
@@ -2680,7 +2680,23 @@ function createBotHelper<
       this.handleLog(
         `Order ${order.clientOrderId} was cancelled after executing ${order.executedQty} of ${order.origQty}, booking the executed part into the position`,
       )
+      await this.bookPartialFill(order)
+    }
+    /**
+     * Spec 425: book the executed part of a cancelled level as a fill of
+     * `executedQty` would be booked by `processFilledOrder` — the transaction
+     * (profit, fee), the position, then the TP/SL entry. `createTransaction`
+     * sizes by `origQty`, so it gets the order sized to what executed;
+     * `calculatePosition` already sizes by `executedQty`. Once per order:
+     * the ledger `index` and `positionBooked`.
+     */
+    private async bookPartialFill(order: Order): Promise<void> {
+      const booked = this.createTransaction({
+        ...order,
+        origQty: order.executedQty,
+      })
       await this.calculatePosition(order)
+      booked.then(() => this.refreshTpSlEntry(order))
     }
     /**
      * CANCELED/EXPIRED regular orders that executed part of their quantity
