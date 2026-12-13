@@ -19447,6 +19447,85 @@ function createDCABotHelper<
       }
       return { ...diff, new: place }
     }
+    /**
+     * The restart check's "TP order wasn't found in orders, but must be in
+     * grid" placement, decided while holding the deal lock `placeOrders`
+     * takes.
+     *
+     * `checkOrders` works from a snapshot of the order map taken when it
+     * starts, and holds no deal lock. A reload that lands while a base order
+     * fills runs it alongside the fill path, which places the deal's take
+     * profit after that snapshot was taken. The fill path prices its TP from the
+     * entry it was handed, while the grid TP is priced from the deal's fill
+     * average: the same size at a different price. So the snapshot showed no
+     * TP resting, nothing matched by price, and `placeOrders`, which places an
+     * equal-size TP on top of a resting one (see the keep-orders TP guard in
+     * `restoreWork`), sent a second one. Both filled, and the deal bought back
+     * twice what it sold.
+     *
+     * With the lock held, every other placement for the deal has either
+     * finished (its TP is in the map and counted below) or not yet started.
+     * The counting and matching are the ones `checkOrders` used. Take-profits
+     * the check retired as never sent are still excluded. Spec 427.
+     */
+    @IdMute(mutex, (botId: string, dealId: string) => `${botId}${dealId}`)
+    async placeMissingGridTps(
+      _botId: string,
+      dealId: string,
+      unsentTPs: Set<string>,
+    ): Promise<void> {
+      const deal = this.getDeal(dealId)
+      if (!deal || deal.closeBySl || deal.closeByTp) {
+        return
+      }
+      const tpOrdersInCurrent = deal.currentOrders.filter(
+        (g) =>
+          g.type === TypeOrderEnum.dealTP &&
+          !((deal.deal.tpSlTargetFilled ?? []) as string[]).includes(
+            g.tpSlTarget ?? '',
+          ),
+      )
+      // Same source and filter `checkOrders` snapshots, read again now.
+      const restingTPs = this.allOrders.filter(
+        (o) =>
+          o.dealId === dealId &&
+          this.orderStatuses.includes(o.status) &&
+          o.typeOrder === TypeOrderEnum.dealTP &&
+          !unsentTPs.has(o.clientOrderId),
+      )
+      if (restingTPs.length === tpOrdersInCurrent.length) {
+        return
+      }
+      for (const tpOrderInCurrent of tpOrdersInCurrent) {
+        if (
+          restingTPs.find(
+            (o) =>
+              o.side === tpOrderInCurrent.side &&
+              +o.price === tpOrderInCurrent.price &&
+              +o.origQty === tpOrderInCurrent.qty,
+          )
+        ) {
+          continue
+        }
+        this.handleDebug(
+          `TP order wasn't found in orders, but must be in grid ${
+            tpOrderInCurrent.side
+          }, base: ${tpOrderInCurrent.qty}, quote: ${
+            tpOrderInCurrent.price * tpOrderInCurrent.qty
+          }, price: ${tpOrderInCurrent.price}`,
+        )
+        await this.placeOrdersHoldingDealLock(
+          this.botId,
+          deal.deal.symbol.symbol,
+          dealId,
+          {
+            new: [tpOrderInCurrent],
+            cancel: [],
+          },
+        )
+      }
+    }
+
     /** Check orders after service restart */
     @IdMute(mutex, (botId: string) => `${botId}checkOrders`)
     async checkOrders(_botId: string, partiallyFilled?: boolean) {
@@ -19637,51 +19716,11 @@ function createDCABotHelper<
             }
           }
 
-          if (!forTPCheck) {
-            const tpOrdersInCurrent = (
-              deal ?? { currentOrders: [] }
-            ).currentOrders.filter(
-              (g) =>
-                g.type === TypeOrderEnum.dealTP &&
-                !((deal?.deal.tpSlTargetFilled ?? []) as string[]).includes(
-                  g.tpSlTarget ?? '',
-                ),
-            )
-            const restingTPs = unsentTPs.size
-              ? activeTPSLOrders.filter((o) => !unsentTPs.has(o.clientOrderId))
-              : activeTPSLOrders
-            if (restingTPs.length !== tpOrdersInCurrent.length) {
-              for (const tpOrderInCurrent of tpOrdersInCurrent) {
-                if (
-                  restingTPs.find(
-                    (o) =>
-                      o.side === tpOrderInCurrent.side &&
-                      +o.price === tpOrderInCurrent.price &&
-                      +o.origQty === tpOrderInCurrent.qty,
-                  )
-                ) {
-                  continue
-                }
-                this.handleDebug(
-                  `TP order wasn't found in orders, but must be in grid ${
-                    tpOrderInCurrent.side
-                  }, base: ${tpOrderInCurrent.qty}, quote: ${
-                    tpOrderInCurrent.price * tpOrderInCurrent.qty
-                  }, price: ${tpOrderInCurrent.price}`,
-                )
-                if (deal) {
-                  await this.placeOrders(
-                    this.botId,
-                    deal.deal.symbol.symbol,
-                    dealId,
-                    {
-                      new: [tpOrderInCurrent],
-                      cancel: [],
-                    },
-                  )
-                }
-              }
-            }
+          if (!forTPCheck && deal) {
+            // Decided under the deal lock, against the live order map: the
+            // snapshot above can predate a TP the fill path is placing right
+            // now. Spec 427.
+            await this.placeMissingGridTps(this.botId, dealId, unsentTPs)
           }
 
           if (

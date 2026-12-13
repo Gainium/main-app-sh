@@ -382,6 +382,16 @@ describe('a take-profit the venue never received is placed again (spec 177 §1.2
       async placeOrders(_b: string, _s: string, _d: string, orders: any) {
         placed.push(...orders.new)
       }
+      // The grid take-profit compare places under the deal lock it holds
+      // (spec 427), so it reaches the order path through this method.
+      async placeOrdersHoldingDealLock(
+        _b: string,
+        _s: string,
+        _d: string,
+        orders: any,
+      ) {
+        placed.push(...orders.new)
+      }
       async cancelOrderOnExchange() {}
       cbEmit() {}
       handleLog() {}

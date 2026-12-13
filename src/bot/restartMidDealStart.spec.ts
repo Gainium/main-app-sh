@@ -424,6 +424,16 @@ describe('a restart in the middle of opening a deal (spec 172)', () => {
         async placeOrders(_b: string, _s: string, _d: string, orders: any) {
           placed.push(...orders.new)
         }
+        // The grid take-profit compare places under the deal lock it holds
+        // (spec 427), so it reaches the order path through this method.
+        async placeOrdersHoldingDealLock(
+          _b: string,
+          _s: string,
+          _d: string,
+          orders: any,
+        ) {
+          placed.push(...orders.new)
+        }
         async cancelOrderOnExchange() {}
         handleLog() {}
         handleDebug() {}
