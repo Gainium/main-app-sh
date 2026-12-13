@@ -10,6 +10,7 @@ import {
   ExchangeInfo,
   ExchangeIntervals,
   FreeAsset,
+  RawBalanceRow,
   OrderTypes,
   StatusEnum,
   UserFee,
@@ -430,6 +431,28 @@ class Exchange extends AbstractExchange {
       },
       timeProfile,
     ).catch(this.handleError(this.getMarginAvailableUsd, timeProfile))
+    this.saveTimeProfile(result.timeProfile)
+    return result.data
+  }
+
+  /**
+   * Balance rows as the venue reported them, before the connector's
+   * free/locked reduction (Kraken spot only — every other venue, and a
+   * connector that predates the endpoint, answers NOTOK). Read-only and NOT
+   * routed through the balance limiter: it is an on-demand diagnostic, never a
+   * sizing input, and nothing stores what it returns.
+   */
+  async getRawBalance(
+    timeProfile = this.getEmptyTimeProfile('getRawBalance'),
+  ): Promise<BaseReturn<RawBalanceRow[]>> {
+    const result = await this.apiCall<RawBalanceRow[]>(
+      {
+        endpoint: 'balanceRaw',
+        method: 'get',
+        isPrivate: true,
+      },
+      timeProfile,
+    ).catch(this.handleError(this.getRawBalance, timeProfile))
     this.saveTimeProfile(result.timeProfile)
     return result.data
   }

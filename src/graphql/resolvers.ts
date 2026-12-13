@@ -95,6 +95,7 @@ import { isExchangeEnabled } from '../utils/adminConfig'
 import { describeUserAgent } from '../utils/userAgent'
 import userUtils, { checkLicenseKey, updateUserSteps } from '../utils/user'
 import { getBalances } from './handlers/balance.handler'
+import { getVenueRawBalance } from './handlers/venueRawBalance.handler'
 import {
   previewFunding,
   PreviewFundingInput,
@@ -2920,6 +2921,24 @@ const resolvers = <
         uuid,
         paperContext,
         includeUsdValues,
+      )
+    },
+    getVenueRawBalance: async (
+      _parent: any,
+      { input }: { input: { exchangeUUID: string } },
+      { token, req, paperContext }: InputRequest,
+    ) => {
+      if (!req.user?.authorized) {
+        return errorAccess()
+      }
+      const user = await findUser(token)
+      if (user.status === StatusEnum.notok) {
+        return user
+      }
+      return getVenueRawBalance(
+        user.data.exchanges ?? [],
+        input?.exchangeUUID,
+        !!paperContext,
       )
     },
     previewFunding: async (

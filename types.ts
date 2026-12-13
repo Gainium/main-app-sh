@@ -3708,6 +3708,19 @@ export type ReturnBad = {
 export type BaseReturn<T = any> = ReturnGood<T> | ReturnBad
 
 /**
+ * One asset's balance as the venue reported it, before the connector reduced
+ * it to free/locked (exchange-connector `GET /balanceRaw`). Kraken spot
+ * `BalanceEx` only; every field is the venue's decimal string.
+ */
+export type RawBalanceRow = {
+  asset: string
+  balance: string
+  credit: string
+  credit_used: string
+  hold_trade: string
+}
+
+/**
  * Free asset type
  */
 export type FreeAsset = {

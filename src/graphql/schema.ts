@@ -221,6 +221,12 @@ export const UserSchema = /* GraphQL */ `
     userFee(input: userFeeInput!): userFeeResponse
     multipleUserFees(input: multipleUserFeesInput!): multipleUserFeesResponse
     getBalances(input: getBalancesInput!): getBalancesResponse
+    # Read-only: the venue's own per-asset balance rows for one of the caller's
+    # live Kraken spot connections, before they are reduced to free/locked
+    # (main-app spec 426). Nothing is stored.
+    getVenueRawBalance(
+      input: getVenueRawBalanceInput!
+    ): getVenueRawBalanceResponse
     # What a short spot deal the bot funds itself will do (main-app spec 044).
     previewFunding(input: previewFundingInput!): previewFundingResponse
     # Both legs of a hedge on spot, planned jointly SHORT then LONG (main-app spec 044 §8).
@@ -782,6 +788,22 @@ export const UserSchema = /* GraphQL */ `
     status: Status
     reason: String
     data: [getBalancesResponseData]
+  }
+  input getVenueRawBalanceInput {
+    exchangeUUID: String!
+  }
+  type venueRawBalanceRow {
+    asset: String
+    balance: String
+    credit: String
+    credit_used: String
+    hold_trade: String
+    exchangeUUID: String
+  }
+  type getVenueRawBalanceResponse implements BasicResponse {
+    status: Status
+    reason: String
+    data: [venueRawBalanceRow]
   }
   input previewFundingInput {
     exchangeUUID: String!
