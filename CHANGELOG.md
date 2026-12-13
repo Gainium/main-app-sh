@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.147.2] - 2026-12-13
+
+### Fixed
+
+- A balance change no longer asks the venue for futures margin on bots with nothing waiting for funds, which flooded the exchange request budget at every funding settlement
+
 ## [1.147.1] - 2026-12-13
 
 ### Fixed
