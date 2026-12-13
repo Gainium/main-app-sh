@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.149.2] - 2026-12-13
+
+### Added
+
+- Exchange client `getAccountLog`: read-only call to the connector's `GET /accountLog` (venue account-log entries with fee, realised P&L, price and execution id), paged by `before`
+
 ## [1.149.1] - 2026-12-13
 
 ### Fixed
