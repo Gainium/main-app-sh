@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.147.1] - 2026-12-13
+
+### Fixed
+
+- Futures grid: the executed part of a level the exchange cancels after a partial fill now books its profit, fee and transaction, as a fill of that size would
+
 ## [1.147.0] - 2026-12-12
 
 ### Added
