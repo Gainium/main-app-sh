@@ -132,6 +132,7 @@ import {
   balanceRefusalNotice,
   gridBalanceRefusalNotice,
   isBalanceRetriedOrder,
+  closedPairReason,
   marketClosedLevelKey,
   marketClosedNotice,
   isVenuePostOnlyRefusal,
@@ -2552,6 +2553,12 @@ class MainBot<T extends IMainBot> {
   >
   /** Per pair: when the user was last told its market is closed. */
   protected marketClosedNoticedAt?: Map<string, number>
+  /**
+   * Per pair: the venue's last closed-market refusal. The pair's other orders
+   * within {@link MARKET_CLOSED_PROBE_WINDOW_MS} of it are held without being
+   * sent.
+   */
+  protected marketClosedPairs?: Map<string, { at: number; reason: string }>
   /** Where the per-pair notice mark outlives this worker (Redis). */
   protected noticeSpells?: Pick<typeof NoticeSpells, 'touch'> = NoticeSpells
   /**
@@ -2668,17 +2675,24 @@ class MainBot<T extends IMainBot> {
    * cancel (spec 247), backing off while the market stays closed. The user is
    * told once per pair per closed spell. Spec 248.
    */
-  protected noteMarketClosedRefusal(order: Order) {
+  protected noteMarketClosedRefusal(order: Order, reason?: string): boolean {
     if (
       !this.holdRefusedForRetry(order, `${order.symbol} market is closed`)
     ) {
-      return
+      return false
+    }
+    if (reason) {
+      ;(this.marketClosedPairs ??= new Map()).set(order.symbol, {
+        at: Date.now(),
+        reason,
+      })
     }
     this.noticeOncePerSpell(
       order.symbol,
       marketClosedNotice(order.symbol),
       order.symbol,
     )
+    return true
   }
 
   /**
@@ -2687,14 +2701,14 @@ class MainBot<T extends IMainBot> {
    * back-off, like a closed market; the user is told once per pair per spell.
    * Spec 407.
    */
-  protected notePostOnlyRefusal(order: Order) {
+  protected notePostOnlyRefusal(order: Order): boolean {
     if (
       !this.holdRefusedForRetry(
         order,
         `${order.symbol} market accepts post-only orders only`,
       )
     ) {
-      return
+      return false
     }
     this.noticeOncePerSpell(
       `postOnly|${order.symbol}`,
@@ -2702,6 +2716,7 @@ class MainBot<T extends IMainBot> {
       order.symbol,
       orderProcessing,
     )
+    return true
   }
 
   /**
@@ -5424,6 +5439,7 @@ class MainBot<T extends IMainBot> {
           botType: this.botType,
           description: `${setError ? 'Error' : 'Warning'}: ${messageToSet}`,
           paperContext: !!this.data?.paperContext,
+          ...(symbol ? { symbol } : {}),
           type,
         })
         .then((res) => {
@@ -5948,6 +5964,9 @@ class MainBot<T extends IMainBot> {
     step?: string,
     setError = true,
     sendError = true,
+    // False when the refusal is held for a retry and already told to the
+    // user once per pair: no bot event per refusal.
+    setEvent = true,
   ): Promise<void> {
     const errorString = typeof e === 'string' ? e : e.message
     // A manual add/reduce-funds order carries addFundsId / reduceFundsId;
@@ -5961,7 +5980,7 @@ class MainBot<T extends IMainBot> {
         step,
         setError,
         sendError,
-        true,
+        setEvent,
         isManualFunds,
         order.symbol,
       )
@@ -12010,6 +12029,13 @@ class MainBot<T extends IMainBot> {
         // only refuse it again. A bot reload rebuilds every level that is not
         // resting, and used to re-send all of them on each one.
         let outOfBandShortCircuit = false
+        // Set when the pair's market was refused as closed moments ago and
+        // this order is held without asking the venue (one probe per pair).
+        let marketClosedShortCircuit = false
+        // Set when the venue's refusal is held for a retry and the user was
+        // told about it once per pair (closed market, post-only market): no
+        // bot event per refusal on top of that notice.
+        let refusalHeldForRetry = false
         // Set when a DCA order is held past its deal ladder (spec 294): the
         // market it was held at.
         let heldPastLadderAt: number | undefined
@@ -12081,6 +12107,31 @@ class MainBot<T extends IMainBot> {
               this.handleLog(
                 `Order ${order.clientOrderId} ${order.side} ${order.origPrice}: ${order.symbol} at ${market}, no longer held past the deal ladder`,
               )
+            }
+          }
+        }
+        // The venue refused another order on this pair moments ago because
+        // its market is closed: hold this one by level for the retry pass
+        // without sending it. Every order of a reload or a retry pass used to
+        // go out and come back refused, each one writing a bot event.
+        if (!request && this.replacesVenueCancel(order)) {
+          const closedReason = closedPairReason(
+            this.marketClosedPairs,
+            order.symbol,
+            Date.now(),
+          )
+          if (
+            closedReason &&
+            this.holdRefusedForRetry(
+              order,
+              `${order.symbol} market is closed (not sent, refused moments ago)`,
+            )
+          ) {
+            marketClosedShortCircuit = true
+            request = {
+              status: StatusEnum.notok,
+              reason: closedReason,
+              data: null,
             }
           }
         }
@@ -12892,7 +12943,8 @@ class MainBot<T extends IMainBot> {
             complianceShortCircuit ||
             authShortCircuit ||
             riskTierShortCircuit ||
-            gridReduceOnlyShortCircuit
+            gridReduceOnlyShortCircuit ||
+            marketClosedShortCircuit
           if (
             tracked ||
             servedLocally ||
@@ -12954,11 +13006,14 @@ class MainBot<T extends IMainBot> {
               // The market for the pair is closed: written off under this
               // id, but kept by level and placed again later. Spec 248.
               if (refusalSubType === marketClosed) {
-                this.noteMarketClosedRefusal(order)
+                refusalHeldForRetry = this.noteMarketClosedRefusal(
+                  order,
+                  `${request.reason ?? ''}`,
+                )
               } else if (isVenuePostOnlyRefusal(request.reason)) {
                 // The venue takes post-only orders only for a while: not
                 // about this order, so it is held and sent again. Spec 407.
-                this.notePostOnlyRefusal(order)
+                refusalHeldForRetry = this.notePostOnlyRefusal(order)
               } else if (
                 refusalSubType === orderPrice ||
                 isPriceBandRefusal(request.reason, false)
@@ -13040,6 +13095,7 @@ class MainBot<T extends IMainBot> {
             !riskTierShortCircuit &&
             !gridReduceOnlyShortCircuit &&
             !outOfBandShortCircuit &&
+            !marketClosedShortCircuit &&
             !flatCloseShortCircuit &&
             heldPastLadderAt === undefined
           ) {
@@ -13050,6 +13106,7 @@ class MainBot<T extends IMainBot> {
               `Send new order request ${order.clientOrderId}, qty ${order.origQty}, price ${order.price}, side ${order.side}`,
               setError,
               setError,
+              !refusalHeldForRetry,
             )
           }
         }

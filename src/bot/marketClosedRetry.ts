@@ -24,6 +24,35 @@ export const MARKET_CLOSED_RETRY_MAX_MS = 60 * 60_000
  */
 export const MARKET_CLOSED_SPELL_GAP_MS = 3 * MARKET_CLOSED_RETRY_MAX_MS
 
+/**
+ * After the venue refuses an order because the pair's market is closed, the
+ * pair's other orders this soon after are held by the bot without being sent:
+ * the venue would refuse each one the same way. The first order sent after
+ * this window is the probe for the pair. Shorter than the first retry, so
+ * every retry pass opens with one probe per pair.
+ */
+export const MARKET_CLOSED_PROBE_WINDOW_MS = 60_000
+
+/**
+ * The closed-market refusal the pair's next order is held on without being
+ * sent, or `null` once the window after the venue's last refusal is over.
+ */
+export const closedPairReason = (
+  refusals: Map<string, { at: number; reason: string }> | undefined,
+  symbol: string,
+  now: number,
+): string | null => {
+  const last = refusals?.get(symbol)
+  if (!last) {
+    return null
+  }
+  if (now - last.at >= MARKET_CLOSED_PROBE_WINDOW_MS) {
+    refusals?.delete(symbol)
+    return null
+  }
+  return last.reason
+}
+
 /** Delay before retry number `attempt` (0 = the first refusal). */
 export const marketClosedRetryDelay = (attempt: number): number =>
   Math.min(
