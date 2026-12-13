@@ -390,6 +390,7 @@ function hyperliquidBot(guard: 'hold' | 'throw' = 'hold') {
   bot.data.exchange = ExchangeEnum.hyperliquid
   // The latch that sends every order through the balance check first.
   bot.data.notEnoughBalance = {
+    keyVersion: 2,
     thresholdPassed: true,
     orders: { nb: 10 },
   }

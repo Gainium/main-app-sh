@@ -337,6 +337,51 @@ describe('bot clears a funded refusal on a balance change (spec 418 §2.2)', () 
     expect(store.has(cooldownFor(SELL))).to.equal(false)
   })
 
+  it('drops a v1 grid level key on a balance change instead of warning about it', async () => {
+    // Before the v2 scheme a grid keyed refusals by level price without its
+    // dot (`9072@SELL` = 90.72). A bot not refused since kept those forever,
+    // and every balance change logged "cannot resolve the assets of 9072".
+    const bot = makeBot(accepted)
+    let resolved = 0
+    bot.getExchangeInfo = async () => {
+      resolved++
+      return null
+    }
+    bot.data.notEnoughBalance = {
+      thresholdPassed: true,
+      thresholdPassedTime: Date.now() - 90 * 86_400_000,
+      orders: { '9072@SELL': 11 },
+    }
+    await bot.onAccountBalanceChanged('USDC', 1e9)
+    expect(resolved).to.equal(0)
+    expect(bot.logs.some((l: string) => l.includes('cannot resolve'))).to.equal(
+      false,
+    )
+    expect(bot.data.notEnoughBalance).to.include({
+      keyVersion: 2,
+      thresholdPassed: false,
+      thresholdPassedTime: 0,
+    })
+    expect(bot.data.notEnoughBalance.orders).to.deep.equal({})
+    expect(bot.updates).to.have.length(1)
+    // A current-scheme doc is left alone.
+    await bot.onAccountBalanceChanged('USDC', 1e9)
+    expect(bot.updates).to.have.length(1)
+  })
+
+  it('drops v1 keys and their stale latch when the threshold check runs', async () => {
+    const bot = makeBot(accepted)
+    bot.data.notEnoughBalance = {
+      thresholdPassed: true,
+      thresholdPassedTime: Date.now() - 60_000,
+      orders: { '9072@SELL': 11 },
+    }
+    await bot.checkNotEnoughBalanceErrors(BOT_ID)
+    expect(bot.data.notEnoughBalance.thresholdPassed).to.equal(false)
+    expect(bot.data.notEnoughBalance.orders).to.deep.equal({})
+    expect(bot.updates).to.have.length(1)
+  })
+
   it('a close key is cleared like any other', async () => {
     const CLOSE = `${KEY}@close`
     armFor(CLOSE)

@@ -5467,10 +5467,10 @@ class MainBot<T extends IMainBot> {
     ) {
       return
     }
+    let needUpdate = this.discardStaleNotEnoughBalanceKeys()
     const isThresholdBypassed = Object.values(
       this.data.notEnoughBalance.orders,
     ).some((v) => v >= this.notEnoughBalanceThreshold)
-    let needUpdate = false
     if (
       !isThresholdBypassed &&
       (this.data.notEnoughBalance.thresholdPassed ||
@@ -5509,6 +5509,38 @@ class MainBot<T extends IMainBot> {
         },
       })
     }
+  }
+
+  /**
+   * Counters written under an older key scheme can never be matched by the
+   * current one, so they would sit in the doc forever (and keep
+   * `thresholdPassed` latched on evidence that no longer applies). Drops them.
+   * Returns true when it changed the doc; the caller persists it.
+   *
+   * Run on every READ of the counters too, not only on the next refusal: a bot
+   * not refused since the v2 scheme shipped still carried its v1 grid keys
+   * (`<price without dot>@<side>`, e.g. `9072@SELL`), which the balance-change
+   * retry could not resolve to a pair and logged on every balance change.
+   */
+  private discardStaleNotEnoughBalanceKeys(): boolean {
+    const nb = this.data?.notEnoughBalance
+    if (!nb || nb.keyVersion === notEnoughBalanceKeyVersion) {
+      return false
+    }
+    const unlatched = !!nb.thresholdPassed
+    nb.orders = {}
+    nb.refusedRequired = {}
+    nb.refusedRequiredMax = {}
+    nb.clearedOnBalanceAt = {}
+    nb.thresholdPassed = false
+    nb.thresholdPassedTime = 0
+    nb.keyVersion = notEnoughBalanceKeyVersion
+    if (unlatched) {
+      this.emit('bot settings update', {
+        notEnoughBalance: { thresholdPassed: false },
+      })
+    }
+    return true
   }
 
   /**
@@ -5611,6 +5643,9 @@ class MainBot<T extends IMainBot> {
   protected async onAccountBalanceChanged(asset: string, free: number) {
     if (!this.data) {
       return
+    }
+    if (this.discardStaleNotEnoughBalanceKeys()) {
+      this.updateData({ notEnoughBalance: this.data.notEnoughBalance })
     }
     const nb = this.data.notEnoughBalance
     const now = Date.now()
@@ -5772,19 +5807,7 @@ class MainBot<T extends IMainBot> {
     if (!this.data.notEnoughBalance.orders) {
       this.data.notEnoughBalance.orders = {}
     }
-    // Counters written under an older key scheme can never be matched by the
-    // current one, so they would sit in the doc forever (and keep
-    // `thresholdPassed` latched on evidence that no longer applies). Drop them
-    // the first time a bot writes under the new scheme.
-    if (this.data.notEnoughBalance.keyVersion !== notEnoughBalanceKeyVersion) {
-      this.data.notEnoughBalance.orders = {}
-      this.data.notEnoughBalance.refusedRequired = {}
-      this.data.notEnoughBalance.refusedRequiredMax = {}
-      this.data.notEnoughBalance.clearedOnBalanceAt = {}
-      this.data.notEnoughBalance.thresholdPassed = false
-      this.data.notEnoughBalance.thresholdPassedTime = 0
-      this.data.notEnoughBalance.keyVersion = notEnoughBalanceKeyVersion
-    }
+    this.discardStaleNotEnoughBalanceKeys()
     if (!this.data.notEnoughBalance.orders[id] && inc > 0) {
       this.data.notEnoughBalance.orders[id] = 0
     }
@@ -11712,6 +11735,9 @@ class MainBot<T extends IMainBot> {
         // the venue. A suppressed attempt must never widen the window, or it
         // would slide forever and the bot could not self-heal.
         let notEnoughBalanceShortCircuit = false
+        if (this.discardStaleNotEnoughBalanceKeys()) {
+          this.updateData({ notEnoughBalance: this.data.notEnoughBalance })
+        }
         if (this.data.notEnoughBalance?.thresholdPassed) {
           // The guard only speaks for orders AT LEAST AS BIG as one the venue
           // has actually refused on this key. `getNotEnoughOrdersIdByOrder`
