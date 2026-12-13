@@ -2059,6 +2059,9 @@ export const BotSchema = /* GraphQL */ `
     combo: Boolean
     category: String
     types: [String]
+    dealId: String
+    dealSymbol: String
+    dealFrom: Float
   }
   type SplitTime {
     d: String

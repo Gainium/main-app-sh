@@ -52,3 +52,39 @@ export const botEventTypesCond = (
   const selected = TYPE_ORDER.filter((t) => types.includes(t))
   return selected.length ? { $or: selected.map((t) => TYPE_CONDS[t]()) } : null
 }
+
+const escapeRegExp = (value: string) =>
+  value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+/**
+ * Events for one deal, as the deal drawer shows them: every event tagged with
+ * the deal, plus untagged events that name the deal's pair from the moment the
+ * deal opened. Pair-wide events (Bitget's "market is closed for this stock
+ * token", a refused re-send) are written without a deal id, yet they are what
+ * explains a deal sitting with no orders on the exchange.
+ *
+ * `dealSymbol` is optional: without it (a closed deal, where pair-wide events
+ * after the close would be noise) only the deal-tagged events match.
+ */
+export const botEventDealCond = (
+  dealId: string,
+  dealSymbol?: string | null,
+  dealFrom?: number | null,
+): object => {
+  const tagged = { deal: dealId }
+  const symbol = (dealSymbol ?? '').trim()
+  if (!symbol) return tagged
+  const pairWide: object[] = [
+    { $or: [{ deal: { $exists: false } }, { deal: { $in: [null, ''] } }] },
+    {
+      $or: [
+        { symbol },
+        { description: { $regex: new RegExp(escapeRegExp(symbol)) } },
+      ],
+    },
+  ]
+  if (typeof dealFrom === 'number' && Number.isFinite(dealFrom) && dealFrom > 0) {
+    pairWide.push({ created: { $gte: new Date(dealFrom) } })
+  }
+  return { $or: [tagged, { $and: pairWide }] }
+}

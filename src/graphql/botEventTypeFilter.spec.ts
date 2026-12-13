@@ -12,6 +12,7 @@ import {
   botEventAlertsCond,
   botEventDealsCond,
   botEventTypesCond,
+  botEventDealCond,
 } from './botEventTypeFilter'
 
 describe('botEventTypesCond', () => {
@@ -100,5 +101,55 @@ describe('botEventTypesCond', () => {
       'warn',
       'dealOpen',
     ])
+  })
+})
+
+describe('botEventDealCond', () => {
+  const match = (doc: Record<string, unknown>, q: any): boolean => {
+    if (q.$or) return q.$or.some((c: any) => match(doc, c))
+    if (q.$and) return q.$and.every((c: any) => match(doc, c))
+    return Object.entries(q).every(([k, v]: [string, any]) => {
+      const val = doc[k] as any
+      if (v instanceof Date) return val === v
+      if (v && typeof v === 'object') {
+        if ('$in' in v && !v.$in.includes(val ?? null)) return false
+        if ('$exists' in v && (val !== undefined) !== v.$exists) return false
+        if ('$regex' in v && !(typeof val === 'string' && v.$regex.test(val)))
+          return false
+        if ('$gte' in v && !(val instanceof Date && val >= v.$gte)) return false
+        return true
+      }
+      return val === v
+    })
+  }
+  const opened = Date.parse('2026-12-10T00:00:00Z')
+  const events = [
+    { id: 'own', deal: 'd1', description: 'Order filled', created: new Date(opened + 1) },
+    { id: 'other', deal: 'd2', description: 'symbol: RGOOGUSDT', created: new Date(opened + 1) },
+    { id: 'pairWarn', type: 'warning', description: 'not accepting orders on RGOOGUSDT', created: new Date(opened + 5) },
+    { id: 'otherPair', type: 'warning', description: 'not accepting orders on RMRNAUSDT', created: new Date(opened + 5) },
+    { id: 'beforeOpen', type: 'warning', description: 'on RGOOGUSDT', created: new Date(opened - 5) },
+    { id: 'symbolField', symbol: 'RGOOGUSDT', deal: '', description: 'x', created: new Date(opened + 9) },
+  ]
+  const pick = (q: object) => events.filter((e) => match(e, q)).map((e) => e.id)
+
+  it('keeps only the deal-tagged events without a symbol', () => {
+    expect(pick(botEventDealCond('d1'))).to.deep.equal(['own'])
+    expect(botEventDealCond('d1', '  ')).to.deep.equal({ deal: 'd1' })
+  })
+
+  it('adds untagged events naming the pair since the deal opened', () => {
+    expect(pick(botEventDealCond('d1', 'RGOOGUSDT', opened))).to.deep.equal([
+      'own',
+      'pairWarn',
+      'symbolField',
+    ])
+  })
+
+  it('escapes the symbol before using it in a regex', () => {
+    const q: any = botEventDealCond('d1', 'A.B')
+    const re: RegExp = q.$or[1].$and[1].$or[1].description.$regex
+    expect(re.test('AXB')).to.equal(false)
+    expect(re.test('A.B')).to.equal(true)
   })
 })

@@ -257,6 +257,7 @@ import {
   botEventAlertsCond,
   botEventDealsCond,
   botEventTypesCond,
+  botEventDealCond,
 } from './botEventTypeFilter'
 
 /**
@@ -1787,6 +1788,9 @@ const resolvers = <
           combo?: boolean
           category?: 'recent' | 'deals' | 'alerts'
           types?: string[]
+          dealId?: string
+          dealSymbol?: string
+          dealFrom?: number
         }
       },
       { token, req }: InputRequest,
@@ -1804,6 +1808,9 @@ const resolvers = <
         combo,
         category,
         types,
+        dealId,
+        dealSymbol,
+        dealFrom,
         ...grid
       } = input
       const userId = user.data._id.toString()
@@ -1856,6 +1863,10 @@ const resolvers = <
       const typesCond = botEventTypesCond(types)
       if (typesCond) {
         baseConds.push(typesCond)
+      }
+      // Deal drawer: one deal's events (see botEventDealCond).
+      if (typeof dealId === 'string' && dealId) {
+        baseConds.push(botEventDealCond(dealId, dealSymbol, dealFrom))
       }
       const buildQuery = (cat?: 'recent' | 'deals' | 'alerts') => {
         const cond = categoryCond(cat)
