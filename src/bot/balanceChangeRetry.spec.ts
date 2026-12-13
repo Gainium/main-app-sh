@@ -298,6 +298,25 @@ describe('bot clears a funded refusal on a balance change (spec 418 §2.2)', () 
     expect(bot.venueCalls).to.have.length(1)
   })
 
+  it('asks the venue for margin only when a refused key spends the asset', async () => {
+    // A funding settlement writes every futures account's balance at once;
+    // an eager margin call per bot drained the connector's weight budget.
+    const bot = makeBot(accepted)
+    let asked = 0
+    bot.spendableForNotEnoughBalance = async (_a: string, free: number) => {
+      asked++
+      return free
+    }
+    await bot.onAccountBalanceChanged('BLUR', 1e9)
+    expect(asked, 'no key spends BLUR').to.equal(0)
+    bot.data.notEnoughBalance.orders = {}
+    await bot.onAccountBalanceChanged('USDC', 1e9)
+    expect(asked, 'nothing refused').to.equal(0)
+    bot.data.notEnoughBalance.orders = { [KEY]: 11 }
+    await bot.onAccountBalanceChanged('USDC', 9826.24)
+    expect(asked).to.equal(1)
+  })
+
   it('leaves a key that spends another asset alone', async () => {
     armFor(KEY)
     const bot = makeBot(accepted)

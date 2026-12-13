@@ -5614,7 +5614,15 @@ class MainBot<T extends IMainBot> {
     }
     const nb = this.data.notEnoughBalance
     const now = Date.now()
-    const spendable = await this.spendableForNotEnoughBalance(asset, free)
+    // Asked only once a refused key or held level spends `asset`. On pooled
+    // futures this is a venue call (getMarginAvailableUsd), and a funding
+    // settlement writes every futures account's balance in the same second:
+    // asked eagerly, every bot on every account called the venue at once and
+    // drained the connector node's shared request-weight budget for ~20 min,
+    // parking every other user's orders on that node behind it.
+    let spendablePromise: Promise<number> | undefined
+    const spendable = () =>
+      (spendablePromise ??= this.spendableForNotEnoughBalance(asset, free))
     const recent = (k: string) =>
       now - (this.balanceChangeClearedAt.get(k) ?? 0) <
       balanceChangeClearMinGapMs
@@ -5661,7 +5669,7 @@ class MainBot<T extends IMainBot> {
         recent(key) ||
         (this.balanceChangeClearedAt.has(key) &&
           !this.refusedSinceBalanceClear.has(key)) ||
-        !this.clearsRefusedConstraint(key, spendable)
+        !this.clearsRefusedConstraint(key, await spendable())
       ) {
         continue
       }
@@ -5681,12 +5689,12 @@ class MainBot<T extends IMainBot> {
           this.spendsAsset(order.side, order.baseAsset, order.quoteAsset) !==
             asset ||
           recent(`level:${levelKey}`) ||
-          !(this.requiredForOrder(order) <= spendable)
+          !(this.requiredForOrder(order) <= (await spendable()))
         ) {
           continue
         }
         const nbKey = this.getNotEnoughOrdersIdByOrder(order)
-        if (!this.clearsRefusedConstraint(nbKey, spendable)) {
+        if (!this.clearsRefusedConstraint(nbKey, await spendable())) {
           // The cooldown would answer the retry, and a refusal from it would
           // only lengthen this level's back-off.
           continue
