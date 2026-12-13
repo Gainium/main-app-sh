@@ -4,6 +4,7 @@ import { StatusEnum, ExchangeIntervals, MarginType } from '../../types'
 export type BookTicker = { bid: number; ask: number }
 import type {
   AccountFill,
+  AccountLogEntry,
   OrderTypes,
   ExchangeInfo,
   BaseReturn,
@@ -403,6 +404,23 @@ abstract class AbsctractExchange implements Exchange {
       status: StatusEnum.ok,
       data: [],
       reason: null,
+    }
+  }
+
+  /**
+   * One page of the venue's account log (fee, realised P&L per fill,
+   * liquidation, funding), newest first. Concrete call lives on the HTTP
+   * exchange; NOTOK here (paper and any venue without one), so an empty page
+   * never stands in for "no fees".
+   */
+  async getAccountLog(
+    _beforeMs?: number,
+    _count?: number,
+  ): Promise<BaseReturn<AccountLogEntry[]>> {
+    return {
+      status: StatusEnum.notok,
+      data: null,
+      reason: 'Account log is not available for this exchange',
     }
   }
   /** Open order abstract function

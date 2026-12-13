@@ -11,6 +11,7 @@ import {
   ExchangeIntervals,
   FreeAsset,
   RawBalanceRow,
+  AccountLogEntry,
   OrderTypes,
   StatusEnum,
   UserFee,
@@ -514,6 +515,35 @@ class Exchange extends AbstractExchange {
     ).catch(
       this.handleError(this.getAccountFills, sinceMs, symbol, timeProfile),
     )
+    this.saveTimeProfile(result.timeProfile)
+    return result.data
+  }
+
+  /**
+   * The venue's account log, newest first — fee, realised P&L, price and
+   * execution id per fill / liquidation / funding entry (Kraken Futures only;
+   * every other venue, and a connector that predates the endpoint, answers
+   * NOTOK). Read-only, on-demand diagnostic; nothing stores what it returns.
+   * `beforeMs` pages backwards; `count` is clamped by the connector (max 500).
+   */
+  async getAccountLog(
+    beforeMs?: number,
+    count?: number,
+    timeProfile = this.getEmptyTimeProfile('getAccountLog'),
+  ): Promise<BaseReturn<AccountLogEntry[]>> {
+    const params = {
+      ...(beforeMs ? { before: `${beforeMs}` } : {}),
+      ...(count ? { count: `${count}` } : {}),
+    }
+    const result = await this.apiCall<AccountLogEntry[]>(
+      {
+        endpoint: 'accountLog',
+        method: 'get',
+        isPrivate: true,
+        params: Object.keys(params).length ? params : undefined,
+      },
+      timeProfile,
+    ).catch(this.handleError(this.getAccountLog, beforeMs, count, timeProfile))
     this.saveTimeProfile(result.timeProfile)
     return result.data
   }
