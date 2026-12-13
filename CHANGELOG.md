@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.148.1] - 2026-12-13
+
+### Fixed
+
+- DCA and Combo bots reloaded while a deal's base order was filling no longer place a second take profit for the same position
+
 ## [1.148.0] - 2026-12-13
 
 ### Added
