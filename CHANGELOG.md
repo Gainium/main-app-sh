@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.149.0] - 2026-12-13
+
+### Added
+
+- Read-only getVenueRawBalance query: the venue's own per-asset balance rows for a Kraken spot connection, before reduction to free/locked
+
 ## [1.148.1] - 2026-12-13
 
 ### Fixed
