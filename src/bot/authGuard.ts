@@ -95,6 +95,25 @@ export const AUTH_FAILURE_SIGNATURES = [
   'no agent found',
 ]
 
+/**
+ * Aster refuses every builder-code order, on both markets, while the BUILDER
+ * wallet (ours) holds too little ASTER. The connector words it as a builder
+ * refusal (so the account backs off like any other: see the list above) and
+ * adds this note. Nothing the user does can lift it, so the user is told it is
+ * on Gainium's side, never to re-approve, and the order's give-up clock does
+ * not run for it.
+ */
+export const BUILDER_WALLET_UNFUNDED_SIGNATURE = 'builder wallet is not ready'
+
+export const isBuilderWalletUnfunded = (reason?: string | null): boolean =>
+  !!reason && reason.toLowerCase().includes(BUILDER_WALLET_UNFUNDED_SIGNATURE)
+
+export const BUILDER_WALLET_UNFUNDED_USER_MESSAGE =
+  "Orders are paused by a temporary problem on Gainium's side: the exchange " +
+  "is refusing orders that carry Gainium's builder code. Nothing is wrong " +
+  'with your account and you do not need to approve anything again. Your ' +
+  'bot retries on its own once it is fixed.'
+
 /** Does this exchange rejection describe a dead credential? */
 export const isHardAuthFailure = (reason?: string | null): boolean => {
   if (!reason) {

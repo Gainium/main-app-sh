@@ -251,6 +251,8 @@ import { isPositionAlreadyClosedReason } from './positionAlreadyClosed'
 import { ReduceOnlyCap, reduceOnlyCapFromReason } from './combo/reduceOnlyCap'
 import AuthFailureGuard, {
   isHardAuthFailure,
+  isBuilderWalletUnfunded,
+  BUILDER_WALLET_UNFUNDED_USER_MESSAGE,
   isKeyPermissionRefusal,
   isVenueLockout,
 } from './authGuard'
@@ -2634,6 +2636,8 @@ class MainBot<T extends IMainBot> {
       transient:
         subType === exchangeRateLimit ||
         subType === exchangeProblems ||
+        // Ours to fix (the builder wallet is short): never give up the order.
+        isBuilderWalletUnfunded(reason) ||
         isAmbiguousOrderFailure(reason) ||
         isPlacementReadBackMiss(reason),
     })
@@ -5576,6 +5580,11 @@ class MainBot<T extends IMainBot> {
       if (behavior.userMessage) {
         messageToSet = behavior.userMessage
       }
+    }
+    // Worded like a builder refusal, but ours to fix: never tell the user to
+    // re-approve (that is what the builder-fee subType's message says).
+    if (isBuilderWalletUnfunded(errorString)) {
+      messageToSet = BUILDER_WALLET_UNFUNDED_USER_MESSAGE
     }
 
     const type = setError ? MessageTypeEnum.error : MessageTypeEnum.warning
