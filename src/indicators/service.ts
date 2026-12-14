@@ -928,7 +928,9 @@ class InternalIndicator {
               this.exchange === ExchangeEnum.paperBinanceCoinm ||
               this.exchange === ExchangeEnum.paperKucoin ||
               this.exchange === ExchangeEnum.asterUsdm ||
-              this.exchange === ExchangeEnum.paperAsterUsdm
+              this.exchange === ExchangeEnum.paperAsterUsdm ||
+              this.exchange === ExchangeEnum.aster ||
+              this.exchange === ExchangeEnum.paperAster
             ? 1500
             : this.exchange === ExchangeEnum.okx ||
                 this.exchange === ExchangeEnum.okxInverse ||

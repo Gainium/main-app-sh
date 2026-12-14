@@ -61,3 +61,27 @@ describe('Aster quote coins have a USD rate', () => {
     expect(findUSDRate('U', other, 'asterUsdm')).to.equal(0)
   })
 })
+
+describe('Aster spot quote coins have a USD rate', () => {
+  // Spot is quoted in USDT (all of testnet's ordinary pairs); a USD1 market
+  // routes through USD1USDT as on perps. Only spot's own table is read.
+  const spot: Prices = [
+    { pair: 'BTCUSDT', price: 100_000, exchange: 'aster' },
+    { pair: 'USD1USDT', price: 0.9991, exchange: 'aster' },
+    { pair: 'ASTERUSDT', price: 1.2, exchange: 'aster' },
+  ]
+  const spotRates = [...spot, ...usdt]
+
+  it('USDT is 1, USD1 through its own USDT market', () => {
+    expect(findUSDRate('USDT', spotRates, 'aster')).to.equal(1)
+    expect(findUSDRate('USD1', spotRates, 'aster')).to.be.closeTo(0.9991, 1e-9)
+  })
+
+  it('the ASTER fee token through its spot USDT market', () => {
+    expect(findUSDRate('ASTER', spotRates, 'aster')).to.be.closeTo(1.2, 1e-9)
+  })
+
+  it('never reads the perps table for spot', () => {
+    expect(findUSDRate('ASTER', venue.concat(usdt), 'aster')).to.equal(0)
+  })
+})

@@ -362,7 +362,9 @@ class Candles {
               this.exchangeName === ExchangeEnum.paperBinanceCoinm ||
               this.exchangeName === ExchangeEnum.paperKucoin ||
               this.exchangeName === ExchangeEnum.asterUsdm ||
-              this.exchangeName === ExchangeEnum.paperAsterUsdm
+              this.exchangeName === ExchangeEnum.paperAsterUsdm ||
+              this.exchangeName === ExchangeEnum.aster ||
+              this.exchangeName === ExchangeEnum.paperAster
             ? 1500
             : this.exchangeName === ExchangeEnum.okx ||
                 this.exchangeName === ExchangeEnum.okxInverse ||

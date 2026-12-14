@@ -44,6 +44,15 @@ export type BuilderFeeVenue = {
   howToApprove?: string
 }
 
+/**
+ * Aster spot's builder fee, in tenths of a basis point: 0.07% on mainnet,
+ * 0.01% on testnet (`ASTERENV=demo`, the connector's switch), whose spot
+ * builder approvals are capped at 0.0001. Read at call time, as the
+ * connector reads it, so both sides always agree.
+ */
+export const asterSpotFeeTenthBp = (): number =>
+  process.env.ASTERENV === 'demo' ? 10 : 70
+
 const TWO_PROMPT_APPROVAL =
   `Reconnect with "Free (approve builder fees)" and ` +
   `confirm BOTH wallet prompts — the agent wallet and the ` +
@@ -62,14 +71,19 @@ export const builderFeeVenues: readonly BuilderFeeVenue[] = [
   {
     name: 'Aster',
     brokerCodeExchange: ExchangeEnum.asterUsdm,
+    // One builder address for both legs, but Aster keeps a separate
+    // approval (and cap) per market: each leg's approval is read on its own.
     legs: {
+      get [ExchangeEnum.aster]() {
+        return { market: 'spot' as const, feeTenthBp: asterSpotFeeTenthBp() }
+      },
       [ExchangeEnum.asterUsdm]: { market: 'perps', feeTenthBp: 45 },
     },
     howToApprove:
-      `Reconnect with "Free (approve builder fees)" and confirm the ` +
-      `wallet prompts: on Aster the second signature approves the ` +
-      `builder fee, so check that it shows Gainium as the builder ` +
-      `with a fee of at least the one above.`,
+      `Reconnect with "Free (approve builder fees)" and confirm every ` +
+      `wallet prompt: on Aster the builder fee is approved apart from ` +
+      `the API wallet, so check that each builder approval shows ` +
+      `Gainium as the builder with a fee of at least the one above.`,
   },
 ]
 

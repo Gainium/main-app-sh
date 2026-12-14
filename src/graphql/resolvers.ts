@@ -7163,7 +7163,13 @@ const resolvers = <
                                           provider ===
                                             ExchangeEnum.paperKrakenUsdm)
                                       ? [ExchangeEnum.paperKrakenUsdm]
-                                      : [provider]) {
+                                      : tt === TradeTypeEnum.futures &&
+                                          provider === ExchangeEnum.aster
+                                        ? [ExchangeEnum.asterUsdm]
+                                        : tt === TradeTypeEnum.futures &&
+                                            provider === ExchangeEnum.paperAster
+                                          ? [ExchangeEnum.paperAsterUsdm]
+                                          : [provider]) {
             const paper = paperExchanges.includes(provider)
             if (paper) {
               key = v4()
@@ -7408,7 +7414,20 @@ const resolvers = <
                                             ? 'Linear'
                                             : 'Spot'
                                         })`
-                                      : name,
+                                      : tradeType === TradeTypeEnum.all &&
+                                          [
+                                            ExchangeEnum.aster,
+                                            ExchangeEnum.paperAster,
+                                          ].includes(provider)
+                                        ? `${name} (${
+                                            [
+                                              ExchangeEnum.asterUsdm,
+                                              ExchangeEnum.paperAsterUsdm,
+                                            ].includes(e)
+                                              ? 'Linear'
+                                              : 'SPOT'
+                                          })`
+                                        : name,
                       key: sealedNew.key,
                       secret: sealedNew.secret,
                       uuid,

@@ -3157,6 +3157,8 @@ export const BotSchema = /* GraphQL */ `
     paperKrakenUsdm
     asterUsdm
     paperAsterUsdm
+    aster
+    paperAster
     krakenCoinm
     paperKrakenCoinm
   }

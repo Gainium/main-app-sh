@@ -215,8 +215,8 @@ export const filterIndicatorIntervalsByExchange = (
   ) {
     return intervals.filter((i) => binanceSupported.includes(i))
   }
-  // Aster speaks Binance futures' kline intervals (spec 431 F1).
-  if ([ExchangeEnum.asterUsdm].includes(exchange)) {
+  // Aster speaks Binance's kline intervals, on perps and on spot.
+  if ([ExchangeEnum.asterUsdm, ExchangeEnum.aster].includes(exchange)) {
     return intervals.filter((i) => binanceSupported.includes(i))
   }
   if ([ExchangeEnum.kraken].includes(exchange)) {

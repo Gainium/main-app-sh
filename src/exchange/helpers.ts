@@ -113,7 +113,10 @@ export const removePaperFormExchangeName = (exchange: ExchangeEnum) => {
                                             : exchange ===
                                                 ExchangeEnum.paperAsterUsdm
                                               ? ExchangeEnum.asterUsdm
-                                              : exchange
+                                              : exchange ===
+                                                  ExchangeEnum.paperAster
+                                                ? ExchangeEnum.aster
+                                                : exchange
 }
 
 /**

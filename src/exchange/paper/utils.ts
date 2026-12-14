@@ -97,6 +97,7 @@ export type PaperExchangeType =
   | ExchangeEnum.paperKrakenUsdm
   | ExchangeEnum.paperKrakenCoinm
   | ExchangeEnum.paperAsterUsdm
+  | ExchangeEnum.paperAster
 
 export const paperExchanges = [
   ExchangeEnum.paperBinance,
@@ -123,6 +124,7 @@ export const paperExchanges = [
   ExchangeEnum.paperKrakenUsdm,
   ExchangeEnum.paperKrakenCoinm,
   ExchangeEnum.paperAsterUsdm,
+  ExchangeEnum.paperAster,
 ]
 
 export const mapPaperToReal = (exchange: PaperExchangeType) => {
@@ -175,6 +177,8 @@ export const mapPaperToReal = (exchange: PaperExchangeType) => {
       return ExchangeEnum.krakenCoinm
     case ExchangeEnum.paperAsterUsdm:
       return ExchangeEnum.asterUsdm
+    case ExchangeEnum.paperAster:
+      return ExchangeEnum.aster
     default:
       throw new Error(`${exchange} is not found as paper`)
   }

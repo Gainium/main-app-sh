@@ -194,6 +194,9 @@ describe('feeAssetPrice', () => {
   it('Aster prices ASTER fees on its own perpetuals, paper never', () => {
     expect(feePriceVenueOf('asterUsdm')).to.equal('asterUsdm')
     expect(feePriceVenueOf('paperAsterUsdm')).to.equal(null)
+    // Aster spot prices it on its own spot market.
+    expect(feePriceVenueOf('aster')).to.equal('aster')
+    expect(feePriceVenueOf('paperAster')).to.equal(null)
     // Aster's quotes (P0 mainnet exchangeInfo): USDT, USD1, USDC, U.
     const aster: FeePair[] = [
       { pair: 'ASTERUSDT', base: 'ASTER', quote: 'USDT' },

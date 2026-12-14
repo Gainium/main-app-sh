@@ -63,6 +63,9 @@ describe('getOrderId on Aster', () => {
   for (const exchange of [
     ExchangeEnum.asterUsdm,
     ExchangeEnum.paperAsterUsdm,
+    // Aster spot keeps Binance spot's id rule: the same 36 characters.
+    ExchangeEnum.aster,
+    ExchangeEnum.paperAster,
   ]) {
     it(`${exchange}: every prefix in use fits Aster's 36-character id`, () => {
       // Even with a broker code configured, Aster ids carry none.

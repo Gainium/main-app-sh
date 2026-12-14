@@ -8,6 +8,7 @@ import { describe, it } from 'mocha'
 import { expect } from 'chai'
 import { ExchangeEnum } from '../../types'
 import {
+  asterSpotFeeTenthBp,
   brokerCodeExchangeOf,
   builderFeeExchangeList,
   builderFeeNotApprovedReason,
@@ -23,6 +24,7 @@ describe('builder-fee venue registry', () => {
     expect(builderFeeExchangeList).to.deep.equal([
       ExchangeEnum.hyperliquid,
       ExchangeEnum.hyperliquidLinear,
+      ExchangeEnum.aster,
       ExchangeEnum.asterUsdm,
     ])
     const hl = builderFeeVenueOf(ExchangeEnum.hyperliquidLinear)
@@ -49,6 +51,7 @@ describe('builder-fee venue registry', () => {
       ExchangeEnum.paperHyperliquid,
       ExchangeEnum.paperHyperliquidLinear,
       ExchangeEnum.paperAsterUsdm,
+      ExchangeEnum.paperAster,
       ExchangeEnum.binance,
       ExchangeEnum.bybitUsdm,
       undefined,
@@ -108,29 +111,69 @@ describe('builder-fee venue registry', () => {
     )
   })
 
-  it('Aster is a builder-fee venue: one perps leg at 0.045%, its own broker-code row', () => {
+  it('Aster is a builder-fee venue: spot at 0.07%, perps at 0.045%, one broker-code row', () => {
     const aster = builderFeeVenueOf(ExchangeEnum.asterUsdm)
     expect(aster?.name).to.equal('Aster')
     expect(aster?.brokerCodeExchange).to.equal(ExchangeEnum.asterUsdm)
     expect(aster?.legs).to.deep.equal({
+      [ExchangeEnum.aster]: { market: 'spot', feeTenthBp: 70 },
       [ExchangeEnum.asterUsdm]: { market: 'perps', feeTenthBp: 45 },
     })
-    expect(builderFeeSummary(aster!)).to.equal('0.045% perps')
-    expect(brokerCodeExchangeOf(ExchangeEnum.asterUsdm)).to.equal(
-      ExchangeEnum.asterUsdm,
-    )
-    expect(brokerCodeExchangeOf(ExchangeEnum.paperAsterUsdm)).to.equal(
-      ExchangeEnum.paperAsterUsdm,
-    )
+    expect(builderFeeVenueOf(ExchangeEnum.aster)).to.equal(aster)
+    expect(builderFeeSummary(aster!)).to.equal('0.07% spot / 0.045% perps')
+    for (const e of [ExchangeEnum.aster, ExchangeEnum.asterUsdm]) {
+      expect(brokerCodeExchangeOf(e), e).to.equal(ExchangeEnum.asterUsdm)
+    }
+    for (const e of [ExchangeEnum.paperAster, ExchangeEnum.paperAsterUsdm]) {
+      expect(brokerCodeExchangeOf(e), e).to.equal(e)
+    }
   })
 
-  it('the Aster refusal describes its single wallet prompt, not two', () => {
+  it('Aster spot charges 0.01% on testnet (ASTERENV=demo), 0.07% on mainnet; perps and HL unchanged', () => {
+    const prev = process.env.ASTERENV
+    try {
+      process.env.ASTERENV = 'demo'
+      const aster = builderFeeVenueOf(ExchangeEnum.aster)!
+      expect(asterSpotFeeTenthBp()).to.equal(10)
+      expect(aster.legs).to.deep.equal({
+        [ExchangeEnum.aster]: { market: 'spot', feeTenthBp: 10 },
+        [ExchangeEnum.asterUsdm]: { market: 'perps', feeTenthBp: 45 },
+      })
+      expect(builderFeeSummary(aster)).to.equal('0.01% spot / 0.045% perps')
+      expect(
+        builderFeeVenueOf(ExchangeEnum.hyperliquid)!.legs[
+          ExchangeEnum.hyperliquid
+        ],
+      ).to.deep.equal({ market: 'spot', feeTenthBp: 70 })
+      delete process.env.ASTERENV
+      expect(aster.legs[ExchangeEnum.aster]?.feeTenthBp).to.equal(70)
+      process.env.ASTERENV = 'mainnet'
+      expect(aster.legs[ExchangeEnum.aster]?.feeTenthBp).to.equal(70)
+    } finally {
+      if (prev === undefined) delete process.env.ASTERENV
+      else process.env.ASTERENV = prev
+    }
+  })
+
+  it('Hyperliquid legs and fees are unchanged by Aster spot', () => {
+    const hl = builderFeeVenueOf(ExchangeEnum.hyperliquid)!
+    expect(hl.legs).to.deep.equal({
+      [ExchangeEnum.hyperliquid]: { market: 'spot', feeTenthBp: 70 },
+      [ExchangeEnum.hyperliquidLinear]: { market: 'perps', feeTenthBp: 45 },
+    })
+    expect(hl.howToApprove).to.equal(undefined)
+  })
+
+  it('the Aster refusal names both fees and asks for every wallet prompt', () => {
     const text = builderFeeNotApprovedReason(
-      builderFeeVenueOf(ExchangeEnum.asterUsdm)!,
+      builderFeeVenueOf(ExchangeEnum.aster)!,
     )
     expect(text).to.match(/^Aster builder fee not approved for this wallet\./)
-    expect(text).to.contain('Aster builder fees (0.045% perps)')
-    expect(text).to.contain('the second signature approves the builder fee')
+    expect(text).to.contain('Aster builder fees (0.07% spot / 0.045% perps)')
+    expect(text).to.contain('confirm every wallet prompt')
+    expect(text).to.contain(
+      'the builder fee is approved apart from the API wallet',
+    )
     expect(text).to.not.contain('BOTH wallet prompts')
     expect(text).to.match(/connect with "Regular" instead\.$/)
   })

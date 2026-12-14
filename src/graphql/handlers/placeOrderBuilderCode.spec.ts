@@ -38,6 +38,7 @@ describe('manual orders carry the builder code on free builder-fee connections',
     [ExchangeEnum.hyperliquidLinear, ExchangeEnum.paperHyperliquidLinear],
     [ExchangeEnum.hyperliquid, ExchangeEnum.paperHyperliquid],
     [ExchangeEnum.asterUsdm, ExchangeEnum.paperAsterUsdm],
+    [ExchangeEnum.aster, ExchangeEnum.paperAster],
   ]) {
     it(`${live}: free carries it, paid does not`, async () => {
       expect(

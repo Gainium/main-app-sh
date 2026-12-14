@@ -204,6 +204,7 @@ export const getRealSpot = () => [
   ExchangeEnum.mexc,
   ExchangeEnum.hyperliquid,
   ExchangeEnum.kraken,
+  ExchangeEnum.aster,
 ]
 
 export const isFutures = (exchange: ExchangeEnum) => {
@@ -282,6 +283,7 @@ export const isPaper = (exchange: ExchangeEnum) => {
     ExchangeEnum.paperKrakenUsdm,
     ExchangeEnum.paperKrakenCoinm,
     ExchangeEnum.paperAsterUsdm,
+    ExchangeEnum.paperAster,
   ].includes(exchange)
 }
 
