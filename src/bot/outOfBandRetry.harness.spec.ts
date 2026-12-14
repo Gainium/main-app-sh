@@ -629,12 +629,20 @@ describe('Binance percent-price refusals are held and placed in range (spec 283)
       expect(bot.notices).to.have.length(0)
     })
 
-    it('no notice for a bot that is not open', async () => {
+    it('no notice for a closed bot with no deal behind the order', async () => {
+      const bot = build({ price: 151 }, { fn: refusePercent })
+      bot.data.status = BotStatusEnum.closed
+      await bot.sendOrderToExchange({ ...so(), dealId: undefined }, true)
+      await settleAll()
+      expect(bot.notices).to.have.length(0)
+    })
+
+    it('a bot stopped with "leave" still running the deal is noticed (spec 435)', async () => {
       const bot = build({ price: 151 }, { fn: refusePercent })
       bot.data.status = BotStatusEnum.closed
       await bot.sendOrderToExchange(so(), true)
       await settleAll()
-      expect(bot.notices).to.have.length(0)
+      expect(bot.notices).to.have.length(1)
     })
   })
 

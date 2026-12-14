@@ -315,6 +315,46 @@ describe('held take profits are per-deal notices, never bot errors', () => {
     expect(reloaded.rows).to.have.length(0)
   })
 
+  // Spec 435: a bot stopped with "leave" (status closed) keeps running its
+  // open deals, and a bot in the soft error status keeps trading. A take
+  // profit they hold must be noticed like a running bot's.
+  for (const status of [BotStatusEnum.closed, BotStatusEnum.error]) {
+    it(`(435) a ${status} bot still running a deal: its held take profit is noticed once`, async () => {
+      learnBand('TSMBUSDT')
+      const bot = build(DCA, { price: 343.04 })
+      bot.data.status = status
+      const r = await placeTp(bot, tp('TSMBUSDT', 'deal-leave', 415.06))
+      expect(isHeldOutOfBandReason(r)).to.equal(true)
+      await settleAll()
+      expect(bot.venueCalls).to.have.length(0)
+      expect(bot.rows).to.have.length(1)
+      expect(bot.rows[0].subType).to.equal(positionLeftOpen)
+      expect(bot.rows[0].message).to.contain('Deal deal-leave ')
+      expect(bot.processErrors).to.have.length(0)
+    })
+  }
+
+  it('(435) a DCA order held past the ladder on a closed bot still running its deal is noticed', async () => {
+    const bot = build(DCA, { price: 1 })
+    bot.data.status = BotStatusEnum.closed
+    bot.dealLadder = () => ({ end: 2 })
+    const order = { ...tp('TSMBUSDT', 'deal-leave', 3), side: 'BUY', typeOrder: TypeOrderEnum.dealRegular }
+    await bot.holdPastLadder(order, 'beyondLadder', 1)
+    expect(bot.processErrors).to.have.length(1)
+  })
+
+  it('(435) control: a closed bot with no deal behind the order sends nothing', async () => {
+    const bot = build(DCA, { price: 1 })
+    bot.data.status = BotStatusEnum.closed
+    const order = { ...tp('TSMBUSDT', '', 5), dealId: undefined, typeOrder: TypeOrderEnum.regular }
+    await bot.noticeHeldOutOfBand(order, 0.2, 1)
+    bot.dealLadder = () => undefined
+    await bot.holdPastLadder(order, 'beyondLadder', 1)
+    await settleAll()
+    expect(bot.rows).to.have.length(0)
+    expect(bot.processErrors).to.have.length(0)
+  })
+
   it('control: a real refusal through the same branch is still reported as an error', async () => {
     const bot = build(DCA, { price: 1 })
     await bot.handleOrderErrors(

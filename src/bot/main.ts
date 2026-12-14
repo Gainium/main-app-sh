@@ -3176,6 +3176,22 @@ class MainBot<T extends IMainBot> {
   }
 
   /**
+   * Does the bot still manage `order`, so a notice about it reaches a user
+   * who can act on it? A running bot (open, range, or the soft error status),
+   * and a bot stopped with "leave" (closed) for an order of a deal it keeps
+   * running. Spec 435.
+   */
+  protected managesOrder(order: Order): boolean {
+    const status = this.data?.status
+    return (
+      status === BotStatusEnum.open ||
+      status === BotStatusEnum.range ||
+      status === BotStatusEnum.error ||
+      (status === BotStatusEnum.closed && !!order.dealId)
+    )
+  }
+
+  /**
    * Hold a DCA order by level instead of moving it to the market, and tell
    * the user once per level, as a warning (spec 294).
    */
@@ -3205,9 +3221,7 @@ class MainBot<T extends IMainBot> {
       }
     }
     if (
-      !this.data ||
-      (this.data.status !== BotStatusEnum.open &&
-        this.data.status !== BotStatusEnum.range) ||
+      !this.managesOrder(order) ||
       !(await OutOfBandNotice.claim(this.botId, `${key}|pastLadder`))
     ) {
       return
@@ -3250,18 +3264,14 @@ class MainBot<T extends IMainBot> {
   /**
    * Tell the user once that `order` waits for the price: once per level, and
    * for a take profit once per deal, across reloads. A warning, never a bot
-   * error, and nothing for a bot that is not running.
+   * error, and nothing for a bot that no longer manages the order.
    */
   protected async noticeHeldOutOfBand(
     order: Order,
     band: number,
     market: number,
   ) {
-    if (
-      !this.data ||
-      (this.data.status !== BotStatusEnum.open &&
-        this.data.status !== BotStatusEnum.range)
-    ) {
+    if (!this.data || !this.managesOrder(order)) {
       return
     }
     const takeProfit = order.typeOrder === TypeOrderEnum.dealTP
