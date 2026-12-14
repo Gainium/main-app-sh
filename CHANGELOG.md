@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.152.1] - 2026-12-14
+
+### Fixed
+
+- A take profit or DCA order held because it is too far from the price now notifies the user when the bot was stopped with "leave" and still runs the deal, or is in the error status, the same as for a running bot
+
 ## [1.152.0] - 2026-12-14
 
 ### Changed
