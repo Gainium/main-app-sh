@@ -349,7 +349,9 @@ describe('spec 186: a grid level refused as un-reducible is not re-sent per rebu
     await bot.sendOrderToExchange(makeOrder())
     expect(bot.orderErrors).to.deep.equal([bybitFlat])
     expect(bot.orderErrorSetError).to.deep.equal([false])
-    expect(store.size, 'the level is re-probed by the cooldown').to.equal(1)
+    // Only the cooldown's own keys: the give-up clock (`rg:`) records the refusal too.
+    const cooldownKeys = [...store.keys()].filter((k) => !k.startsWith('rg:'))
+    expect(cooldownKeys, 'the level is re-probed by the cooldown').to.have.length(1)
 
     store.clear()
     const other = makeBot(refuse('Order quantity exceeds the maximum'))
