@@ -29,7 +29,6 @@ import type { Socket } from 'socket.io-client'
 import utils from '.'
 import { resolveConnection } from './credentials'
 import logger from './logger'
-import { PING_PREFIX } from '../fillFailsafe/probe'
 import { BalanceFailureLog } from './balanceFailureLog'
 import {
   botEventDb,
@@ -999,11 +998,11 @@ const connectUserBalance = async (
           redisClient.subscribe(serviceLogRedis, reopenStreamsOnRestart)
         }
         streamsSet.add(e.uuid)
-        redisClient?.subscribe(`userStreamInfo${e.uuid}`, (msg) => {
-          // The fill failsafe pings this channel for every account.
-          if (!`${msg}`.startsWith(PING_PREFIX)) {
-            logger.debug('socket connect on start | ', msg)
-          }
+        redisClient?.subscribe(`userStreamInfo${e.uuid}`, () => {
+          // Held only so the channel keeps a receiver on every live account
+          // (the fill failsafe's contract). Its messages, one per asset per
+          // snapshot, are not logged: at debug level they were most of the
+          // API process's output.
         })
 
         if (redisClient) {
