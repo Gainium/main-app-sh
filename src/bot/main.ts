@@ -1285,6 +1285,14 @@ class MainBot<T extends IMainBot> {
    * sizing routine — see `./gridBudgetGuard`. `null` when nothing was derived.
    */
   lastGridSizing: GridSizingReport | null = null
+
+  /** Spec 430: quote amount of one level from the last grid sizing. */
+  lastGridQuoteAmount = 0
+
+  /** Spec 430: the pinned per-level quote of a trailing grid, or 0. */
+  protected gridTrailingPin(): number {
+    return 0
+  }
   /** When the current restart-time order check started probing the exchange.
    *  `0` = no budget running, so every non-restart path is unaffected. */
   private restartProbeStartedAt = 0
@@ -14985,6 +14993,14 @@ class MainBot<T extends IMainBot> {
           if (quoteAmount < symbol.quoteAsset.minAmount) {
             quoteAmount = symbol.quoteAsset.minAmount * f
           }
+          // Spec 430: a trailing grid keeps every level at the quote amount it
+          // had when trailing started. Re-sizing from the moved range would
+          // change every order, and the diff would re-place the whole book.
+          const pin = this.gridTrailingPin()
+          if (pin > 0) {
+            quoteAmount = pin
+          }
+          this.lastGridQuoteAmount = quoteAmount
         }
         if (profitCurrency === 'quote') {
           if (orderFixedIn === 'base') {

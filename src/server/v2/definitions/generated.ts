@@ -5740,8 +5740,8 @@ export const dcaBotSchemaDefinition: BotSchemaDefinition = {
           type: 'number',
           required: true,
           validators: ['mustBeNumber', 'mustBePositive'],
-          default: 1794844800000,
-          example: 1794844800000,
+          default: 1797289200000,
+          example: 1797289200000,
         },
         {
           name: 'hodlHourly',
@@ -7362,6 +7362,42 @@ export const gridBotSchemaDefinition: BotSchemaDefinition = {
           max: 20,
           default: 6,
           example: 6,
+        },
+      ],
+    },
+    {
+      id: 'trailing',
+      name: 'Trailing',
+      description:
+        'Grid trailing up / trailing down: follow the price out of the range (beta).',
+      fields: [
+        {
+          name: 'trailingUp',
+          type: 'boolean',
+          required: false,
+          validators: ['mustBeBoolean'],
+          default: false,
+          example: false,
+        },
+        {
+          name: 'trailingUpLimit',
+          type: 'number',
+          required: false,
+          validators: ['mustBeNumber'],
+        },
+        {
+          name: 'trailingDown',
+          type: 'boolean',
+          required: false,
+          validators: ['mustBeBoolean'],
+          default: false,
+          example: false,
+        },
+        {
+          name: 'trailingDownLimit',
+          type: 'number',
+          required: false,
+          validators: ['mustBeNumber'],
         },
       ],
     },

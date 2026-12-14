@@ -1,3 +1,4 @@
+import { gridTrailingRefusal } from './gridTrailingGate'
 import { coerceBaseFundingSetting } from './baseFundingGate'
 import {
   comboTrailOptIn,
@@ -4094,6 +4095,20 @@ class Bot<T extends UserSchema = UserSchema> {
         data: null,
       }
     }
+    // Spec 430 §4 / §7: grid trailing rules and beta gate.
+    const gridTrailRefusal = await gridTrailingRefusal(
+      userId,
+      paperContext,
+      settings,
+      null,
+    )
+    if (gridTrailRefusal) {
+      return {
+        status: StatusEnum.notok,
+        reason: gridTrailRefusal,
+        data: null,
+      }
+    }
     const user = await this.userDb.readData({ _id: userId })
     if (user.status === StatusEnum.notok) {
       return user
@@ -5747,6 +5762,20 @@ class Bot<T extends UserSchema = UserSchema> {
           oldSettings.exchange,
         ),
       )
+    }
+    // Spec 430 §4 / §7: grid trailing rules and beta gate.
+    const gridTrailRefusal = await gridTrailingRefusal(
+      userId,
+      paperContext,
+      set.$set.settings ?? oldSettings.settings,
+      oldSettings.settings,
+    )
+    if (gridTrailRefusal) {
+      return {
+        status: StatusEnum.notok as const,
+        reason: gridTrailRefusal,
+        data: null,
+      }
     }
     const ignoreChanges = [
       'coinm',

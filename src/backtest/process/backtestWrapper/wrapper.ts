@@ -381,6 +381,14 @@ class BacktestWrapper {
       ...settings,
       topPrice: this.math.convertString(settings.topPrice),
       lowPrice: this.math.convertString(settings.lowPrice),
+      trailingUpLimit:
+        settings.trailingUpLimit == null || settings.trailingUpLimit === ''
+          ? null
+          : this.math.convertString(settings.trailingUpLimit),
+      trailingDownLimit:
+        settings.trailingDownLimit == null || settings.trailingDownLimit === ''
+          ? null
+          : this.math.convertString(settings.trailingDownLimit),
       gridStep: this.math.round(
         this.math.convertString(settings.gridStep) / 100,
         5,

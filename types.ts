@@ -456,6 +456,36 @@ export interface BotSettings extends BaseSettings {
   feeOrder?: boolean
   lastPriceRangeAlert?: number
   skipBalanceCheck?: boolean
+  /** Spec 430: move the grid up one step when price breaks above it. */
+  trailingUp?: boolean
+  trailingUpLimit?: number | null
+  /** Spec 430: add buy levels below the grid with extra funds, down to the limit. */
+  trailingDown?: boolean
+  trailingDownLimit?: number | null
+}
+
+export type GridTrailingState = {
+  originLow: number
+  originTop: number
+  originLevels: number
+  originBudget: number
+  levelQuote: number
+  movesUp: number
+  levelsAddedDown: number
+  extraQuote: number
+  lastMoveAt: number
+  stopped: null | {
+    dir: 'up' | 'down'
+    reason: 'limit' | 'minOrder' | 'balance'
+    at: number
+  }
+  history: {
+    at: number
+    dir: 'up' | 'down'
+    low: number
+    top: number
+    levels: number
+  }[]
 }
 
 export enum FuturesStrategyEnum {
@@ -3321,6 +3351,8 @@ export interface BotSchema extends MainBot<BotSettings> {
   lastPositionChange?: number
   lastPriceRangeAlert?: number
   liveStats?: GridLiveStats
+  /** Spec 430: grid trailing state. */
+  gridTrailing?: GridTrailingState
 }
 
 export type GridCloseEntry = PositionInBot & { entry: number }

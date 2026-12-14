@@ -968,6 +968,22 @@ components:
               type: boolean
               description: Skip balance verification
               example: false
+            trailingUp:
+              type: boolean
+              description: Move the grid up one step when price is a full step above the top (spot Long, order size in quote; beta)
+              example: false
+            trailingUpLimit:
+              type: number
+              description: Highest price the top of a trailing grid may reach
+              example: 50000
+            trailingDown:
+              type: boolean
+              description: Add one buy level below the grid with extra funds when price falls below the low (beta)
+              example: false
+            trailingDownLimit:
+              type: number
+              description: Lowest price trailing down may extend the grid to (required with trailingDown)
+              example: 30000
     ComboBacktestRequest:
       type: object
       required:

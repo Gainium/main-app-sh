@@ -821,6 +821,18 @@ const GRID_SECTIONS: SectionLayout[] = [
     ],
   },
   {
+    id: 'trailing',
+    name: 'Trailing',
+    description:
+      'Grid trailing up / trailing down: follow the price out of the range (beta).',
+    fields: [
+      'trailingUp',
+      'trailingUpLimit',
+      'trailingDown',
+      'trailingDownLimit',
+    ],
+  },
+  {
     id: 'take_profit',
     name: 'Take Profit',
     description:

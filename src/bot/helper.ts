@@ -44,6 +44,15 @@ import {
   reduceLevelOverCovers,
 } from './gridPositionFills'
 import { marketClosedLevelKey } from './marketClosedRetry'
+import {
+  GRID_TRAILING_EVENT,
+  applyGridTrailingPlan,
+  gridTrailingOn,
+  gridTrailingStateValid,
+  initGridTrailingState,
+  planGridTrailing,
+  type GridTrailingPlan,
+} from './gridTrailing'
 
 import type {
   BotData,
@@ -59,6 +68,7 @@ import type {
   ClearPairsSchema,
   OrderAdditionalParams,
   BotParentProcessStatsEventDtoGrid,
+  GridTrailingState,
 } from '../../types'
 import utils from '../utils'
 import { IdMutex, IdMute } from '../utils/mutex'
@@ -3653,6 +3663,237 @@ function createBotHelper<
       return
     }
 
+    /** Spec 430: a running move, so ticks never start a second one. */
+    private gridTrailingBusy = false
+
+    /** Spec 430: the stored trailing state, when it still describes the range. */
+    private currentGridTrailing(): GridTrailingState | null {
+      const d = this.data
+      if (!d?.gridTrailing || this.botType !== BotType.grid) {
+        return null
+      }
+      return gridTrailingStateValid(d.settings, d.gridTrailing)
+        ? d.gridTrailing
+        : null
+    }
+
+    protected override gridTrailingPin(): number {
+      const st = this.currentGridTrailing()
+      return st && gridTrailingOn(this.data!.settings) ? st.levelQuote : 0
+    }
+
+    private gridTrailingEvent(description: string) {
+      if (!this.shouldProceed()) {
+        return
+      }
+      this.botEventDb.createData({
+        userId: this.userId,
+        botId: this.botId,
+        event: GRID_TRAILING_EVENT,
+        botType: this.botType,
+        description,
+        paperContext: !!this.data?.paperContext,
+      })
+    }
+
+    private async saveGridTrailing(state: GridTrailingState) {
+      if (!this.data) {
+        return
+      }
+      this.data.gridTrailing = state
+      await this.updateData({ gridTrailing: state })
+      this.emit('bot settings update', { gridTrailing: state })
+    }
+
+    /**
+     * Spec 430 §5.3: on a price tick, move the grid up one step or add one
+     * level below it. A move is a range change plus the normal diff: the
+     * book is not cancelled and the bot is not reloaded.
+     */
+    protected async gridTrailingTick(msg: PriceMessage): Promise<void> {
+      const d = this.data
+      if (
+        !d ||
+        this.gridTrailingBusy ||
+        this.botType !== BotType.grid ||
+        this.swapLock ||
+        this.isGridClosing() ||
+        (d.status !== BotStatusEnum.open && d.status !== BotStatusEnum.range) ||
+        !gridTrailingOn(d.settings)
+      ) {
+        return
+      }
+      this.gridTrailingBusy = true
+      try {
+        let state = this.currentGridTrailing()
+        if (!state) {
+          if (!(this.lastGridQuoteAmount > 0)) {
+            return
+          }
+          state = initGridTrailingState(d.settings, this.lastGridQuoteAmount)
+          await this.saveGridTrailing(state)
+        }
+        const now = Date.now()
+        const plan = planGridTrailing({
+          settings: d.settings,
+          state,
+          price: msg.price,
+          now,
+        })
+        if (plan.kind !== 'none') {
+          await this.applyGridTrailing(plan, state, now)
+        }
+      } catch (e) {
+        this.handleWarn(`Grid trailing: ${(e as Error)?.message ?? e}`)
+      } finally {
+        this.gridTrailingBusy = false
+      }
+    }
+
+    private async applyGridTrailing(
+      plan: Exclude<GridTrailingPlan, { kind: 'none' }>,
+      state: GridTrailingState,
+      now: number,
+    ) {
+      const d = this.data
+      if (!d) {
+        return
+      }
+      const s = d.settings
+      const stop = async (
+        dir: 'up' | 'down',
+        reason: 'limit' | 'minOrder' | 'balance',
+        text: string,
+      ) => {
+        const already =
+          state.stopped?.dir === dir && state.stopped.reason === reason
+        const next = applyGridTrailingPlan(
+          s,
+          state,
+          { kind: 'stop', dir, reason },
+          now,
+        ).state
+        await this.saveGridTrailing(next)
+        if (!already) {
+          this.gridTrailingEvent(text)
+        }
+      }
+      if (plan.kind === 'stop') {
+        await stop(
+          plan.dir,
+          plan.reason,
+          plan.dir === 'up'
+            ? `Trailing up stopped at your limit ${s.trailingUpLimit}`
+            : `Trailing down stopped at your limit ${s.trailingDownLimit}`,
+        )
+        return
+      }
+      const ed = await this.getExchangeInfo(s.pair)
+      if (!ed) {
+        return
+      }
+      const quoteAsset = ed.quoteAsset.name
+      if (plan.kind === 'up') {
+        // Never cancel a level that is part filled (§5.3 step 5).
+        const partial = this.getOrdersByStatusAndDealId({
+          status: 'PARTIALLY_FILLED',
+        }).some((o) => +o.price < plan.newLow * (1 - 1e-9))
+        if (partial) {
+          return
+        }
+        const qty = state.levelQuote / plan.placePrice
+        if (qty < (ed.baseAsset.minAmount ?? 0)) {
+          await stop(
+            'up',
+            'minOrder',
+            'Trailing up stopped: the order size is below the exchange minimum',
+          )
+          return
+        }
+      } else {
+        const balances = await this.getBalancesFromExchange()
+        if (balances && balances.status === StatusEnum.ok && balances.data) {
+          const free =
+            balances.data.find((a) => a.asset === quoteAsset)?.free ?? 0
+          if (free < plan.addedQuote * (1 + (await this.feeRateForTrailing()))) {
+            await stop(
+              'down',
+              'balance',
+              `Trailing down paused: not enough free ${quoteAsset} for the next level (needs ${this.math.round(plan.addedQuote, 2)})`,
+            )
+            return
+          }
+        }
+      }
+      const applied = applyGridTrailingPlan(s, state, plan, now)
+      const ch = applied.settings
+      const next = {
+        lowPrice: ch.lowPrice ?? +s.lowPrice,
+        topPrice: ch.topPrice ?? +s.topPrice,
+        levels: ch.levels ?? +s.levels,
+        budget: ch.budget ?? +s.budget,
+      }
+      const grids = await this.generateBasicGrids({
+        pair: s.pair,
+        lowPrice: next.lowPrice,
+        topPrice: next.topPrice,
+        levels: next.levels,
+        sellDisplacement: s.sellDisplacement,
+        gridType: s.gridType,
+      })
+      if (!grids || grids.length < 2 || !this.data) {
+        return
+      }
+      const before = `${s.lowPrice}–${s.topPrice}`
+      // Synchronous from here to limitOrders: a fill's limitOrders must never
+      // see the new range with the old level list.
+      this.data.settings = { ...this.data.settings, ...next }
+      this.initialGrid = grids
+      this.data.gridTrailing = applied.state
+      const set: Record<string, unknown> = {
+        'settings.lowPrice': next.lowPrice,
+        'settings.topPrice': next.topPrice,
+        'settings.levels': next.levels,
+        'settings.budget': next.budget,
+        gridTrailing: applied.state,
+      }
+      if (plan.kind === 'down' && this.data.initialBalances) {
+        // New capital, not profit (spec 430 §5.4).
+        this.data.initialBalances = {
+          ...this.data.initialBalances,
+          quote: +this.data.initialBalances.quote + plan.addedQuote,
+        }
+        set.initialBalances = this.data.initialBalances
+      }
+      await this.updateData(set)
+      this.emit('bot settings update', {
+        settings: this.data.settings,
+        gridTrailing: applied.state,
+        ...(set.initialBalances
+          ? { initialBalances: this.data.initialBalances }
+          : {}),
+      })
+      const after = `${next.lowPrice}–${next.topPrice}`
+      this.gridTrailingEvent(
+        plan.kind === 'up'
+          ? `Grid moved up: ${before} → ${after} (move ${applied.state.movesUp})`
+          : `Grid extended down: buy level added at ${grids[0].price.buy}, extra funds ${this.math.round(plan.addedQuote, 2)} ${quoteAsset} (${applied.state.levelsAddedDown} levels below start: ${this.math.round(applied.state.extraQuote, 2)} ${quoteAsset})`,
+      )
+      this.handleLog(
+        `Grid trailing ${plan.kind}: ${before} -> ${after}, levels ${next.levels}`,
+      )
+      const gap =
+        plan.kind === 'up'
+          ? grids[grids.length - 1].price.buy
+          : grids[1].price.buy
+      await this.limitOrders(this.botId, OrderSideEnum.buy, gap)
+    }
+
+    private async feeRateForTrailing(): Promise<number> {
+      const fee = this.data ? await this.getUserFee(this.data.settings.pair) : null
+      return fee?.maker ?? 0.001
+    }
+
     /** The bot's data and orders are loaded; its work is not restored yet. */
     protected onStartLoaded(_ctx: StartContext): void {
       return
@@ -6873,6 +7114,11 @@ function createBotHelper<
             if (this.data.status !== BotStatusEnum.range) {
               this.setRangeOrError()
             }
+            this.lockTpSlCheck = false
+            return
+          }
+          await this.gridTrailingTick(msg)
+          if (!this.data) {
             this.lockTpSlCheck = false
             return
           }

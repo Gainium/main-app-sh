@@ -3221,6 +3221,10 @@ export const BotSchema = /* GraphQL */ `
     tpSlLimit: Boolean
     feeOrder: Boolean
     skipBalanceCheck: Boolean
+    trailingUp: Boolean
+    trailingUpLimit: Float
+    trailingDown: Boolean
+    trailingDownLimit: Float
   }
   type botListResponse implements BasicResponse {
     status: Status
@@ -3561,6 +3565,32 @@ export const BotSchema = /* GraphQL */ `
     notEnoughBalance: botNotEnoughBalance
     cost: Float
     liveStats: GridLiveStats
+    gridTrailing: GridTrailingState
+  }
+  type GridTrailingStop {
+    dir: String
+    reason: String
+    at: Float
+  }
+  type GridTrailingMove {
+    at: Float
+    dir: String
+    low: Float
+    top: Float
+    levels: Float
+  }
+  type GridTrailingState {
+    originLow: Float
+    originTop: Float
+    originLevels: Float
+    originBudget: Float
+    levelQuote: Float
+    movesUp: Float
+    levelsAddedDown: Float
+    extraQuote: Float
+    lastMoveAt: Float
+    stopped: GridTrailingStop
+    history: [GridTrailingMove]
   }
   type botNotEnoughBalance {
     thresholdPassed: Boolean
@@ -5664,6 +5694,10 @@ export const BotSchema = /* GraphQL */ `
     tpSlLimit: Boolean
     feeOrder: Boolean
     skipBalanceCheck: Boolean
+    trailingUp: Boolean
+    trailingUpLimit: Float
+    trailingDown: Boolean
+    trailingDownLimit: Float
   }
   enum FuturesStrategyEnum {
     LONG
@@ -6910,6 +6944,10 @@ export const BotSchema = /* GraphQL */ `
     tpSlLimit: Boolean
     feeOrder: Boolean
     skipBalanceCheck: Boolean
+    trailingUp: Boolean
+    trailingUpLimit: Float
+    trailingDown: Boolean
+    trailingDownLimit: Float
   }
   enum CloseGRIDTypeEnum {
     cancel

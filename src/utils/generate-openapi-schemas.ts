@@ -645,6 +645,25 @@ const fieldMetadata: Record<
     description: 'Skip balance verification',
     example: false,
   },
+  trailingUp: {
+    description:
+      'Grid: move the grid up one step when price is a full step above the top (spot Long, order size in quote)',
+    example: false,
+  },
+  trailingUpLimit: {
+    description: 'Grid: highest price the top of a trailing grid may reach',
+    example: 50000,
+  },
+  trailingDown: {
+    description:
+      'Grid: add one buy level below the grid with extra funds when price falls below the low',
+    example: false,
+  },
+  trailingDownLimit: {
+    description:
+      'Grid: lowest price trailing down may extend the grid to (required with trailingDown)',
+    example: 30000,
+  },
   newBalance: { description: 'New balance mode', example: false },
   newProfit: { description: 'New profit calculation', example: false },
 

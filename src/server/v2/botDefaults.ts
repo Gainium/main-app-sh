@@ -320,6 +320,8 @@ export const GRID_FORM_DEFAULTS: BotSettings = {
   sl: false,
   startPrice: '',
   skipBalanceCheck: false,
+  trailingUp: false,
+  trailingDown: false,
 }
 
 export const base = {

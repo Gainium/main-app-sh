@@ -918,6 +918,10 @@ const botSettings = new Schema({
   tpSlLimit: Boolean,
   feeOrder: Boolean,
   skipBalanceCheck: Boolean,
+  trailingUp: Boolean,
+  trailingUpLimit: Number,
+  trailingDown: Boolean,
+  trailingDownLimit: Number,
 })
 
 const botSchema: Schema<BotSchema> = new Schema({
@@ -1022,6 +1026,8 @@ const botSchema: Schema<BotSchema> = new Schema({
     tradingTime: Number,
     tradingTimeString: String,
   },
+  // Spec 430: grid trailing state (origin, counters, last moves).
+  gridTrailing: { type: Schema.Types.Mixed, default: undefined },
 })
 
 const orderSchema: Schema<OrderSchema> = new Schema({

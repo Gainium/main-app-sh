@@ -2811,6 +2811,10 @@ export const gridBotSchemaConfig: Record<
   },
   skipBalanceCheck: { validators: [ValidatorsEnum.shouldBeBoolean] },
   lastPriceRangeAlert: { validators: [ValidatorsEnum.shouldBeNumber] },
+  trailingUp: { validators: [ValidatorsEnum.shouldBeBoolean] },
+  trailingUpLimit: { validators: [ValidatorsEnum.shouldBeNumber] },
+  trailingDown: { validators: [ValidatorsEnum.shouldBeBoolean] },
+  trailingDownLimit: { validators: [ValidatorsEnum.shouldBeNumber] },
 }
 
 export const GRID_EXCLUDED_FIELDS: (keyof typeof GRID_FORM_DEFAULTS)[] = [
