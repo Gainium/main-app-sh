@@ -95,6 +95,7 @@ import {
   streamedFree,
 } from './balanceWrite'
 import { createHoldRefresh } from './holdRefresh'
+import { createSerialQueue } from './serialQueue'
 import { announceBalanceChange } from './balanceChangeAnnouncer'
 import { pegRateEntries } from './pegRates'
 import { withExchangeCaller } from '../exchange/requestContext'
@@ -141,13 +142,6 @@ const bitgetTimer: Map<string, NodeJS.Timeout> = new Map()
 
 const bitgetTimeout = 2 * 60 * 1000
 
-const balanceMsg: (UserDataStreamEvent & {
-  userId: string
-  e: ExchangeInUser
-})[] = []
-
-let lockBalance = false
-
 const rabbitClient = new Rabbit()
 
 type UserFilter = Record<string, unknown>
@@ -163,172 +157,240 @@ export const setUserListFilter = (
   userListFilter = fn
 }
 
-const processBalanceUpdate = async () => {
-  const next = async () => {
-    lockBalance = false
-    balanceMsg.shift()
-    await processBalanceUpdate()
+type BalanceStreamMsg = UserDataStreamEvent & {
+  userId: string
+  e: ExchangeInUser
+}
+
+const handleBalanceMsg = async (msg: BalanceStreamMsg) => {
+  if (
+    msg.eventType !== 'outboundAccountPosition' &&
+    msg.eventType !== 'balanceUpdate' &&
+    msg.eventType !== 'ACCOUNT_UPDATE'
+  ) {
+    return
   }
-  if (!lockBalance && balanceMsg.length > 0) {
-    lockBalance = true
-    const [msg] = balanceMsg
-    if (
-      msg.eventType !== 'outboundAccountPosition' &&
-      msg.eventType !== 'balanceUpdate' &&
-      msg.eventType !== 'ACCOUNT_UPDATE'
-    ) {
-      next()
-      return
-    }
-    const { userId, e } = msg
-    /** Check exchange in user account */
-    const user = await userDb.readData(
-      userListFilter({
-        exchanges: { $elemMatch: { uuid: e.uuid } },
-      }),
-    )
-    if (user.status === StatusEnum.notok) {
-      logger.warn(`Get user in update balance: ${user.reason}`)
+  const { userId, e } = msg
+  /** Check exchange in user account */
+  const user = await userDb.readData(
+    userListFilter({
+      exchanges: { $elemMatch: { uuid: e.uuid } },
+    }),
+  )
+  if (user.status === StatusEnum.notok) {
+    logger.warn(`Get user in update balance: ${user.reason}`)
+  } else {
+    if (!user.data.result) {
+      logger.warn(
+        `Balance update message | Exchange not found in user account ${e.uuid}@${userId}`,
+      )
     } else {
-      if (!user.data.result) {
-        logger.warn(
-          `Balance update message | Exchange not found in user account ${e.uuid}@${userId}`,
-        )
-      } else {
-        const ex = user.data.result.exchanges.find(
-          (ue) => ue.uuid === e.uuid && !ue.linkedTo,
-        )
-        if (!ex) {
-          next()
-          return ex
-        }
-        const redis = await RedisClient.getInstance()
-        if (msg.eventType === 'outboundAccountPosition') {
-          // An item with no `locked` carries the wallet TOTAL in `free`
-          // (Kraken spot v2); the hold the REST refresh stored has to come out
-          // of it before it is shown or written (core spec 069).
-          const storedLocked: Map<string, number> = new Map()
-          const totalOnly = msg.balances.filter((b) => !hasLocked(b))
-          if (totalOnly.length) {
-            const stored = await balanceDb.readData(
-              {
-                asset: { $in: totalOnly.map((b) => b.asset) },
-                userId,
-                exchange: e.provider,
-                exchangeUUID: e.uuid,
-                paperContext: paperExchanges.includes(e.provider),
-              },
-              undefined,
-              {},
-              true,
-            )
-            if (stored.status === StatusEnum.ok) {
-              for (const r of stored.data.result) {
-                storedLocked.set(r.asset, r.locked)
-              }
-            }
-          }
-          const freeOf = (b: (typeof msg.balances)[number]) =>
-            streamedFree(b, storedLocked.get(b.asset))
-
-          const data = msg.balances.map((b) => ({
-            ...b,
-            ...(hasLocked(b)
-              ? {}
-              : {
-                  free: `${freeOf(b)}`,
-                  locked: `${normalizeLocked(storedLocked.get(b.asset) ?? 0)}`,
-                }),
-            exchange: e.provider,
-            exchangeUUID: e.uuid,
-            paperContext: paperExchanges.includes(e.provider),
-          }))
-
-          redis?.publish(
-            `${liveupdate}${userId}`,
-            JSON.stringify({ data: { data }, event: 'balance' }),
-          )
-          // Spec 418: tell the account's bots, so an order refused for funds
-          // is retried as soon as they can pay for it.
-          for (const d of msg.balances) {
-            announceBalanceChange(
-              e.uuid,
-              user.data.result.exchanges,
-              d.asset,
-              Number(freeOf(d)),
-            )
-          }
-
-          for (const d of msg.balances) {
-            const getPair = await balanceDb.countData({
-              asset: d.asset,
+      const ex = user.data.result.exchanges.find(
+        (ue) => ue.uuid === e.uuid && !ue.linkedTo,
+      )
+      if (!ex) {
+        return
+      }
+      const redis = await RedisClient.getInstance()
+      if (msg.eventType === 'outboundAccountPosition') {
+        // An item with no `locked` carries the wallet TOTAL in `free`
+        // (Kraken spot v2); the hold the REST refresh stored has to come out
+        // of it before it is shown or written (core spec 069).
+        const storedLocked: Map<string, number> = new Map()
+        const totalOnly = msg.balances.filter((b) => !hasLocked(b))
+        if (totalOnly.length) {
+          const stored = await balanceDb.readData(
+            {
+              asset: { $in: totalOnly.map((b) => b.asset) },
               userId,
               exchange: e.provider,
               exchangeUUID: e.uuid,
               paperContext: paperExchanges.includes(e.provider),
-            })
-            if (getPair.status === 'OK' && getPair.data.result === 0) {
-              balanceDb.updateData(
-                { exchangeUUID: e.uuid, asset: d.asset, userId },
-                {
-                  ...d,
-                  free: freeOf(d),
-                  locked: lockedInsertValue(d),
-                  // After the spread, so the raw string from the event never
-                  // reaches the doc.
-                  ...venueAvailableFields(d.venueAvailable),
-                  userId,
-                  exchange: e.provider,
-                  exchangeUUID: e.uuid,
-                  paperContext: paperExchanges.includes(e.provider),
-                },
-                false,
-                true,
-                true,
-              )
-            } else {
-              balanceDb.updateData(
-                {
-                  asset: d.asset,
-                  userId,
-                  exchange: e.provider,
-                  exchangeUUID: e.uuid,
-                  paperContext: paperExchanges.includes(e.provider),
-                },
-                {
-                  $set: {
-                    ...d,
-                    free: freeOf(d),
-                    // Absent `locked` (Kraken spot v2) leaves the stored hold
-                    // alone: `...d` carries no such key then, and the helper
-                    // adds none (core spec 003 §4.2).
-                    ...lockedUpdateFields(d),
-                    // After the spread, so the raw string from the event never
-                    // reaches the doc.
-                    ...venueAvailableFields(d.venueAvailable),
-                  },
-                },
-                false,
-                true,
-              )
+            },
+            undefined,
+            {},
+            true,
+          )
+          if (stored.status === StatusEnum.ok) {
+            for (const r of stored.data.result) {
+              storedLocked.set(r.asset, r.locked)
             }
           }
         }
-        if (msg.eventType === 'balanceUpdate') {
-          const getBalance = await balanceDb.readData({
-            asset: msg.asset,
+        const freeOf = (b: (typeof msg.balances)[number]) =>
+          streamedFree(b, storedLocked.get(b.asset))
+
+        const data = msg.balances.map((b) => ({
+          ...b,
+          ...(hasLocked(b)
+            ? {}
+            : {
+                free: `${freeOf(b)}`,
+                locked: `${normalizeLocked(storedLocked.get(b.asset) ?? 0)}`,
+              }),
+          exchange: e.provider,
+          exchangeUUID: e.uuid,
+          paperContext: paperExchanges.includes(e.provider),
+        }))
+
+        redis?.publish(
+          `${liveupdate}${userId}`,
+          JSON.stringify({ data: { data }, event: 'balance' }),
+        )
+        // Spec 418: tell the account's bots, so an order refused for funds
+        // is retried as soon as they can pay for it.
+        for (const d of msg.balances) {
+          announceBalanceChange(
+            e.uuid,
+            user.data.result.exchanges,
+            d.asset,
+            Number(freeOf(d)),
+          )
+        }
+
+        for (const d of msg.balances) {
+          const getPair = await balanceDb.countData({
+            asset: d.asset,
             userId,
             exchange: e.provider,
             exchangeUUID: e.uuid,
             paperContext: paperExchanges.includes(e.provider),
           })
-          if (getBalance.status === 'OK') {
-            const result = getBalance.data.result
-            const free = (result?.free || 0) + parseFloat(msg.balanceDelta)
+          if (getPair.status === 'OK' && getPair.data.result === 0) {
+            balanceDb.updateData(
+              { exchangeUUID: e.uuid, asset: d.asset, userId },
+              {
+                ...d,
+                free: freeOf(d),
+                locked: lockedInsertValue(d),
+                // After the spread, so the raw string from the event never
+                // reaches the doc.
+                ...venueAvailableFields(d.venueAvailable),
+                userId,
+                exchange: e.provider,
+                exchangeUUID: e.uuid,
+                paperContext: paperExchanges.includes(e.provider),
+              },
+              false,
+              true,
+              true,
+            )
+          } else {
+            balanceDb.updateData(
+              {
+                asset: d.asset,
+                userId,
+                exchange: e.provider,
+                exchangeUUID: e.uuid,
+                paperContext: paperExchanges.includes(e.provider),
+              },
+              {
+                $set: {
+                  ...d,
+                  free: freeOf(d),
+                  // Absent `locked` (Kraken spot v2) leaves the stored hold
+                  // alone: `...d` carries no such key then, and the helper
+                  // adds none (core spec 003 §4.2).
+                  ...lockedUpdateFields(d),
+                  // After the spread, so the raw string from the event never
+                  // reaches the doc.
+                  ...venueAvailableFields(d.venueAvailable),
+                },
+              },
+              false,
+              true,
+            )
+          }
+        }
+      }
+      if (msg.eventType === 'balanceUpdate') {
+        const getBalance = await balanceDb.readData({
+          asset: msg.asset,
+          userId,
+          exchange: e.provider,
+          exchangeUUID: e.uuid,
+          paperContext: paperExchanges.includes(e.provider),
+        })
+        if (getBalance.status === 'OK') {
+          const result = getBalance.data.result
+          const free = (result?.free || 0) + parseFloat(msg.balanceDelta)
+          balanceDb
+            .updateData(
+              {
+                asset: msg.asset,
+                userId,
+                exchange: e.provider,
+                exchangeUUID: e.uuid,
+                paperContext: paperExchanges.includes(e.provider),
+              },
+              {
+                $set: {
+                  free,
+                },
+              },
+              false,
+              true,
+            )
+            .then(() => {
+              announceBalanceChange(
+                e.uuid,
+                user.data.result.exchanges,
+                msg.asset,
+                free,
+              )
+              const data = [
+                {
+                  asset: msg.asset,
+                  free,
+                  locked: result?.locked || 0,
+                  exchange: e.provider,
+                  exchangeUUID: e.uuid,
+                  paperContext: paperExchanges.includes(e.provider),
+                },
+              ]
+
+              redis?.publish(
+                `${liveupdate}${userId}`,
+                JSON.stringify({ data: { data }, event: 'balance' }),
+              )
+            })
+        }
+      }
+      if (msg.eventType === 'ACCOUNT_UPDATE') {
+        const balances = msg.balances
+        for (const b of balances) {
+          const free = parseFloat(b.crossWalletBalance)
+          const locked = normalizeLocked(
+            parseFloat(b.walletBalance) - parseFloat(b.crossWalletBalance),
+          )
+          const getPair = await balanceDb.countData({
+            asset: b.asset,
+            userId,
+            exchange: e.provider,
+            exchangeUUID: e.uuid,
+            paperContext: paperExchanges.includes(e.provider),
+          })
+          if (getPair.status === 'OK' && getPair.data.result === 0) {
+            balanceDb.updateData(
+              { exchangeUUID: e.uuid, asset: b.asset, userId },
+              {
+                asset: b.asset,
+                free,
+                locked,
+                userId,
+                exchange: e.provider,
+                exchangeUUID: e.uuid,
+                paperContext: paperExchanges.includes(e.provider),
+              },
+              false,
+              true,
+              true,
+            )
+          } else {
             balanceDb
               .updateData(
                 {
-                  asset: msg.asset,
+                  asset: b.asset,
                   userId,
                   exchange: e.provider,
                   exchangeUUID: e.uuid,
@@ -337,6 +399,7 @@ const processBalanceUpdate = async () => {
                 {
                   $set: {
                     free,
+                    locked,
                   },
                 },
                 false,
@@ -346,14 +409,14 @@ const processBalanceUpdate = async () => {
                 announceBalanceChange(
                   e.uuid,
                   user.data.result.exchanges,
-                  msg.asset,
+                  b.asset,
                   free,
                 )
                 const data = [
                   {
-                    asset: msg.asset,
+                    asset: b.asset,
                     free,
-                    locked: result?.locked || 0,
+                    locked,
                     exchange: e.provider,
                     exchangeUUID: e.uuid,
                     paperContext: paperExchanges.includes(e.provider),
@@ -367,87 +430,22 @@ const processBalanceUpdate = async () => {
               })
           }
         }
-        if (msg.eventType === 'ACCOUNT_UPDATE') {
-          const balances = msg.balances
-          for (const b of balances) {
-            const free = parseFloat(b.crossWalletBalance)
-            const locked = normalizeLocked(
-              parseFloat(b.walletBalance) - parseFloat(b.crossWalletBalance),
-            )
-            const getPair = await balanceDb.countData({
-              asset: b.asset,
-              userId,
-              exchange: e.provider,
-              exchangeUUID: e.uuid,
-              paperContext: paperExchanges.includes(e.provider),
-            })
-            if (getPair.status === 'OK' && getPair.data.result === 0) {
-              balanceDb.updateData(
-                { exchangeUUID: e.uuid, asset: b.asset, userId },
-                {
-                  asset: b.asset,
-                  free,
-                  locked,
-                  userId,
-                  exchange: e.provider,
-                  exchangeUUID: e.uuid,
-                  paperContext: paperExchanges.includes(e.provider),
-                },
-                false,
-                true,
-                true,
-              )
-            } else {
-              balanceDb
-                .updateData(
-                  {
-                    asset: b.asset,
-                    userId,
-                    exchange: e.provider,
-                    exchangeUUID: e.uuid,
-                    paperContext: paperExchanges.includes(e.provider),
-                  },
-                  {
-                    $set: {
-                      free,
-                      locked,
-                    },
-                  },
-                  false,
-                  true,
-                )
-                .then(() => {
-                  announceBalanceChange(
-                    e.uuid,
-                    user.data.result.exchanges,
-                    b.asset,
-                    free,
-                  )
-                  const data = [
-                    {
-                      asset: b.asset,
-                      free,
-                      locked,
-                      exchange: e.provider,
-                      exchangeUUID: e.uuid,
-                      paperContext: paperExchanges.includes(e.provider),
-                    },
-                  ]
-
-                  redis?.publish(
-                    `${liveupdate}${userId}`,
-                    JSON.stringify({ data: { data }, event: 'balance' }),
-                  )
-                })
-            }
-          }
-        }
       }
     }
-
-    await next()
   }
 }
+
+// One loop drains the stream's balance messages in order (see serialQueue.ts
+// for why this replaced the self-recursive drain).
+const balanceQueue = createSerialQueue<BalanceStreamMsg>({
+  handle: handleBalanceMsg,
+  onError: (msg, error) =>
+    logger.error(
+      `Balance update message | ${msg.e?.uuid}@${msg.userId} ${msg.eventType} failed: ${error}`,
+    ),
+  onBacklog: (size) =>
+    logger.warn(`Balance update message | ${size} messages waiting`),
+})
 
 /**
  * How many of one user's exchanges to refresh concurrently on the on-demand
@@ -881,6 +879,38 @@ const holdRefresh = createHoldRefresh({
     logger.warn(`Hold refresh | ${uuid} failed: ${error}`),
 })
 
+/**
+ * How to reopen each account's user stream when the stream service restarts.
+ * One entry per connection and ONE service-log listener for all of them: a
+ * listener per connection per connect call was never removed, so they piled
+ * up on every reconnect and each restart notice reopened a stream once per
+ * pile-up.
+ */
+const streamReopeners: Map<string, { userId: string; connect: () => unknown }> =
+  new Map()
+let serviceLogSubscribed = false
+
+const reopenStreamsOnRestart = async (msg: string) => {
+  let service: unknown
+  try {
+    service = JSON.parse(msg)?.restart
+  } catch {
+    return
+  }
+  if (service !== 'userStream') {
+    return
+  }
+  for (const [uuid, { userId, connect }] of [...streamReopeners.entries()]) {
+    const currentUser = await userDb.readData({ _id: userId })
+    if (
+      currentUser.status === StatusEnum.ok &&
+      currentUser.data.result?.exchanges.some((ex) => ex.uuid === uuid)
+    ) {
+      connect()
+    }
+  }
+}
+
 const connectUserBalance = async (
   id?: string,
   uuid?: string,
@@ -963,20 +993,11 @@ const connectUserBalance = async (
             uuid: e.uuid,
           })
         connect()
-        redisClient?.subscribe(serviceLogRedis, async (msg: string) => {
-          const service = JSON.parse(msg)?.restart
-          if (service === 'userStream') {
-            const currentUser = await userDb.readData({ _id: userId })
-            if (
-              currentUser.status === StatusEnum.ok &&
-              currentUser.data.result?.exchanges.some(
-                (ex) => ex.uuid === e.uuid,
-              )
-            ) {
-              connect()
-            }
-          }
-        })
+        streamReopeners.set(e.uuid, { userId, connect })
+        if (redisClient && !serviceLogSubscribed) {
+          serviceLogSubscribed = true
+          redisClient.subscribe(serviceLogRedis, reopenStreamsOnRestart)
+        }
         streamsSet.add(e.uuid)
         redisClient?.subscribe(`userStreamInfo${e.uuid}`, (msg) => {
           // The fill failsafe pings this channel for every account.
@@ -996,8 +1017,7 @@ const connectUserBalance = async (
                 refreshBalanceForHold(userId, e.uuid, ec),
               ),
             )
-            balanceMsg.push({ ...parsed, userId, e })
-            await processBalanceUpdate()
+            await balanceQueue.push({ ...parsed, userId, e })
           })
         }
       }
@@ -1033,6 +1053,7 @@ const disconnectUserBalance = async (uuid: string) => {
     })
   }
   streamsSet.delete(uuid)
+  streamReopeners.delete(uuid)
   const redisClient = await RedisClient.getInstance(true, 'app')
 
   redisClient?.unsubscribe(`userStreamInfo${uuid}`)
