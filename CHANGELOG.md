@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.150.2] - 2026-12-14
+
+### Fixed
+
+- Hyperliquid: an order refused because the wallet no longer approves the builder fee is now treated as an account-wide refusal (cooldown instead of a re-send every cycle) with its own error type, and the connection carries its builder-fee approval state.
+
 ## [1.150.1] - 2026-12-14
 
 ### Changed
