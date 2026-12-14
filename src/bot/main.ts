@@ -84,6 +84,7 @@ import {
 } from './remainderFill'
 import { bitgetSpotMarketBuyQty } from './bitgetMarketBuyAmount'
 import { statsAfterReset } from './dca/botStatsReset'
+import { isBuilderFeeExchange } from '../exchange/builderFeeVenues'
 import ExchangeChooser from '../exchange/exchangeChooser'
 import { withExchangeCaller } from '../exchange/requestContext'
 import Exchange from '../exchange'
@@ -4635,7 +4636,7 @@ class MainBot<T extends IMainBot> {
     if (exchange) {
       const shouldCheckAffiliate =
         !this.data.paperContext &&
-        this.data.exchange.indexOf('hyperliquid') !== -1 &&
+        isBuilderFeeExchange(this.data.exchange) &&
         (await this.getUser())?.exchanges.find((e) => e.uuid === exchangeUUID)
           ?.affiliate
       this.exchange = exchange(

@@ -36,6 +36,7 @@ import { currentExchangeCaller } from './requestContext'
 import RedisClient from '../db/redis'
 import { EXCHANGE_SERVICE_API_URL } from '../config'
 import { brokerCodesDb } from '../db/dbInit'
+import { brokerCodeExchangeOf, isBuilderFeeExchange } from './builderFeeVenues'
 import ExpirableMap from '../utils/expirableMap'
 import {
   isAmbiguousOrderFailure,
@@ -1719,10 +1720,9 @@ class Exchange extends AbstractExchange {
       'Content-type': 'application/json',
     }
     let code = ''
-    const shouldCheckExchange = [
-      ExchangeEnum.hyperliquid,
-      ExchangeEnum.hyperliquidLinear,
-    ].includes(this.exchange)
+    // A builder-fee venue's code goes only on connections that approved the
+    // fee; every other venue sends its broker code whatever the flag.
+    const shouldCheckExchange = isBuilderFeeExchange(this.exchange)
       ? this.shouldCheckAffiliate
       : true
     if (
@@ -1731,9 +1731,7 @@ class Exchange extends AbstractExchange {
         (endpoint.startsWith('fees') && method === 'get')) &&
       shouldCheckExchange
     ) {
-      const eName = this.exchange.startsWith('hyperliquid')
-        ? ExchangeEnum.hyperliquid
-        : this.exchange
+      const eName = brokerCodeExchangeOf(this.exchange)
       const isBybitWithHost =
         this.exchange.startsWith('bybit') && this.bybitHost !== null
       const key = isBybitWithHost ? `${eName}@${this.bybitHost}` : eName
