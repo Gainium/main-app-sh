@@ -15,10 +15,20 @@ import type {
   DeepPartial,
   Require_id,
   ApplyBasicCreateCasting,
+  AnyObject,
 } from 'mongoose'
 import type { ExcludeDoc } from '../../types'
 import { MONGO_DB_MAX_POOL_SIZE } from '../config'
 import { syncIndexes } from './model'
+
+/**
+ * mongoose >= 9.13 adds `readonly string[]` to `ProjectionType`. On a `DB<T>`
+ * whose `T` is still generic the projection's object arms stay unresolved, so
+ * that array arm captures the excess-property check and rejects every literal
+ * projection (`{ status: 1 }`). The explicit object arm keeps them accepted, as
+ * the `& AnyObject` arms already did on concrete types.
+ */
+type Fields<T> = ProjectionType<T> | AnyObject
 
 const { sleep } = utils
 
@@ -329,21 +339,21 @@ class MongoCrud<T = any> {
    */
   async readData<R = ExcludeDoc<T>>(
     search?: QueryFilter<ExcludeDoc<T>>,
-    fields?: ProjectionType<ExcludeDoc<T>>,
+    fields?: Fields<ExcludeDoc<T>>,
     options?: QueryOptions<ExcludeDoc<T>>,
     isArray?: false,
     countNeed?: false,
   ): Promise<ErrorResponse | DataResponse<{ result: R & { _id: string } }>>
   async readData<R = ExcludeDoc<T>>(
     search?: QueryFilter<ExcludeDoc<T>>,
-    fields?: ProjectionType<ExcludeDoc<T>>,
+    fields?: Fields<ExcludeDoc<T>>,
     options?: QueryOptions<ExcludeDoc<T>>,
     isArray?: true,
     countNeed?: false,
   ): Promise<ErrorResponse | DataResponse<{ result: (R & { _id: string })[] }>>
   async readData<R = ExcludeDoc<T>>(
     search?: QueryFilter<ExcludeDoc<T>>,
-    fields?: ProjectionType<ExcludeDoc<T>>,
+    fields?: Fields<ExcludeDoc<T>>,
     options?: QueryOptions<ExcludeDoc<T>>,
     isArray?: true,
     countNeed?: true,
@@ -353,7 +363,7 @@ class MongoCrud<T = any> {
   >
   async readData<R = ExcludeDoc<T>>(
     search?: QueryFilter<ExcludeDoc<T>>,
-    fields?: ProjectionType<ExcludeDoc<T>>,
+    fields?: Fields<ExcludeDoc<T>>,
     options?: QueryOptions<ExcludeDoc<T>>,
     isArray?: false,
     countNeed?: true,
@@ -363,7 +373,7 @@ class MongoCrud<T = any> {
 
   async readData<R = ExcludeDoc<T>>(
     search: QueryFilter<ExcludeDoc<T>> = {},
-    fields: ProjectionType<ExcludeDoc<T>> | undefined = undefined,
+    fields: Fields<ExcludeDoc<T>> | undefined = undefined,
     options: QueryOptions<ExcludeDoc<T>> = {},
     isArray = false,
     countNeed = false,
