@@ -105,6 +105,8 @@ import * as crypto from 'crypto'
 import {
   complianceRestriction,
   convertComboBotToObject,
+  exchangeProblems,
+  exchangeRateLimit,
   convertDCABotToObject,
   exchangeRules,
   futuresPosition,
@@ -252,6 +254,13 @@ import AuthFailureGuard, {
   isVenueLockout,
 } from './authGuard'
 import RetryBackoff from './retryBackoff'
+import {
+  RefusalGiveUp,
+  classifyRefusal,
+  isGiveUpTracked,
+  refusalGiveUpNotice,
+  refusalGivenUpSubType,
+} from './refusalGiveUp'
 import { wantsUserStreamOpen } from './userStreamReopen'
 import { ConditionLatch, STANDING_CONDITION_REARM_MS } from './conditionLatch'
 import { PriceStreamGapTracker } from './priceStreamGap'
@@ -2592,6 +2601,104 @@ class MainBot<T extends IMainBot> {
   protected balanceHeldLevels?: Set<string>
 
   /**
+   * Spec 434. Count a real venue refusal on the order's give-up clock and, when
+   * its stage changes, tell the user once; an opening order given up is
+   * dropped from every hold. Returns true when the order must not be held for
+   * a retry. Refusals that wait on the price (band, past the ladder), rate
+   * limits and connectivity never count.
+   */
+  protected async noteRefusalForGiveUp(
+    order: Order,
+    reason: string,
+    subType: string,
+  ): Promise<boolean> {
+    if (!isGiveUpTracked(order)) {
+      return false
+    }
+    // A price-band refusal waits on the price, not on the user. A refusal on
+    // a flat position DOES count: its own handling is meant to end it, and
+    // prod showed such closes re-sent hourly for over 30 days.
+    if (subType === orderPrice || isPriceBandRefusal(reason, false)) {
+      return false
+    }
+    const cls = classifyRefusal({
+      reason,
+      subType,
+      balance: this.isErrorNotEnoughBalance(reason),
+      hardAuth: isHardAuthFailure(reason),
+      compliance: subType === complianceRestriction,
+      riskTier: isRiskTierRefusal(reason, subType),
+      marketClosed:
+        subType === marketClosed || isVenuePostOnlyRefusal(reason),
+      transient:
+        subType === exchangeRateLimit ||
+        subType === exchangeProblems ||
+        isAmbiguousOrderFailure(reason) ||
+        isPlacementReadBackMiss(reason),
+    })
+    if (!cls) {
+      return false
+    }
+    const res = await RefusalGiveUp.record(this.botId, order, {
+      cls,
+      reason,
+      exchangeUUID: `${this.data?.exchangeUUID ?? ''}`,
+    })
+    if (!res) {
+      return false
+    }
+    const { spell, changed } = res
+    const givenUp = spell.stage === 'givenUp'
+    if (!changed) {
+      return givenUp
+    }
+    this.handleLog(
+      `Order ${order.clientOrderId} (${order.typeOrder}) refused since ${new Date(spell.firstAt).toISOString()}: ${spell.stage}`,
+    )
+    if (givenUp && !spell.close) {
+      const key = marketClosedLevelKey(order)
+      this.marketClosedOrders?.delete(key)
+      this.marketClosedDueAt?.delete(key)
+      this.balanceHeldLevels?.delete(key)
+      this.markDealOrderBlocked(order, null).catch(() => undefined)
+    }
+    // A DCA order refused for balance has its own give-up notice (spec 271).
+    if (
+      spell.cls === 'balance' &&
+      isBalanceRetriedOrder(order) &&
+      order.typeOrder === TypeOrderEnum.dealRegular
+    ) {
+      return givenUp
+    }
+    const notice = refusalGiveUpNotice({
+      symbol: order.symbol,
+      stage: spell.stage,
+      close: spell.close,
+      sinceIso: new Date(spell.firstAt).toISOString(),
+      reason: reason.slice(0, 160),
+    })
+    if (
+      givenUp &&
+      !spell.close &&
+      order.typeOrder === TypeOrderEnum.dealRegular
+    ) {
+      await this.giveUpBalanceRefusedLevel(order, {
+        text: notice,
+        subType: refusalGivenUpSubType,
+      }).catch(() => undefined)
+    } else {
+      await this.postUserNotice(
+        notice,
+        order.symbol,
+        MessageTypeEnum.warning,
+        'Bot warning',
+        refusalGivenUpSubType,
+      )
+    }
+    return givenUp
+  }
+
+  /**
    * Keep a refused `order` by level and schedule the retry pass, backing off
    * while the refusals continue. Returns the level's spell, or `null` when the
    * engine does not place this order type back. The caller decides whether to
@@ -2804,7 +2911,20 @@ class MainBot<T extends IMainBot> {
    * The DCA engine records the level as skipped; this default only tells the
    * user, and the level is left to the engine's next ladder rebuild.
    */
-  protected async giveUpBalanceRefusedLevel(order: Order): Promise<void> {
+  protected async giveUpBalanceRefusedLevel(
+    order: Order,
+    why?: { text: string; subType: string },
+  ): Promise<void> {
+    if (why) {
+      await this.postUserNotice(
+        why.text,
+        order.symbol,
+        MessageTypeEnum.warning,
+        'Deal',
+        why.subType,
+      )
+      return
+    }
     await this.postUserNotice(
       balanceRefusalGaveUpNotice({
         symbol: order.symbol,
@@ -12055,6 +12175,8 @@ class MainBot<T extends IMainBot> {
         // told about it once per pair (closed market, post-only market): no
         // bot event per refusal on top of that notice.
         let refusalHeldForRetry = false
+        // Set when this refusal ended the order's give-up clock (spec 434).
+        let refusalGaveUp = false
         // Set when a DCA order is held past its deal ladder (spec 294): the
         // market it was held at.
         let heldPastLadderAt: number | undefined
@@ -12185,6 +12307,26 @@ class MainBot<T extends IMainBot> {
             request = {
               status: StatusEnum.notok,
               reason: cooldown.reason,
+              data: null,
+            }
+          }
+        }
+        // Spec 434: an order the venue has refused for longer than its
+        // refusal class allows is not sent again (an opening order), or only
+        // once every 6 h (a closing order), whichever path re-sent it.
+        let givenUpShortCircuit = false
+        let refusalSpellSeen = false
+        if (!request && isGiveUpTracked(order)) {
+          const gate = await RefusalGiveUp.decide(this.botId, order, authUUID)
+          refusalSpellSeen = !!gate.exists
+          if (!gate.send) {
+            givenUpShortCircuit = true
+            this.handleDebug(
+              `Order ${order.clientOrderId} not sent: given up after repeated refusals`,
+            )
+            request = {
+              status: StatusEnum.notok,
+              reason: gate.reason,
               data: null,
             }
           }
@@ -12963,7 +13105,8 @@ class MainBot<T extends IMainBot> {
             authShortCircuit ||
             riskTierShortCircuit ||
             gridReduceOnlyShortCircuit ||
-            marketClosedShortCircuit
+            marketClosedShortCircuit ||
+            givenUpShortCircuit
           if (
             tracked ||
             servedLocally ||
@@ -13022,9 +13165,17 @@ class MainBot<T extends IMainBot> {
                   at: Date.now(),
                 },
               })
+              // Spec 434: one more refusal on this order's give-up clock.
+              refusalGaveUp = await this.noteRefusalForGiveUp(
+                order,
+                `${request.reason ?? ''}`,
+                refusalSubType,
+              )
               // The market for the pair is closed: written off under this
               // id, but kept by level and placed again later. Spec 248.
-              if (refusalSubType === marketClosed) {
+              if (refusalGaveUp) {
+                // Given up: not held for any retry.
+              } else if (refusalSubType === marketClosed) {
                 refusalHeldForRetry = this.noteMarketClosedRefusal(
                   order,
                   `${request.reason ?? ''}`,
@@ -13053,6 +13204,7 @@ class MainBot<T extends IMainBot> {
             // placed again on a back-off, until the venue takes it or 24 h
             // have passed. Spec 271.
             if (
+              !refusalGaveUp &&
               (!servedLocally ||
                 notEnoughBalanceShortCircuit ||
                 heldFundsShortCircuit) &&
@@ -13116,6 +13268,7 @@ class MainBot<T extends IMainBot> {
             !outOfBandShortCircuit &&
             !marketClosedShortCircuit &&
             !flatCloseShortCircuit &&
+            !givenUpShortCircuit &&
             heldPastLadderAt === undefined
           ) {
             this.handleOrderErrors(
@@ -13130,6 +13283,9 @@ class MainBot<T extends IMainBot> {
           }
         }
         if (request.status === StatusEnum.ok) {
+          if (refusalSpellSeen) {
+            RefusalGiveUp.clear(this.botId, order).catch(() => undefined)
+          }
           this.priceBandRepriced?.delete(order.clientOrderId)
           this.clearGridOrderStuck(order)
           this.markDealOrderBlocked(order, null).catch(() => undefined)

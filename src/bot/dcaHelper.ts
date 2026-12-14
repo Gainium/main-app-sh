@@ -33881,6 +33881,7 @@ function createDCABotHelper<
      */
     protected override async giveUpBalanceRefusedLevel(
       order: Order,
+      why?: { text: string; subType: string },
     ): Promise<void> {
       const dealId = `${order.dealId ?? ''}`
       const findDeal = dealId ? this.getDeal(dealId) : undefined
@@ -33915,16 +33916,22 @@ function createDCABotHelper<
         this.saveDeal(findDeal, { missedLevels: missed })
       }
       await this.postUserNotice(
-        balanceRefusalGaveUpNotice({
-          symbol: order.symbol,
-          price: level.price,
-          level: levelNumber,
-          recorded: records,
-        }),
+        why
+          ? `${why.text}${
+              records
+                ? " It is listed under the deal's skipped DCA levels; you can execute it from the deal."
+                : ''
+            }`
+          : balanceRefusalGaveUpNotice({
+              symbol: order.symbol,
+              price: level.price,
+              level: levelNumber,
+              recorded: records,
+            }),
         order.symbol,
         MessageTypeEnum.warning,
         'Deal',
-        'Not enough balance',
+        why ? why.subType : 'Not enough balance',
       )
     }
 

@@ -1,6 +1,7 @@
 import RedisClient from '../db/redis'
 import logger from '../utils/logger'
 import RetryBackoff from './retryBackoff'
+import { RefusalGiveUp } from './refusalGiveUp'
 
 /**
  * Hard exchange-auth failure cooldown guard.
@@ -339,6 +340,8 @@ export class AuthFailureGuard {
 
   /** Drop a cooldown — e.g. when the user re-enters the key (and by tests). */
   static async clear(exchangeUUID: string): Promise<void> {
+    // The account is fixed: orders given up on it may go again (spec 434).
+    await RefusalGiveUp.clearAccount(exchangeUUID)
     await RedisClient.getInstance()
       .then((r) => r.del(alertKey(exchangeUUID)))
       .catch(() => undefined)
