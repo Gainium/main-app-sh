@@ -153,6 +153,8 @@ const ACCOUNT_SCOPED_REJECTIONS = [
   'eapi:invalid key',
   // Hyperliquid's dead agent wallet, listed in full as `authGuard` lists it.
   'user or api wallet',
+  // Hyperliquid's revoked builder-fee approval, as `authGuard` lists it.
+  'builder fee has not been approved',
 ]
 
 /**

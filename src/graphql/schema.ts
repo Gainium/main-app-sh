@@ -671,6 +671,18 @@ export const UserSchema = /* GraphQL */ `
     Null until it has been read.
     """
     hlAgent: exchangeHlAgent
+    "Builder-fee venues only: whether the wallet still approves the builder fee its orders carry. Null until it has been read."
+    builderFee: exchangeBuilderFee
+  }
+  type exchangeBuilderFee {
+    "Approved builder fee in the venue's unit (Hyperliquid: tenths of a basis point); null when it could not be read"
+    approved: Float
+    "Fee this connection's orders carry, same unit"
+    required: Float
+    "ok | low | unknown"
+    state: String
+    checkedAt: Float
+    lowSince: Float
   }
   type exchangeHlAgent {
     address: String

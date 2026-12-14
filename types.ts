@@ -2832,6 +2832,30 @@ export type ExchangeInUser = {
    * cloud expiry sync or a credential change reads it.
    */
   hlAgent?: ExchangeHlAgent
+  /**
+   * Builder-fee venues only (`unlimitedTradingExchanges` = 'builderFee'):
+   * whether the wallet's approval still covers our builder fee. Absent until
+   * the cloud re-check reads it.
+   */
+  builderFee?: ExchangeBuilderFee
+}
+
+/**
+ * The periodic re-read of a wallet's builder-fee approval. Fees are in the
+ * venue's own unit (Hyperliquid: tenths of a basis point, 70 = 0.07%).
+ */
+export type ExchangeBuilderFee = {
+  /** What the wallet approves for our builder now; null = could not read. */
+  approved?: number | null
+  /** What this connection's orders carry. */
+  required?: number
+  state?: 'ok' | 'low' | 'unknown'
+  checkedAt?: number
+  /** First reading below `required` in the current episode; null when ok. */
+  lowSince?: number | null
+  /** Notices sent in the current episode (0 = none). */
+  noticesSent?: number
+  lastNoticeAt?: number
 }
 
 export type ExchangeHlAgent = {

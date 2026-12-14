@@ -33,4 +33,8 @@ describe('authGuard — isHardAuthFailure', () => {
       expect(isHardAuthFailure(r), r).to.be.false
     }
   })
+
+  it('Hyperliquid: a revoked builder-fee approval is account-wide', () => {
+    expect(isHardAuthFailure('Builder fee has not been approved.')).to.be.true
+  })
 })

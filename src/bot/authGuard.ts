@@ -78,6 +78,13 @@ export const AUTH_FAILURE_SIGNATURES = [
   // the user can clear it (re-approve the wallet on Hyperliquid), so without
   // this every order and cancel went to the venue and failed, one by one.
   'user or api wallet',
+  // Hyperliquid refuses every order carrying our builder code once the wallet
+  // has revoked or lowered its builder-fee approval (or never gave one). Same
+  // profile as the dead agent above: account-wide, only the user's wallet can
+  // clear it, and every retry fails identically. Recorded in testnet replies
+  // and third-party clients as the one wording for both "not approved" and
+  // "fee above the approved cap".
+  'builder fee has not been approved',
 ]
 
 /** Does this exchange rejection describe a dead credential? */

@@ -490,6 +490,8 @@ export const marketClosed = 'Market closed'
 export const exchangeOrdersLimits = 'Exchange orders limits'
 
 export const apiError = 'API keys error'
+/** Hyperliquid refuses orders whose builder fee the wallet no longer approves. */
+export const builderFeeNotApproved = 'Builder fee'
 
 export const exchangeRules = 'Exchange rules'
 
@@ -782,6 +784,9 @@ export const errorDict = {
   'cannot be less than': orderPrice,
   'Your api key has expired.': apiError,
   'user or api wallet': apiError,
+  // Its own subType, not apiError: that one's admin userMessage tells the
+  // user to check the key and IP whitelist, which is not what is wrong here.
+  'Builder fee has not been approved': builderFeeNotApproved,
   'EAPI:Rate limit exceeded': 'Kraken ban',
   // Kraken Futures rate-limit (HTTP 429). Distinct string from spot's EAPI above.
   // The connector now backs off + retries it; if it still bubbles up, treat it as
