@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.150.0] - 2026-12-14
+
+### Added
+
+- Grid bots: trailing up moves the grid up one step when price breaks above it, and trailing down adds buy levels below it with extra funds down to a floor (spot Long, beta)
+
+### Fixed
+
+- Balance stream: messages are handled by one loop that survives a failing message, and the stream-restart listener is registered once instead of once per reconnect, so neither can grow memory without bound
+
 ## [1.149.3] - 2026-12-14
 
 ### Security
