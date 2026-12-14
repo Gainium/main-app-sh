@@ -7268,7 +7268,12 @@ const resolvers = <
                     // it meant, so a user who had just completed the wallet
                     // flow had nothing to act on and simply retried forever.
                     // Say which approval is missing and how to grant it.
-                    reason: builderFeeNotApprovedReason(builderFeeVenue),
+                    reason: builderFeeNotApprovedReason(
+                      builderFeeVenue,
+                      tradeType === TradeTypeEnum.all
+                        ? Object.keys(builderFeeVenue.legs)
+                        : [e],
+                    ),
                     data: null,
                   }
                 }

@@ -42,6 +42,13 @@ export type BuilderFeeVenue = {
    * refusal. Defaults to the two-prompt flow (agent wallet, then builder fee).
    */
   howToApprove?: string
+  /**
+   * The wallet approves each market's builder fee on its own (Aster), so a
+   * free connection needs only the approvals of the legs it adds, and the
+   * add-exchange refusal names only those legs' fees. Absent: one approval
+   * covers every leg and the refusal names all of them (Hyperliquid).
+   */
+  approvalPerMarket?: boolean
 }
 
 /**
@@ -79,6 +86,7 @@ export const builderFeeVenues: readonly BuilderFeeVenue[] = [
       },
       [ExchangeEnum.asterUsdm]: { market: 'perps', feeTenthBp: 45 },
     },
+    approvalPerMarket: true,
     howToApprove:
       `Reconnect with "Free (approve builder fees)" and confirm every ` +
       `wallet prompt: on Aster the builder fee is approved apart from ` +
@@ -128,8 +136,13 @@ export const tenthBpToPercent = (fee: number): string =>
   `${+(fee / 1000).toFixed(4)}%`
 
 /** "0.07% spot / 0.045% perps": spot legs first, as users read it. */
-export const builderFeeSummary = (venue: BuilderFeeVenue): string =>
-  Object.values(venue.legs)
+export const builderFeeSummary = (
+  venue: BuilderFeeVenue,
+  only?: readonly (ExchangeEnum | string)[],
+): string =>
+  Object.entries(venue.legs)
+    .filter(([e]) => !only || only.includes(e))
+    .map(([, l]) => l)
     .filter((l): l is NonNullable<typeof l> => !!l)
     .sort((a, b) => (a.market === b.market ? 0 : a.market === 'spot' ? -1 : 1))
     .map((l) => `${tenthBpToPercent(l.feeTenthBp)} ${l.market}`)
@@ -138,11 +151,19 @@ export const builderFeeSummary = (venue: BuilderFeeVenue): string =>
 /**
  * Add-exchange refusal for a free connection whose wallet has not approved
  * our builder fee. Says which approval is missing and how to grant it.
+ * `adding` = the legs this add creates; on a per-market venue only their
+ * fees are named (ignored elsewhere, whose one approval covers every leg).
  */
-export const builderFeeNotApprovedReason = (venue: BuilderFeeVenue): string =>
+export const builderFeeNotApprovedReason = (
+  venue: BuilderFeeVenue,
+  adding?: readonly (ExchangeEnum | string)[],
+): string =>
   `${venue.name} builder fee not approved for this wallet. ` +
   `On the free plan Gainium is paid through ${venue.name} ` +
-  `builder fees (${builderFeeSummary(venue)}) instead of ` +
+  `builder fees (${builderFeeSummary(
+    venue,
+    venue.approvalPerMarket && adding?.length ? adding : undefined,
+  )}) instead of ` +
   `credits, so your main wallet has to approve Gainium as ` +
   `a builder before the account can be connected. ` +
   `${venue.howToApprove ?? TWO_PROMPT_APPROVAL} On a paid ` +

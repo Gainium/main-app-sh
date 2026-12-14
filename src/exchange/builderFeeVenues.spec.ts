@@ -155,6 +155,31 @@ describe('builder-fee venue registry', () => {
     }
   })
 
+  it('the Aster refusal names only the fees of the legs being added; HL always names both', () => {
+    const aster = builderFeeVenueOf(ExchangeEnum.aster)!
+    const fees = (adding?: ExchangeEnum[]) =>
+      /builder fees \(([^)]*)\)/.exec(
+        builderFeeNotApprovedReason(aster, adding),
+      )![1]
+    expect(fees([ExchangeEnum.asterUsdm])).to.equal('0.045% perps')
+    expect(fees([ExchangeEnum.aster])).to.equal('0.07% spot')
+    expect(fees([ExchangeEnum.asterUsdm, ExchangeEnum.aster])).to.equal(
+      '0.07% spot / 0.045% perps',
+    )
+    expect(fees()).to.equal('0.07% spot / 0.045% perps')
+    const hl = builderFeeVenueOf(ExchangeEnum.hyperliquid)!
+    const hlText = builderFeeNotApprovedReason(hl)
+    for (const adding of [
+      [ExchangeEnum.hyperliquid],
+      [ExchangeEnum.hyperliquidLinear],
+      [ExchangeEnum.hyperliquid, ExchangeEnum.hyperliquidLinear],
+    ]) {
+      expect(builderFeeNotApprovedReason(hl, adding), `${adding}`).to.equal(
+        hlText,
+      )
+    }
+  })
+
   it('Hyperliquid legs and fees are unchanged by Aster spot', () => {
     const hl = builderFeeVenueOf(ExchangeEnum.hyperliquid)!
     expect(hl.legs).to.deep.equal({
