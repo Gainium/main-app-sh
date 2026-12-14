@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.149.3] - 2026-12-14
+
+### Security
+
+- Bumped mongoose to 9.13 (MongoDB driver 7.9.1)
+
 ## [1.149.2] - 2026-12-13
 
 ### Added
