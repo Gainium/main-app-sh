@@ -36,6 +36,8 @@ type TrailSettings = {
   topPrice?: number | string | null
   lowPrice?: number | string | null
   futures?: boolean | null
+  coinm?: boolean | null
+  futuresStrategy?: string | null
   strategy?: string | null
   orderFixedIn?: string | null
   tpSl?: boolean | null
@@ -77,12 +79,16 @@ export const gridTrailingSettingsError = (
     return null
   const why = gridTrailingIneligible({
     futures: !!next.futures,
+    coinm: !!next.coinm,
     strategy: next.strategy ?? undefined,
     orderFixedIn: next.orderFixedIn ?? undefined,
   })
   if (why) return why
   const top = n(next.topPrice)
   const low = n(next.lowPrice)
+  if (next.futures) {
+    return futuresTrailingError(next, top, low)
+  }
   if (next.trailingUp === true) {
     const limit = n(next.trailingUpLimit)
     if (!isNaN(limit) && limit > 0 && limit <= top)
@@ -105,6 +111,49 @@ export const gridTrailingSettingsError = (
       if (!isNaN(sl) && floor < sl)
         return 'Trailing down limit must be at or above your stop loss price'
     }
+  }
+  return null
+}
+
+/**
+ * Spec 433 §4.4: on futures both limits are required, and they must stay
+ * inside the price stops. LONG and NEUTRAL grids keep take profit above
+ * (`tpTopPrice`) and stop loss below (`slLowPrice`); SHORT grids keep them
+ * the other way round in the same fields.
+ */
+const futuresTrailingError = (
+  next: TrailSettings,
+  top: number,
+  low: number,
+): string | null => {
+  const short = next.futuresStrategy === 'SHORT'
+  const tp =
+    next.tpSl && next.tpSlCondition === 'priceReached'
+      ? n(next.tpTopPrice)
+      : NaN
+  const sl =
+    next.sl && next.slCondition === 'priceReached' ? n(next.slLowPrice) : NaN
+  const above = short
+    ? { price: sl, name: 'stop loss' }
+    : { price: tp, name: 'take profit' }
+  const below = short
+    ? { price: tp, name: 'take profit' }
+    : { price: sl, name: 'stop loss' }
+  if (next.trailingUp === true) {
+    const limit = n(next.trailingUpLimit)
+    if (isNaN(limit) || limit <= 0)
+      return 'Set a trailing up limit: the highest price the grid may move to'
+    if (limit <= top) return 'Trailing up limit must be above the top price'
+    if (!isNaN(above.price) && above.price > 0 && limit > above.price)
+      return `Trailing up limit must be at or below your ${above.name} price`
+  }
+  if (next.trailingDown === true) {
+    const limit = n(next.trailingDownLimit)
+    if (isNaN(limit) || limit <= 0)
+      return 'Set a trailing down limit: the lowest price the grid may move to'
+    if (limit >= low) return 'Trailing down limit must be below the low price'
+    if (!isNaN(below.price) && below.price > 0 && limit < below.price)
+      return `Trailing down limit must be at or above your ${below.name} price`
   }
   return null
 }

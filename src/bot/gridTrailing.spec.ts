@@ -39,10 +39,16 @@ describe('spec 430 — settings rules', () => {
     ).to.equal(null)
   })
 
-  it('refuses futures, short and base-fixed grids', () => {
+  it('refuses COIN-M, spot short and base-fixed grids', () => {
     expect(
-      gridTrailingSettingsError({ ...grid, trailingUp: true, futures: true }),
-    ).to.match(/spot/)
+      gridTrailingSettingsError({
+        ...grid,
+        trailingUp: true,
+        trailingUpLimit: 120,
+        futures: true,
+        coinm: true,
+      }),
+    ).to.match(/COIN-M/)
     expect(
       gridTrailingSettingsError({
         ...grid,
@@ -243,5 +249,114 @@ describe('spec 430 — stored state validity', () => {
         st,
       ),
     ).to.equal(true)
+  })
+})
+
+describe('spec 433 — futures settings rules', () => {
+  const fut = {
+    ...grid,
+    futures: true,
+    futuresStrategy: 'LONG',
+    strategy: 'LONG',
+  }
+
+  it('allows linear futures grids of every strategy', () => {
+    for (const futuresStrategy of ['LONG', 'SHORT', 'NEUTRAL']) {
+      expect(
+        gridTrailingSettingsError({
+          ...fut,
+          futuresStrategy,
+          trailingUp: true,
+          trailingUpLimit: 120,
+          trailingDown: true,
+          trailingDownLimit: 90,
+        }),
+      ).to.equal(null)
+    }
+  })
+
+  it('requires both limits on the right side of the range', () => {
+    expect(
+      gridTrailingSettingsError({ ...fut, trailingUp: true }),
+    ).to.match(/Set a trailing up limit/)
+    expect(
+      gridTrailingSettingsError({
+        ...fut,
+        trailingUp: true,
+        trailingUpLimit: 105,
+      }),
+    ).to.match(/above the top/)
+    expect(
+      gridTrailingSettingsError({
+        ...fut,
+        trailingDown: true,
+        trailingDownLimit: 101,
+      }),
+    ).to.match(/below the low/)
+  })
+
+  it('keeps LONG limits inside take profit above and stop loss below', () => {
+    const stops = {
+      tpSl: true,
+      tpSlCondition: 'priceReached',
+      tpTopPrice: 115,
+      sl: true,
+      slCondition: 'priceReached',
+      slLowPrice: 95,
+    }
+    expect(
+      gridTrailingSettingsError({
+        ...fut,
+        ...stops,
+        trailingUp: true,
+        trailingUpLimit: 120,
+      }),
+    ).to.match(/take profit/)
+    expect(
+      gridTrailingSettingsError({
+        ...fut,
+        ...stops,
+        trailingDown: true,
+        trailingDownLimit: 90,
+      }),
+    ).to.match(/stop loss/)
+    expect(
+      gridTrailingSettingsError({
+        ...fut,
+        ...stops,
+        trailingUp: true,
+        trailingUpLimit: 115,
+        trailingDown: true,
+        trailingDownLimit: 95,
+      }),
+    ).to.equal(null)
+  })
+
+  it('reads SHORT stops the other way round', () => {
+    const stops = {
+      futuresStrategy: 'SHORT',
+      tpSl: true,
+      tpSlCondition: 'priceReached',
+      tpTopPrice: 95,
+      sl: true,
+      slCondition: 'priceReached',
+      slLowPrice: 115,
+    }
+    expect(
+      gridTrailingSettingsError({
+        ...fut,
+        ...stops,
+        trailingUp: true,
+        trailingUpLimit: 120,
+      }),
+    ).to.match(/stop loss/)
+    expect(
+      gridTrailingSettingsError({
+        ...fut,
+        ...stops,
+        trailingDown: true,
+        trailingDownLimit: 90,
+      }),
+    ).to.match(/take profit/)
   })
 })

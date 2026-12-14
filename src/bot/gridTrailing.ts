@@ -14,6 +14,8 @@ export {
   applyGridTrailingPlan,
   gridTrailingDownMaxExtra,
   gridTrailingIneligible,
+  gridTrailingIsShort,
+  gridTrailingStopLossAfter,
   gridTrailingOn,
   initGridTrailingState,
   planGridTrailing,

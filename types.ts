@@ -471,12 +471,14 @@ export type GridTrailingState = {
   originBudget: number
   levelQuote: number
   movesUp: number
+  /** Spec 433: futures down shifts (spot trailing down extends instead). */
+  movesDown?: number
   levelsAddedDown: number
   extraQuote: number
   lastMoveAt: number
   stopped: null | {
     dir: 'up' | 'down'
-    reason: 'limit' | 'minOrder' | 'balance'
+    reason: 'limit' | 'minOrder' | 'balance' | 'leverage'
     at: number
   }
   history: {

@@ -48,6 +48,7 @@ import {
   GRID_TRAILING_EVENT,
   applyGridTrailingPlan,
   gridTrailingOn,
+  gridTrailingStopLossAfter,
   gridTrailingStateValid,
   initGridTrailingState,
   planGridTrailing,
@@ -3776,7 +3777,7 @@ function createBotHelper<
       const s = d.settings
       const stop = async (
         dir: 'up' | 'down',
-        reason: 'limit' | 'minOrder' | 'balance',
+        reason: 'limit' | 'minOrder' | 'balance' | 'leverage',
         text: string,
       ) => {
         const already =
@@ -3824,6 +3825,19 @@ function createBotHelper<
           )
           return
         }
+      } else if (plan.kind === 'downShift') {
+        // Futures shift down (spec 433): the dropped level is the top one.
+        // Never cancel it while part filled.
+        const partial = this.getOrdersByStatusAndDealId({
+          status: 'PARTIALLY_FILLED',
+        }).some(
+          (o) =>
+            +o.price >
+            plan.newTop * (1 + +(s.sellDisplacement ?? 0)) * (1 + 1e-9),
+        )
+        if (partial) {
+          return
+        }
       } else {
         const balances = await this.getBalancesFromExchange()
         if (balances && balances.status === StatusEnum.ok && balances.data) {
@@ -3839,6 +3853,9 @@ function createBotHelper<
           }
         }
       }
+      // Spec 433 §4.4: on futures a one-direction move carries the price stop
+      // loss with it. Computed on the settings before the move.
+      const slAfter = gridTrailingStopLossAfter(s, plan)
       const applied = applyGridTrailingPlan(s, state, plan, now)
       const ch = applied.settings
       const next = {
@@ -3865,7 +3882,12 @@ function createBotHelper<
                 ...current.slice(1).map((g) => g.price),
                 level(next.topPrice),
               ]
-            : [level(next.lowPrice), ...current.map((g) => g.price)]
+            : plan.kind === 'downShift'
+              ? [
+                  level(next.lowPrice),
+                  ...current.slice(0, -1).map((g) => g.price),
+                ]
+              : [level(next.lowPrice), ...current.map((g) => g.price)]
           : null
       const grids: InitialGrid[] | null = shifted
         ? shifted.map((price, number) => ({
@@ -3887,7 +3909,13 @@ function createBotHelper<
       const before = `${px(s.lowPrice)}–${px(s.topPrice)}`
       // Synchronous from here to limitOrders: a fill's limitOrders must never
       // see the new range with the old level list.
-      this.data.settings = { ...this.data.settings, ...next }
+      const slBefore = s.slLowPrice
+      const slNext = slAfter !== null ? px(slAfter) : null
+      this.data.settings = {
+        ...this.data.settings,
+        ...next,
+        ...(slNext !== null ? { slLowPrice: slNext } : {}),
+      }
       this.initialGrid = grids
       this.data.gridTrailing = applied.state
       const set: Record<string, unknown> = {
@@ -3896,6 +3924,9 @@ function createBotHelper<
         'settings.levels': next.levels,
         'settings.budget': next.budget,
         gridTrailing: applied.state,
+      }
+      if (slNext !== null) {
+        set['settings.slLowPrice'] = slNext
       }
       if (plan.kind === 'down' && this.data.initialBalances) {
         // New capital, not profit (spec 430 §5.4).
@@ -3917,11 +3948,28 @@ function createBotHelper<
       this.gridTrailingEvent(
         plan.kind === 'up'
           ? `Grid moved up: ${before} → ${after} (move ${applied.state.movesUp})`
-          : `Grid extended down: buy level added at ${px(grids[0].price.buy)}, extra funds ${this.math.round(plan.addedQuote, 2)} ${quoteAsset} (${applied.state.levelsAddedDown} level${applied.state.levelsAddedDown === 1 ? '' : 's'} below start: ${this.math.round(applied.state.extraQuote, 2)} ${quoteAsset})`,
+          : plan.kind === 'downShift'
+            ? `Grid moved down: ${before} → ${after} (move ${applied.state.movesDown ?? 0})`
+            : `Grid extended down: buy level added at ${px(grids[0].price.buy)}, extra funds ${this.math.round(plan.addedQuote, 2)} ${quoteAsset} (${applied.state.levelsAddedDown} level${applied.state.levelsAddedDown === 1 ? '' : 's'} below start: ${this.math.round(applied.state.extraQuote, 2)} ${quoteAsset})`,
       )
+      if (slNext !== null) {
+        this.gridTrailingEvent(
+          `Stop loss moved with the grid: ${px(slBefore ?? 0)} → ${slNext}`,
+        )
+      }
       this.handleLog(
         `Grid trailing ${plan.kind}: ${before} -> ${after}, levels ${next.levels}`,
       )
+      if (plan.kind === 'downShift') {
+        // Price is below the new low, so every level sits above it: the new
+        // lowest level is the gap and every other level is a sell.
+        await this.limitOrders(
+          this.botId,
+          OrderSideEnum.sell,
+          grids[0].price.buy,
+        )
+        return
+      }
       const gap =
         plan.kind === 'up'
           ? grids[grids.length - 1].price.buy
