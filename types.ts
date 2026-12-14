@@ -2887,6 +2887,12 @@ export type ExchangeHlAgent = {
   /** Last ladder rung sent, in days before expiry (negative = after). */
   noticeStage?: number | null
   lastNoticeAt?: number
+  /**
+   * Why an `unknown` reading could not be read, when that is not about the
+   * account: `route-missing` = the exchange connector has no agent route yet.
+   * Absent on every other reading.
+   */
+  unknownReason?: 'route-missing' | null
 }
 
 export interface FavoritePairsSchema extends SchemaI {

@@ -91,6 +91,18 @@ export const isBuilderFeeExchange = (
 ): boolean => builderFeeVenueOf(exchange) !== null
 
 /**
+ * Does a client built for this connection have to carry our builder code?
+ * Only a live builder-fee leg the user connected for unlimited trading
+ * (`affiliate`); paper twins are never legs. Every place that builds an
+ * exchange client to place an order passes this as `shouldCheckAffiliate`,
+ * or that order goes out without the fee the connection pays us with.
+ */
+export const carriesBuilderCode = (e: {
+  provider?: ExchangeEnum | string | null
+  affiliate?: boolean | null
+}): boolean => !!e.affiliate && isBuilderFeeExchange(e.provider)
+
+/**
  * The `brokercodes` row an exchange's code is read from: the venue's shared
  * row for a builder-fee leg, the exchange's own id for everything else.
  */

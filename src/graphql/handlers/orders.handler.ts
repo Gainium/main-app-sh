@@ -25,6 +25,7 @@ import {
   dcaDealsDb,
   comboDealsDb,
 } from '../../db/dbInit'
+import { carriesBuilderCode } from '../../exchange/builderFeeVenues'
 import { getFuturePositionId } from '../../exchange/helpers'
 import { isFutures, isPaper } from '../../utils'
 import { MathHelper } from '../../utils/math'
@@ -636,6 +637,10 @@ export const placeOrderOnExchange = async (
     exchange.keysType,
     exchange.okxSource,
     exchange.bybitHost,
+    undefined,
+    // A close from the Positions page on a free builder-fee connection pays
+    // the builder fee like the bot's own orders do.
+    carriesBuilderCode(exchange),
   )
   const result = await exchangeInstance.openOrder(order)
   return result
