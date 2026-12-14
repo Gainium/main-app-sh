@@ -24,6 +24,7 @@ import {
   COMBO_FORM_DEFAULTS,
 } from './botDefaults'
 import { GRID_EXCLUDED_FIELDS } from './validators/bots/config'
+import { validateCreateGridBotInputSchema } from './validators/schema'
 
 /**
  * Verbatim field shape of a live production grid bot (paperBinanceUsdm,
@@ -77,6 +78,10 @@ const PROD_GRID_BOT = {
     tpSlLimit: false,
     feeOrder: true,
     skipBalanceCheck: false,
+    trailingUp: false,
+    trailingUpLimit: null,
+    trailingDown: false,
+    trailingDownLimit: null,
   },
   symbol: {
     symbol: 'MARSCOINUSDT',
@@ -534,5 +539,42 @@ describe('spec 062 — bots.dca / bots.combo / deals.dca field presets', () => {
         .filter((k) => !declared.has(k))
       expect(unknown).to.deep.equal([])
     })
+  })
+})
+
+describe('spec 430 — POST /api/v2/bots/grid accepts the trailing settings', () => {
+  // The create endpoint merges the body over GRID_FORM_DEFAULTS and answers
+  // any key the defaults do not declare with `Unexpected field`, so a limit
+  // missing from the defaults can never be set through API v2.
+  const body = {
+    pair: 'BTC_USDT',
+    topPrice: '50000',
+    lowPrice: '40000',
+    levels: 10,
+    budget: '1000',
+    exchangeUUID: 'x',
+  }
+  const validate = (extra: Record<string, unknown>) => {
+    const raw = { ...body, ...extra }
+    return validateCreateGridBotInputSchema(
+      { ...GRID_FORM_DEFAULTS, ...raw } as any,
+      raw as any,
+    ).errors
+  }
+
+  it('a bot without trailing still validates (defaults stay unset)', () => {
+    expect(validate({})).to.deep.equal([])
+  })
+
+  it('takes a trailing up limit', () => {
+    expect(
+      validate({ trailingUp: true, trailingUpLimit: '60000' }),
+    ).to.deep.equal([])
+  })
+
+  it('takes a trailing down limit', () => {
+    expect(
+      validate({ trailingDown: true, trailingDownLimit: '30000' }),
+    ).to.deep.equal([])
   })
 })
