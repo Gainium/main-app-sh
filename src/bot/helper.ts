@@ -3692,7 +3692,16 @@ function createBotHelper<
 
     protected override gridTrailingPin(): number {
       const st = this.currentGridTrailing()
-      return st && gridTrailingOn(this.data!.settings) ? st.levelQuote : 0
+      return st && !st.levelBase && gridTrailingOn(this.data!.settings)
+        ? st.levelQuote
+        : 0
+    }
+
+    protected override gridTrailingBasePin(): number {
+      const st = this.currentGridTrailing()
+      return st?.levelBase && gridTrailingOn(this.data!.settings)
+        ? st.levelBase
+        : 0
     }
 
     private gridTrailingEvent(description: string) {
@@ -3742,10 +3751,16 @@ function createBotHelper<
       try {
         let state = this.currentGridTrailing()
         if (!state) {
-          if (!(this.lastGridQuoteAmount > 0)) {
+          // Futures levels are sized in base (spec 433): pin the base
+          // quantity; levelQuote is its value at the start, for reference.
+          const levelBase = d.settings.futures ? this.lastGridBaseAmount : 0
+          const levelQuote = d.settings.futures
+            ? levelBase * msg.price
+            : this.lastGridQuoteAmount
+          if (!(levelQuote > 0)) {
             return
           }
-          state = initGridTrailingState(d.settings, this.lastGridQuoteAmount)
+          state = initGridTrailingState(d.settings, levelQuote, levelBase)
           await this.saveGridTrailing(state)
         }
         const now = Date.now()
@@ -3816,8 +3831,11 @@ function createBotHelper<
         if (partial) {
           return
         }
-        const qty = state.levelQuote / plan.placePrice
-        if (qty < (ed.baseAsset.minAmount ?? 0)) {
+        const qty = state.levelBase || state.levelQuote / plan.placePrice
+        if (
+          qty < (ed.baseAsset.minAmount ?? 0) ||
+          qty * plan.placePrice < (ed.quoteAsset.minAmount ?? 0)
+        ) {
           await stop(
             'up',
             'minOrder',
@@ -3836,6 +3854,17 @@ function createBotHelper<
             plan.newTop * (1 + +(s.sellDisplacement ?? 0)) * (1 + 1e-9),
         )
         if (partial) {
+          return
+        }
+        // A base-sized level is worth less lower down: stop before the venue
+        // would refuse it for its minimum value.
+        const qty = state.levelBase ?? 0
+        if (qty > 0 && qty * plan.newLow < (ed.quoteAsset.minAmount ?? 0)) {
+          await stop(
+            'down',
+            'minOrder',
+            'Trailing down stopped: the order size is below the exchange minimum',
+          )
           return
         }
       } else {

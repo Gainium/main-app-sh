@@ -260,11 +260,12 @@ describe('spec 433 — futures settings rules', () => {
     strategy: 'LONG',
   }
 
-  it('allows linear futures grids of every strategy', () => {
+  it('allows linear futures grids of every strategy, sized in base', () => {
     for (const futuresStrategy of ['LONG', 'SHORT', 'NEUTRAL']) {
       expect(
         gridTrailingSettingsError({
           ...fut,
+          orderFixedIn: 'base',
           futuresStrategy,
           trailingUp: true,
           trailingUpLimit: 120,

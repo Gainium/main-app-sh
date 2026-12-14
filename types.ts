@@ -470,6 +470,8 @@ export type GridTrailingState = {
   originLevels: number
   originBudget: number
   levelQuote: number
+  /** Spec 433: futures levels keep this base quantity while trailing. */
+  levelBase?: number
   movesUp: number
   /** Spec 433: futures down shifts (spot trailing down extends instead). */
   movesDown?: number

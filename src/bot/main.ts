@@ -1293,6 +1293,14 @@ class MainBot<T extends IMainBot> {
   protected gridTrailingPin(): number {
     return 0
   }
+
+  /** Spec 433: base quantity of one level from the last futures sizing. */
+  lastGridBaseAmount = 0
+
+  /** Spec 433: the pinned per-level base of a trailing futures grid, or 0. */
+  protected gridTrailingBasePin(): number {
+    return 0
+  }
   /** When the current restart-time order check started probing the exchange.
    *  `0` = no budget running, so every non-restart path is unaffected. */
   private restartProbeStartedAt = 0
@@ -15028,6 +15036,14 @@ class MainBot<T extends IMainBot> {
                 true,
               )
             }
+            // Spec 433: a trailing futures grid keeps every level at the base
+            // quantity it had when trailing started; re-sizing from the moved
+            // range would change every order and re-place the whole book.
+            const basePin = this.gridTrailingBasePin()
+            if (basePin > 0) {
+              baseAmount = basePin
+            }
+            this.lastGridBaseAmount = baseAmount
           }
         }
         if (this.coinm && !this.isBitget) {

@@ -3597,6 +3597,7 @@ export const BotSchema = /* GraphQL */ `
     originLevels: Float
     originBudget: Float
     levelQuote: Float
+    levelBase: Float
     movesUp: Float
     movesDown: Float
     levelsAddedDown: Float
