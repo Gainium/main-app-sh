@@ -1338,6 +1338,8 @@ class MainBot<T extends IMainBot> {
   lockProcessQueueMethod: boolean
   /** Order queue to process */
   orderQueue: ExecutionReport[] = []
+  /** When the order queue last took a report (spec 433: trailing waits). */
+  lastOrderQueueAt = 0
   /** Timeout for limit reposition */
   orderLimitRepositionTimeout = 10000
   /** Timeout for enter Market */
@@ -9767,6 +9769,7 @@ class MainBot<T extends IMainBot> {
         )
       }
       this.lockProcessQueueMethod = true
+      this.lastOrderQueueAt = Date.now()
       const msg = this.orderQueue[0]
       const ed = await this.getExchangeInfo(msg.symbol)
       const orderId = this.getOrderStatus(msg)

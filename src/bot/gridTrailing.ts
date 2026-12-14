@@ -22,6 +22,9 @@ export {
   type GridTrailingPlan,
 } from '@gainium/backtester/dist/helper/gridTrailing'
 
+/** A move waits this long after its trigger and after the last order report. */
+export const GRID_TRAILING_SETTLE_MS = 5_000
+
 /** The botevents `event` of every trailing move or stop. */
 export const GRID_TRAILING_EVENT = 'Grid trailing'
 

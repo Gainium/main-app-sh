@@ -46,6 +46,7 @@ import {
 import { marketClosedLevelKey } from './marketClosedRetry'
 import {
   GRID_TRAILING_EVENT,
+  GRID_TRAILING_SETTLE_MS,
   applyGridTrailingPlan,
   gridTrailingOn,
   gridTrailingStopLossAfter,
@@ -3678,6 +3679,8 @@ function createBotHelper<
 
     /** Spec 430: a running move, so ticks never start a second one. */
     private gridTrailingBusy = false
+    /** The move a tick first wanted, and when; applied once it has held. */
+    private gridTrailingArmed: { key: string; at: number } | null = null
 
     /** Spec 430: the stored trailing state, when it still describes the range. */
     private currentGridTrailing(): GridTrailingState | null {
@@ -3770,9 +3773,32 @@ function createBotHelper<
           price: msg.price,
           now,
         })
-        if (plan.kind !== 'none') {
-          await this.applyGridTrailing(plan, state, now)
+        if (plan.kind === 'none') {
+          this.gridTrailingArmed = null
+          return
         }
+        // A price that crosses the trigger usually crosses levels too, and the
+        // venue reports those fills a moment after the price. A move made
+        // before they are processed lets a late fill re-place the levels it
+        // passed on the moved list, above (or below) the market, where they
+        // fill at once. Apply a move only once the trigger has held and the
+        // order queue has been quiet for a few seconds (spec 433).
+        const key =
+          plan.kind === 'stop' ? `stop-${plan.dir}` : `${plan.kind}-${plan.newLow}`
+        if (this.gridTrailingArmed?.key !== key) {
+          this.gridTrailingArmed = { key, at: now }
+        }
+        if (
+          plan.kind !== 'stop' &&
+          (now - this.gridTrailingArmed.at < GRID_TRAILING_SETTLE_MS ||
+            this.orderQueue.length > 0 ||
+            this.lockProcessQueueMethod ||
+            now - this.lastOrderQueueAt < GRID_TRAILING_SETTLE_MS)
+        ) {
+          return
+        }
+        this.gridTrailingArmed = null
+        await this.applyGridTrailing(plan, state, now)
       } catch (e) {
         this.handleWarn(`Grid trailing: ${(e as Error)?.message ?? e}`)
       } finally {
