@@ -7,6 +7,7 @@ import {
   listCoinLists,
   updateCoinList,
 } from '../coinLists/coinLists'
+import { selfHostedAsterRefusal } from '../exchange/asterAccess'
 import { applyPairSourceToInput } from '../coinLists/pairSource'
 import {
   getUserDashboards,
@@ -6913,6 +6914,12 @@ const resolvers = <
             reason: `Exchange ${provider} is disabled by host configuration`,
             data: null,
           }
+        }
+        // Aster opens on the cloud first: refused here, before anything is
+        // verified or written. Existing connections are never asked.
+        const asterRefusal = selfHostedAsterRefusal(provider)
+        if (asterRefusal) {
+          return { status: StatusEnum.notok, reason: asterRefusal, data: null }
         }
         const user = await findUser(token)
         if (user.status === StatusEnum.notok) {
