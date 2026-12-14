@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.153.0] - 2026-12-14
+
+### Added
+
+- Aster: an order refused because the builder wallet is not ready tells the user it is a temporary problem on Gainium's side (no re-approval asked), keeps the account back-off, and does not count toward the order's give-up
+- Aster USDⓈ-M perpetuals (live and paper): exchange ids, builder-fee venue at 0.045%, refusal classification, fees paid in ASTER, and an API-wallet reading on each connection
+- Manual orders (closing a position from the Positions page) on a builder-fee connection now carry the builder code like the bot's own orders
+- Binance's "isolated margin under the Multi-Assets mode" refusal (-4168) is now classified as a futures-margin setting, not an unknown error
+- Aster spot (live and paper): exchange ids, a spot leg of the Aster builder-fee venue at 0.07% (0.01% on testnet) on the same builder code, "Spot & Futures" connections, kline chunk size and intervals, and ASTER fees priced on the spot market
+
+### Changed
+
+- Aster connections cannot be added on self-hosted yet
+- Builder-fee venues (which exchanges carry a builder code, which broker-code row holds it, the fee per leg) now come from one registry instead of being named in each place; behaviour is unchanged
+
 ## [1.152.1] - 2026-12-14
 
 ### Fixed
