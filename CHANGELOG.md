@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.150.4] - 2026-12-14
+
+### Fixed
+
+- API v2 grid bot create accepts the trailing up and trailing down limits instead of rejecting them as unexpected fields
+
 ## [1.150.3] - 2026-12-14
 
 ### Fixed
