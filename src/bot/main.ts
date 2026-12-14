@@ -64,6 +64,7 @@ import {
   lateFillFeeFields,
   observedFeeOf,
   streamFeeFields,
+  withStreamBuilderFee,
 } from './orderFee'
 import { isFillEvidenceFree, statesQuantity } from './fillEvidence'
 import { marketReference, placementStampsOf } from './orderSlippage'
@@ -84,7 +85,10 @@ import {
 } from './remainderFill'
 import { bitgetSpotMarketBuyQty } from './bitgetMarketBuyAmount'
 import { statsAfterReset } from './dca/botStatsReset'
-import { isBuilderFeeExchange } from '../exchange/builderFeeVenues'
+import {
+  builderFeeVenueOf,
+  isBuilderFeeExchange,
+} from '../exchange/builderFeeVenues'
 import ExchangeChooser from '../exchange/exchangeChooser'
 import { withExchangeCaller } from '../exchange/requestContext'
 import Exchange from '../exchange'
@@ -1530,6 +1534,12 @@ class MainBot<T extends IMainBot> {
   currentMethods: Map<string, Omit<LastMethod, 'end'>> = new Map()
   reloadTimer: NodeJS.Timeout | null = null
   zeroFee = false
+  /**
+   * The builder fee rate this bot's Aster orders carry (a fraction), 0 when
+   * the connection pays none. Aster's user stream leaves it out of each
+   * trade's commission, so the stream path adds it back.
+   */
+  asterStreamBuilderFeeRate = 0
   constructor(botId: string, _exchange: ExchangeEnum, log = true) {
     this.pushLogs = this.pushLogs.bind(this)
     this.startMethod = this.startMethod.bind(this)
@@ -4654,6 +4664,14 @@ class MainBot<T extends IMainBot> {
         subaccount,
         shouldCheckAffiliate,
       )
+      const asterLeg =
+        this.data.exchange === ExchangeEnum.aster ||
+        this.data.exchange === ExchangeEnum.asterUsdm
+      const leg = builderFeeVenueOf(this.data.exchange)?.legs[
+        this.data.exchange as ExchangeEnum
+      ]
+      this.asterStreamBuilderFeeRate =
+        asterLeg && shouldCheckAffiliate && leg ? leg.feeTenthBp / 100_000 : 0
       this.exchange?.setRequestContext({
         userId: this.userId,
         botId: this.botId,
@@ -9203,7 +9221,18 @@ class MainBot<T extends IMainBot> {
     // Accumulated, not assigned: the stream reports per TRADE, so a partially
     // filled order arrives in slices. `accrueStreamFee` keeps that idempotent
     // against a replayed report via the trade-id high-water mark.
-    Object.assign(order, accrueStreamFee(order, msg))
+    Object.assign(
+      order,
+      accrueStreamFee(order, {
+        ...msg,
+        commission: withStreamBuilderFee(
+          msg,
+          this.asterStreamBuilderFeeRate,
+          order.baseAsset,
+          order.quoteAsset,
+        ),
+      }),
+    )
     // Every other venue (`websocket-connector-sh` spec 003), plus paper
     // trading's `feeSide` (spec 019): already order-level running totals by
     // the time they reach here — ASSIGNED, not accumulated, unlike

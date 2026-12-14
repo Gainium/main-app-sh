@@ -283,6 +283,59 @@ export function accrueStreamFee(
 }
 
 /**
+ * Aster's user stream reports a trade's commission WITHOUT the builder fee:
+ * `n` is the venue's own fee only, while the trade history (and the REST
+ * trade list) shows the builder fee folded in. A free connection's fills
+ * would otherwise book a cost below what the account paid: a maker fill
+ * (venue fee 0) as no fee at all.
+ *
+ * Returns the report's commission with this trade's builder fee added, in
+ * the commission's own asset. The builder fee is charged in the same asset as
+ * the venue fee, so it is `rate * qty` when that asset is the pair's base and
+ * `rate * qty * price` when it is the quote. Any other asset (fee burn in
+ * ASTER) is left as reported: converting it needs a rate we do not have, and
+ * that order already falls back to the estimate.
+ */
+export function withStreamBuilderFee(
+  msg: {
+    commission?: string | number
+    commissionAsset?: string | null
+    lastTradeQuantity?: string | number
+    priceLastTrade?: string | number
+  },
+  builderFeeRate: number,
+  baseAsset: string | undefined,
+  quoteAsset: string | undefined,
+): string | number | undefined {
+  const reported = msg?.commission
+  if (!(builderFeeRate > 0)) {
+    return reported
+  }
+  const qty = Number(msg?.lastTradeQuantity)
+  const price = Number(msg?.priceLastTrade)
+  if (!(qty > 0) || !(price > 0)) {
+    return reported
+  }
+  const asset = `${msg?.commissionAsset ?? ''}`.trim().toUpperCase()
+  if (!asset) {
+    return reported
+  }
+  let builder: number
+  if (asset === `${baseAsset ?? ''}`.toUpperCase()) {
+    builder = builderFeeRate * qty
+  } else if (asset === `${quoteAsset ?? ''}`.toUpperCase()) {
+    builder = builderFeeRate * qty * price
+  } else {
+    return reported
+  }
+  const venue = Number(reported ?? 0)
+  if (!Number.isFinite(venue)) {
+    return reported
+  }
+  return `${venue + builder}`
+}
+
+/**
  * The venues whose placement answer lists per-trade `fills[]` under the SAME
  * trade ids the user stream reports as `executionReport.t` — Binance spot's
  * FULL response. Only there can an answer's fills and the stream's reports be
