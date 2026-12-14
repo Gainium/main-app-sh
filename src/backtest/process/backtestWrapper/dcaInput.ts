@@ -18,7 +18,6 @@ export const dcaBacktesterInput = (
   prices: Prices,
   symbols: Symbols[],
 ): DCABacktestingInput =>
-  // @ts-expect-error the backtester enum does not list aster (spot) yet; remove with its bump
   ({
     ...data,
     prices,

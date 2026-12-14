@@ -100,7 +100,6 @@ class BacktestWrapper {
   private async loadPrices(): Promise<Prices> {
     const prices = await this.exchange.getAllPrices()
     const exchange = this.data.data.exchange
-    // @ts-expect-error the backtester enum does not list aster (spot) yet; remove with its bump
     return (prices.data ?? []).map((p) => ({
       price: p.price,
       symbol: p.pair,
@@ -120,7 +119,6 @@ class BacktestWrapper {
       {},
       true,
     )
-    // @ts-expect-error the backtester enum does not list aster (spot) yet; remove with its bump
     return symbols.data?.result ?? []
   }
 
@@ -616,8 +614,7 @@ class BacktestWrapper {
               this.handleBacktestLog,
             )
           : this.data.type === BotType.grid
-            ? // @ts-expect-error the backtester enum does not list aster (spot) yet; remove with its bump
-              new GridBacktester({ ...this.data.data, prices, symbols: s })
+            ? new GridBacktester({ ...this.data.data, prices, symbols: s })
             : null
       if (instance) {
         this.handleLog('Instance created', 'debug')

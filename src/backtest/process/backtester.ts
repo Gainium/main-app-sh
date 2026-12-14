@@ -218,7 +218,6 @@ class Backtester<T extends UserSchema> {
       return {
         ...prices,
         data: [
-          // @ts-expect-error the backtester enum does not list aster (spot) yet; remove with its bump
           ...prices.data.map((p) => ({
             symbol: p.pair,
             price: p.price,
@@ -227,7 +226,6 @@ class Backtester<T extends UserSchema> {
           {
             symbol: 'USDTZUSD',
             price: usdRequest.data.result.usdRate,
-            // @ts-expect-error the backtester enum does not list aster (spot) yet; remove with its bump
             exchange: 'all',
           },
         ],
@@ -374,7 +372,6 @@ class Backtester<T extends UserSchema> {
     }
     const now = +new Date()
     const backtester = new DCABacktesting({
-      // @ts-expect-error the backtester enum does not list aster (spot) yet; remove with its bump
       settings: {
         ...settings,
         type: backtesterDcaType(settings.type),
@@ -384,10 +381,8 @@ class Backtester<T extends UserSchema> {
             : 'closed',
       },
       userFee: fee.data.result.maker,
-      // @ts-expect-error the backtester enum does not list aster (spot) yet; remove with its bump
       symbols: pair.data.result,
       prices: prices.data,
-      // @ts-expect-error the backtester enum does not list aster (spot) yet; remove with its bump
       exchange,
       interval: this.range?.interval ?? ExchangeIntervals.oneM,
       from: this.range?.from ?? now - 30 * 24 * 60 * 60 * 1000,
@@ -471,7 +466,6 @@ class Backtester<T extends UserSchema> {
     }
     const now = +new Date()
     const backtester = new DCABacktesting({
-      // @ts-expect-error the backtester enum does not list aster (spot) yet; remove with its bump
       settings: {
         ...settings,
         type: backtesterDcaType(settings.type),
@@ -481,10 +475,8 @@ class Backtester<T extends UserSchema> {
             : 'closed',
       },
       userFee: fee.data.result.maker,
-      // @ts-expect-error the backtester enum does not list aster (spot) yet; remove with its bump
       symbols: pair.data.result,
       prices: prices.data,
-      // @ts-expect-error the backtester enum does not list aster (spot) yet; remove with its bump
       exchange,
       interval: this.range?.interval ?? ExchangeIntervals.oneM,
       from: this.range?.from ?? now - 30 * 24 * 60 * 60 * 1000,
@@ -577,10 +569,8 @@ class Backtester<T extends UserSchema> {
         sellDisplacement: settings.sellDisplacement * 100,
       },
       userFee: fee.data.result.maker,
-      // @ts-expect-error the backtester enum does not list aster (spot) yet; remove with its bump
       symbols: pair.data.result,
       prices: prices.data,
-      // @ts-expect-error the backtester enum does not list aster (spot) yet; remove with its bump
       exchange,
       interval: this.range?.interval ?? ExchangeIntervals.oneM,
       from: this.range?.from ?? now - 30 * 24 * 60 * 60 * 1000,
