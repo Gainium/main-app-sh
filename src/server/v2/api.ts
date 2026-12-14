@@ -4771,7 +4771,6 @@ const v2API = <R extends UserSchema = UserSchema>(
           type: BotType.dca,
           data: {
             ...payload.data,
-            // @ts-expect-error the backtester enum does not list asterUsdm yet; remove with its bump
             settings: {
               ...(settings as DCABotSettings),
               type: backtesterDcaType(settings.type),
@@ -4797,7 +4796,6 @@ const v2API = <R extends UserSchema = UserSchema>(
           type: BotType.combo,
           data: {
             ...payload.data,
-            // @ts-expect-error the backtester enum does not list asterUsdm yet; remove with its bump
             settings: {
               ...(settings as ComboBotSettings),
               type: backtesterDcaType(settings.type),
