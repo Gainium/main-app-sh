@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.150.1] - 2026-12-14
+
+### Changed
+
+- API process no longer logs every user-stream info message at debug level
+
 ## [1.150.0] - 2026-12-14
 
 ### Added
