@@ -300,6 +300,7 @@ describe('spec 139 §8 — a server-side backtest simulates single position', ()
   const HOUR = 3600e3
   const FROM = Date.UTC(2026, 0, 1)
   const PAIR = 'AAA_USDT'
+  // @ts-expect-error the backtester enum does not list asterUsdm yet; remove with its bump
   const symbol: Symbols = {
     pair: PAIR,
     exchange: ExchangeEnum.binance,

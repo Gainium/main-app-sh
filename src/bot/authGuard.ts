@@ -86,6 +86,13 @@ export const AUTH_FAILURE_SIGNATURES = [
   // and third-party clients as the one wording for both "not approved" and
   // "fee above the approved cap".
   'builder fee has not been approved',
+  // Aster answers every signed call with `-1000 No agent found` once the agent
+  // (API wallet) has expired, was removed, or was replaced by a new agent of
+  // the same name. The connector rewrites it to an "Invalid API-key: …" text
+  // already matched above; the bare venue wording is listed for any path that
+  // passes it through. Aster's builder-fee refusals (-5025 / -5026) reach us
+  // worded as "builder fee has not been approved", matched above.
+  'no agent found',
 ]
 
 /** Does this exchange rejection describe a dead credential? */

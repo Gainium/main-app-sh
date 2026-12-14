@@ -49,6 +49,10 @@ export const FEE_TOKEN_VENUES: Readonly<Record<string, string>> = {
   bitgetUsdm: 'bitget',
   kucoin: 'kucoin',
   kucoinLinear: 'kucoin',
+  // Aster lets an account pay perps fees in ASTER. Aster has no spot market
+  // we read, so its own ASTERUSDT perpetual prices the token: the closest
+  // market to the fill and the one the venue itself quotes.
+  asterUsdm: 'asterUsdm',
 }
 
 export const feePriceVenueOf = (exchange?: string | null): string | null =>

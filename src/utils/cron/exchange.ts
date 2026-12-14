@@ -66,6 +66,8 @@ const providers = [
   ExchangeEnum.paperKraken,
   ExchangeEnum.krakenUsdm,
   ExchangeEnum.paperKrakenUsdm,
+  ExchangeEnum.asterUsdm,
+  ExchangeEnum.paperAsterUsdm,
 ]
 
 export const updateExchangeInfo = async (ec = ExchangeChooser) => {

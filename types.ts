@@ -144,6 +144,8 @@ export enum ExchangeEnum {
   paperKraken = 'paperKraken',
   paperKrakenUsdm = 'paperKrakenUsdm',
   paperKrakenCoinm = 'paperKrakenCoinm',
+  asterUsdm = 'asterUsdm',
+  paperAsterUsdm = 'paperAsterUsdm',
 }
 
 export enum BinanceFutures {
@@ -2837,6 +2839,12 @@ export type ExchangeInUser = {
    */
   hlAgent?: ExchangeHlAgent
   /**
+   * Agent-wallet venues other than Hyperliquid (Aster): the same reading as
+   * `hlAgent`, kept venue-agnostic. Absent until the cloud expiry sync or a
+   * credential change reads it.
+   */
+  agent?: ExchangeHlAgent
+  /**
    * Builder-fee venues only (`unlimitedTradingExchanges` = 'builderFee'):
    * whether the wallet's approval still covers our builder fee. Absent until
    * the cloud re-check reads it.
@@ -5199,6 +5207,13 @@ export type AccountFill = {
   source?: string
   /** Fee paid on the fill in the quote coin, positive, where the venue says. */
   fee?: string
+  /**
+   * Fee as the venue charged it, positive, in `feeAsset`, where that is not
+   * the quote coin and so `fee` is absent (Aster charges in ASTER when the
+   * account pays fees with it). A caller pricing it converts it itself.
+   */
+  feeCharged?: string
+  feeAsset?: string
   /** Profit the venue booked on this fill, in the margin coin (Binance futures). */
   realizedPnl?: string
 }

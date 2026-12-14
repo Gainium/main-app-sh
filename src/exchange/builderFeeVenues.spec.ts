@@ -23,6 +23,7 @@ describe('builder-fee venue registry', () => {
     expect(builderFeeExchangeList).to.deep.equal([
       ExchangeEnum.hyperliquid,
       ExchangeEnum.hyperliquidLinear,
+      ExchangeEnum.asterUsdm,
     ])
     const hl = builderFeeVenueOf(ExchangeEnum.hyperliquidLinear)
     expect(hl?.name).to.equal('Hyperliquid')
@@ -47,6 +48,7 @@ describe('builder-fee venue registry', () => {
     for (const e of [
       ExchangeEnum.paperHyperliquid,
       ExchangeEnum.paperHyperliquidLinear,
+      ExchangeEnum.paperAsterUsdm,
       ExchangeEnum.binance,
       ExchangeEnum.bybitUsdm,
       undefined,
@@ -104,5 +106,32 @@ describe('builder-fee venue registry', () => {
     ).to.equal(
       'Hyperliquid builder fee not approved for this wallet. On the free plan Gainium is paid through Hyperliquid builder fees (0.07% spot / 0.045% perps) instead of credits, so your main wallet has to approve Gainium as a builder before the account can be connected. Reconnect with "Free (approve builder fees)" and confirm BOTH wallet prompts — the agent wallet and the builder fee. If your wallet only prompted once, the builder-fee approval did not go through. On a paid plan you can connect with "Regular" instead.',
     )
+  })
+
+  it('Aster is a builder-fee venue: one perps leg at 0.045%, its own broker-code row', () => {
+    const aster = builderFeeVenueOf(ExchangeEnum.asterUsdm)
+    expect(aster?.name).to.equal('Aster')
+    expect(aster?.brokerCodeExchange).to.equal(ExchangeEnum.asterUsdm)
+    expect(aster?.legs).to.deep.equal({
+      [ExchangeEnum.asterUsdm]: { market: 'perps', feeTenthBp: 45 },
+    })
+    expect(builderFeeSummary(aster!)).to.equal('0.045% perps')
+    expect(brokerCodeExchangeOf(ExchangeEnum.asterUsdm)).to.equal(
+      ExchangeEnum.asterUsdm,
+    )
+    expect(brokerCodeExchangeOf(ExchangeEnum.paperAsterUsdm)).to.equal(
+      ExchangeEnum.paperAsterUsdm,
+    )
+  })
+
+  it('the Aster refusal describes its single wallet prompt, not two', () => {
+    const text = builderFeeNotApprovedReason(
+      builderFeeVenueOf(ExchangeEnum.asterUsdm)!,
+    )
+    expect(text).to.match(/^Aster builder fee not approved for this wallet\./)
+    expect(text).to.contain('Aster builder fees (0.045% perps)')
+    expect(text).to.contain('one signature approves the API wallet')
+    expect(text).to.not.contain('BOTH wallet prompts')
+    expect(text).to.match(/connect with "Regular" instead\.$/)
   })
 })

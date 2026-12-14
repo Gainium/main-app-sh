@@ -37,7 +37,18 @@ export type BuilderFeeVenue = {
   legs: Partial<
     Record<ExchangeEnum, { market: BuilderFeeMarket; feeTenthBp: number }>
   >
+  /**
+   * How the wallet grants the approval, as the tail of the add-exchange
+   * refusal. Defaults to the two-prompt flow (agent wallet, then builder fee).
+   */
+  howToApprove?: string
 }
+
+const TWO_PROMPT_APPROVAL =
+  `Reconnect with "Free (approve builder fees)" and ` +
+  `confirm BOTH wallet prompts — the agent wallet and the ` +
+  `builder fee. If your wallet only prompted once, the ` +
+  `builder-fee approval did not go through.`
 
 export const builderFeeVenues: readonly BuilderFeeVenue[] = [
   {
@@ -47,6 +58,18 @@ export const builderFeeVenues: readonly BuilderFeeVenue[] = [
       [ExchangeEnum.hyperliquid]: { market: 'spot', feeTenthBp: 70 },
       [ExchangeEnum.hyperliquidLinear]: { market: 'perps', feeTenthBp: 45 },
     },
+  },
+  {
+    name: 'Aster',
+    brokerCodeExchange: ExchangeEnum.asterUsdm,
+    legs: {
+      [ExchangeEnum.asterUsdm]: { market: 'perps', feeTenthBp: 45 },
+    },
+    howToApprove:
+      `Reconnect with "Free (approve builder fees)" and confirm the ` +
+      `wallet prompt: on Aster one signature approves the API wallet ` +
+      `and the builder fee together, so check that it shows Gainium ` +
+      `as the builder with a fee of at least the one above.`,
   },
 ]
 
@@ -96,8 +119,5 @@ export const builderFeeNotApprovedReason = (venue: BuilderFeeVenue): string =>
   `builder fees (${builderFeeSummary(venue)}) instead of ` +
   `credits, so your main wallet has to approve Gainium as ` +
   `a builder before the account can be connected. ` +
-  `Reconnect with "Free (approve builder fees)" and ` +
-  `confirm BOTH wallet prompts — the agent wallet and the ` +
-  `builder fee. If your wallet only prompted once, the ` +
-  `builder-fee approval did not go through. On a paid ` +
+  `${venue.howToApprove ?? TWO_PROMPT_APPROVAL} On a paid ` +
   `plan you can connect with "Regular" instead.`

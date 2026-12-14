@@ -784,6 +784,16 @@ export const errorDict = {
   'cannot be less than': orderPrice,
   'Your api key has expired.': apiError,
   'user or api wallet': apiError,
+  // Aster: the agent (API wallet) was removed, replaced or has expired. The
+  // connector words it "Invalid API-key: … (No agent found)"; the bare venue
+  // text is listed too.
+  'No agent found': apiError,
+  // Aster: the request's signature did not verify against the agent.
+  'Signature check failed': apiError,
+  // Aster refuses trading and account calls until the wallet has deposited.
+  'This function can only be used after deposit': 'Balance insufficient',
+  // Aster: isolated margin refused while the account is in Multi-Assets mode.
+  'under the Multi-Assets mode': 'Futures Margin',
   // Its own subType, not apiError: that one's admin userMessage tells the
   // user to check the key and IP whitelist, which is not what is wrong here.
   'Builder fee has not been approved': builderFeeNotApproved,

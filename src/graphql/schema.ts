@@ -671,6 +671,11 @@ export const UserSchema = /* GraphQL */ `
     Null until it has been read.
     """
     hlAgent: exchangeHlAgent
+    """
+    Agent-wallet venues other than Hyperliquid (Aster): the connection's API
+    (agent) wallet and when it expires. Null until it has been read.
+    """
+    agent: exchangeHlAgent
     "Builder-fee venues only: whether the wallet still approves the builder fee its orders carry. Null until it has been read."
     builderFee: exchangeBuilderFee
   }
@@ -3150,6 +3155,8 @@ export const BotSchema = /* GraphQL */ `
     paperKraken
     krakenUsdm
     paperKrakenUsdm
+    asterUsdm
+    paperAsterUsdm
     krakenCoinm
     paperKrakenCoinm
   }

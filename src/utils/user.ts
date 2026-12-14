@@ -1237,6 +1237,8 @@ const exchanges = [
   ExchangeEnum.paperKraken,
   ExchangeEnum.krakenUsdm,
   ExchangeEnum.paperKrakenUsdm,
+  ExchangeEnum.asterUsdm,
+  ExchangeEnum.paperAsterUsdm,
 ]
 
 export interface PricedBalanceInput {

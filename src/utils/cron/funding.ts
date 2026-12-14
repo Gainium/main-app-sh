@@ -61,6 +61,7 @@ const fundingProviders: ExchangeEnum[] = [
   ExchangeEnum.kraken,
   ExchangeEnum.krakenUsdm,
   ExchangeEnum.krakenCoinm,
+  ExchangeEnum.asterUsdm,
 ]
 
 /**

@@ -40,6 +40,7 @@ export const getExchangeTradeType = (exchange: ExchangeEnum) => {
       ExchangeEnum.krakenUsdm,
       ExchangeEnum.hyperliquidLinear,
       ExchangeEnum.krakenCoinm,
+      ExchangeEnum.asterUsdm,
     ].includes(exchange)
   ) {
     return TradeTypeEnum.futures
@@ -109,7 +110,10 @@ export const removePaperFormExchangeName = (exchange: ExchangeEnum) => {
                                           : exchange ===
                                               ExchangeEnum.paperBitget
                                             ? ExchangeEnum.bitget
-                                            : exchange
+                                            : exchange ===
+                                                ExchangeEnum.paperAsterUsdm
+                                              ? ExchangeEnum.asterUsdm
+                                              : exchange
 }
 
 /**

@@ -17,6 +17,7 @@ import {
   feeTimeOf,
   minuteOf,
   routePrice,
+  type FeePair,
 } from './feeAssetPrice'
 
 const PAIRS = [
@@ -188,5 +189,43 @@ describe('feeAssetPrice', () => {
     expect(feePriceVenueOf('bybit')).to.equal(null)
     expect(feePriceVenueOf('binanceCoinm')).to.equal(null)
     expect(feePriceVenueOf(undefined)).to.equal(null)
+  })
+
+  it('Aster prices ASTER fees on its own perpetuals, paper never', () => {
+    expect(feePriceVenueOf('asterUsdm')).to.equal('asterUsdm')
+    expect(feePriceVenueOf('paperAsterUsdm')).to.equal(null)
+    // Aster's quotes (P0 mainnet exchangeInfo): USDT, USD1, USDC, U.
+    const aster: FeePair[] = [
+      { pair: 'ASTERUSDT', base: 'ASTER', quote: 'USDT' },
+      { pair: 'USD1USDT', base: 'USD1', quote: 'USDT' },
+      { pair: 'BTCUSD1', base: 'BTC', quote: 'USD1' },
+      { pair: 'BTCUSDC', base: 'BTC', quote: 'USDC' },
+      { pair: 'BTCU', base: 'BTC', quote: 'U' },
+    ]
+    expect(feeRoute('ASTER', 'USDT', aster)).to.deep.equal({
+      num: 'ASTERUSDT',
+    })
+    expect(feeRoute('ASTER', 'USDC', aster)).to.deep.equal({
+      num: 'ASTERUSDT',
+      pegged: true,
+    })
+    expect(feeRoute('ASTER', 'USD1', aster)).to.deep.equal({
+      num: 'ASTERUSDT',
+      den: 'USD1USDT',
+    })
+    // No U/USDT market: an ASTER fee on a U-quoted pair stays unpriced.
+    expect(feeRoute('ASTER', 'U', aster)).to.equal(null)
+    expect(
+      convertedFeeQuote(
+        {
+          baseAsset: 'BTC',
+          quoteAsset: 'USDT',
+          feePaid: '0.5',
+          feeAsset: 'ASTER',
+        },
+        100_000,
+        () => 1.2,
+      ),
+    ).to.be.closeTo(0.6, 1e-12)
   })
 })

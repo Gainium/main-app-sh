@@ -155,6 +155,8 @@ const ACCOUNT_SCOPED_REJECTIONS = [
   'user or api wallet',
   // Hyperliquid's revoked builder-fee approval, as `authGuard` lists it.
   'builder fee has not been approved',
+  // Aster's dead agent wallet, as `authGuard` lists it.
+  'no agent found',
 ]
 
 /**

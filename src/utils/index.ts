@@ -182,6 +182,7 @@ export const getRealFutures = () => [
   ExchangeEnum.hyperliquidLinear,
   ExchangeEnum.krakenUsdm,
   ExchangeEnum.krakenCoinm,
+  ExchangeEnum.asterUsdm,
 ]
 
 export const getRealCoinm = () => [
@@ -233,6 +234,8 @@ export const isFutures = (exchange: ExchangeEnum) => {
     ExchangeEnum.paperKrakenUsdm,
     ExchangeEnum.krakenCoinm,
     ExchangeEnum.paperKrakenCoinm,
+    ExchangeEnum.asterUsdm,
+    ExchangeEnum.paperAsterUsdm,
   ].includes(exchange)
 }
 
@@ -278,6 +281,7 @@ export const isPaper = (exchange: ExchangeEnum) => {
     ExchangeEnum.paperKraken,
     ExchangeEnum.paperKrakenUsdm,
     ExchangeEnum.paperKrakenCoinm,
+    ExchangeEnum.paperAsterUsdm,
   ].includes(exchange)
 }
 
