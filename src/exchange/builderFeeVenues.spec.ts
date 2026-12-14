@@ -130,7 +130,7 @@ describe('builder-fee venue registry', () => {
     )
     expect(text).to.match(/^Aster builder fee not approved for this wallet\./)
     expect(text).to.contain('Aster builder fees (0.045% perps)')
-    expect(text).to.contain('one signature approves the API wallet')
+    expect(text).to.contain('the second signature approves the builder fee')
     expect(text).to.not.contain('BOTH wallet prompts')
     expect(text).to.match(/connect with "Regular" instead\.$/)
   })

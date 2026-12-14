@@ -67,9 +67,9 @@ export const builderFeeVenues: readonly BuilderFeeVenue[] = [
     },
     howToApprove:
       `Reconnect with "Free (approve builder fees)" and confirm the ` +
-      `wallet prompt: on Aster one signature approves the API wallet ` +
-      `and the builder fee together, so check that it shows Gainium ` +
-      `as the builder with a fee of at least the one above.`,
+      `wallet prompts: on Aster the second signature approves the ` +
+      `builder fee, so check that it shows Gainium as the builder ` +
+      `with a fee of at least the one above.`,
   },
 ]
 
