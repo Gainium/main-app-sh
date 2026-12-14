@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.151.0] - 2026-12-14
+
+### Added
+
+- Grid trailing on USDⓈ-M futures grids (Long, Short, Neutral): both directions shift the grid one step with the same size; a one-direction move carries the price stop loss
+
 ## [1.150.6] - 2026-12-14
 
 ### Fixed
