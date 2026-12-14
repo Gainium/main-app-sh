@@ -67,7 +67,9 @@ export function quantityFeeIsThirdAssetOnly(
   // was off-pair.
   const hasAnyObservedFee = (feeByAsset?.length ?? 0) > 0
   const hasOnPairFee =
-    commission > 0 || (feePaid?.base ?? 0) > 0 || (feePaid?.quote ?? 0) > 0
+    commission !== 0 ||
+    (feePaid?.base ?? 0) !== 0 ||
+    (feePaid?.quote ?? 0) !== 0
   return hasAnyObservedFee && !hasOnPairFee
 }
 
@@ -148,7 +150,9 @@ export function observedBuyBaseFeeRate(
   const last = orders
     .filter((o) => o.side === 'BUY' && +(o.executedQty ?? 0) > 0 && o.feeAsset)
     .sort((a, b) => +(b.updateTime ?? 0) - +(a.updateTime ?? 0))[0]
-  const base = last ? (observedFeeSplit(last, baseAsset, quoteAsset)?.base ?? 0) : 0
+  const base = last
+    ? (observedFeeSplit(last, baseAsset, quoteAsset)?.base ?? 0)
+    : 0
   if (!last || !(base > 0)) {
     return 0
   }

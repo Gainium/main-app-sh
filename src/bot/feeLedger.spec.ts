@@ -26,27 +26,27 @@ const order = (over: Record<string, unknown>) =>
 describe('feeLedger', () => {
   describe('observedFeeLegs — on-pair, same cases orderFee.spec.ts books', () => {
     it('feeSide quote → one leg on the quote asset', () => {
-      expect(observedFeeLegs(order({ feePaid: '0.6', feeSide: 'quote' }))).to.deep.equal([
-        { asset: 'USDT', amount: 0.6 },
-      ])
+      expect(
+        observedFeeLegs(order({ feePaid: '0.6', feeSide: 'quote' })),
+      ).to.deep.equal([{ asset: 'USDT', amount: 0.6 }])
     })
     it('feeAsset matching base → one leg on the base asset', () => {
-      expect(observedFeeLegs(order({ feePaid: '0.001', feeAsset: 'BTC' }))).to.deep.equal([
-        { asset: 'BTC', amount: 0.001 },
-      ])
+      expect(
+        observedFeeLegs(order({ feePaid: '0.001', feeAsset: 'BTC' })),
+      ).to.deep.equal([{ asset: 'BTC', amount: 0.001 }])
     })
   })
 
   describe('observedFeeLegs — off-pair, the case observedFeeSplit has to discard', () => {
     it('a BNB fee is its own leg, not discarded', () => {
-      expect(observedFeeLegs(order({ feePaid: '0.0007', feeAsset: 'BNB' }))).to.deep.equal([
-        { asset: 'BNB', amount: 0.0007 },
-      ])
+      expect(
+        observedFeeLegs(order({ feePaid: '0.0007', feeAsset: 'BNB' })),
+      ).to.deep.equal([{ asset: 'BNB', amount: 0.0007 }])
     })
     it('a KCS fee is its own leg', () => {
-      expect(observedFeeLegs(order({ feePaid: '0.004', feeAsset: 'KCS' }))).to.deep.equal([
-        { asset: 'KCS', amount: 0.004 },
-      ])
+      expect(
+        observedFeeLegs(order({ feePaid: '0.004', feeAsset: 'KCS' })),
+      ).to.deep.equal([{ asset: 'KCS', amount: 0.004 }])
     })
   })
 
@@ -96,6 +96,47 @@ describe('feeLedger', () => {
     }
     it('a null order → []', () => {
       expect(observedFeeLegs(null as any)).to.deep.equal([])
+    })
+  })
+
+  describe('spec 434 — signed legs', () => {
+    it('§2.1 a rebate is its own negative leg', () => {
+      expect(
+        observedFeeLegs(order({ feePaid: '-0.004', feeAsset: 'USDT' })),
+      ).to.deep.equal([{ asset: 'USDT', amount: -0.004 }])
+    })
+    it('§2.2 a mixed-sign breakdown keeps each leg signed, zero legs skipped', () => {
+      expect(
+        observedFeeLegs(
+          order({
+            feeBreakdown: [
+              { asset: 'USDT', amount: '0.01' },
+              { asset: 'BTC', amount: '-0.00001' },
+              { asset: 'BGB', amount: '0' },
+            ],
+          }),
+        ),
+      ).to.deep.equal([
+        { asset: 'USDT', amount: 0.01 },
+        { asset: 'BTC', amount: -0.00001 },
+      ])
+    })
+    it('§2.3 a free OKX fill ledgers nothing', () => {
+      expect(
+        observedFeeLegs(
+          order({ exchange: 'okx', feePaid: '0', feeAsset: 'USDT' }),
+        ),
+      ).to.deep.equal([])
+    })
+    it('§2.6 a rebate nets against a charge on the ledger', () => {
+      const l = accrueFeeLedger(
+        accrueFeeLedger(undefined, 'USDT', 0.01, 1),
+        'USDT',
+        -0.004,
+        1,
+      )
+      expect(l[0].total).to.be.closeTo(0.006, 1e-12)
+      expect(l[0].totalUsd).to.be.closeTo(0.006, 1e-12)
     })
   })
 

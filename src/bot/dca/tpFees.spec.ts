@@ -135,6 +135,18 @@ describe('tpFees', () => {
         quantityFeeIsThirdAssetOnly(undefined, 0.05, { base: 0, quote: 0.05 }),
       ).to.equal(false)
     })
+    it('spec 434 §2.6 an on-pair REBATE alongside an off-pair fee → false (on-pair was observed)', () => {
+      expect(
+        quantityFeeIsThirdAssetOnly(
+          [
+            { asset: 'BNB', total: 0.001 },
+            { asset: 'USDT', total: -0.004 },
+          ],
+          -0.004,
+          { base: 0, quote: -0.004 },
+        ),
+      ).to.equal(false)
+    })
     it('nothing observed yet (no fills) → false, not vacuously true', () => {
       expect(
         quantityFeeIsThirdAssetOnly(undefined, 0, { base: 0, quote: 0 }),

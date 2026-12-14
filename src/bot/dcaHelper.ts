@@ -5130,7 +5130,7 @@ function createDCABotHelper<
       ): Promise<number> => {
         if (singleLeg && order.feePaidUsd !== undefined) {
           const usd = +order.feePaidUsd
-          return legAmount > 0 ? usd / legAmount : 0
+          return legAmount !== 0 ? Math.abs(usd / legAmount) : 0
         }
         const { baseAsset, quoteAsset } = deal.symbol ?? {}
         if (asset === baseAsset) {
@@ -5881,7 +5881,7 @@ function createDCABotHelper<
             // feePaidUsd is one order-level number, not per-leg.
             if (singleLeg && order.feePaidUsd !== undefined) {
               const usd = +order.feePaidUsd
-              return legAmount > 0 ? usd / legAmount : 0
+              return legAmount !== 0 ? Math.abs(usd / legAmount) : 0
             }
             const { baseAsset, quoteAsset } = findDeal.deal.symbol ?? {}
             if (asset === baseAsset) {

@@ -1490,7 +1490,7 @@ function createComboBotHelper<
         let usdRate: number
         if (feeLegRaw.length === 1 && o.feePaidUsd !== undefined) {
           const usd = +o.feePaidUsd
-          usdRate = leg.amount > 0 ? usd / leg.amount : 0
+          usdRate = leg.amount !== 0 ? Math.abs(usd / leg.amount) : 0
         } else if (leg.asset === minigrid.schema.symbol.baseAsset) {
           usdRate = await this.getUsdRate(pair, 'base')
         } else if (leg.asset === minigrid.schema.symbol.quoteAsset) {

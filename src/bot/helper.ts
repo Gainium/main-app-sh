@@ -4207,8 +4207,8 @@ function createBotHelper<
     /**
      * Spec 276. The fee of the fill that closed `qty` of a futures position, in
      * the unit the close leg's PnL is booked in (price × qty). The venue's
-     * observed fee when the bot books observed fees (`BotFlags.feeByAsset`,
-     * the same gate `createTransaction` uses), scaled to `qty` when the order
+     * observed fee (signed, a rebate is negative; spec 434 §2.7: every grid
+     * bot, flagged or not), scaled to `qty` when the order
      * executed more; otherwise the stored rate it traded at (taker or maker,
      * `estimatedFeeRate`) on the notional.
      */
@@ -4217,20 +4217,19 @@ function createBotHelper<
       if (!this.data || !(qty > 0) || !(price > 0)) {
         return 0
       }
-      if (this.data.flags?.includes(BotFlags.feeByAsset)) {
-        const observed = observedFeeOnSide(
-          observedFeeSplit(
-            result,
-            this.data.symbol.baseAsset,
-            this.data.symbol.quoteAsset,
-          ),
-          'quote',
-          price,
-        )
-        if (observed !== null) {
-          const executed = +result.executedQty
-          return executed > qty ? (observed * qty) / executed : observed
-        }
+      // Spec 434 §2.7: every grid bot books the observed (signed) fee.
+      const observed = observedFeeOnSide(
+        observedFeeSplit(
+          result,
+          this.data.symbol.baseAsset,
+          this.data.symbol.quoteAsset,
+        ),
+        'quote',
+        price,
+      )
+      if (observed !== null) {
+        const executed = +result.executedQty
+        return executed > qty ? (observed * qty) / executed : observed
       }
       // Spec 304: a close that took liquidity (MARKET, or a LIMIT filled on
       // arrival) paid taker, not maker.
@@ -5230,21 +5229,22 @@ function createBotHelper<
         const price = parseFloat(o.price)
         // Spec 014 §2.4: grid gains the same observedFeeSplit/
         // observedFeeOnSide resolution combo already has, in place of the
-        // stored-rate-only estimate — gated on BotFlags.feeByAsset (§3), new
-        // grid bots only.
+        // stored-rate-only estimate. Spec 434 §2.7: the ledger stays gated on
+        // BotFlags.feeByAsset (§3); the observed fee does not.
         const feeByAssetGated = !!this.data.flags?.includes(BotFlags.feeByAsset)
         const observedSplit = observedFeeSplit(
           o,
           this.data.symbol.baseAsset,
           this.data.symbol.quoteAsset,
         )
-        const observedFee = feeByAssetGated
-          ? observedFeeOnSide(
-              observedSplit,
-              o.side === OrderSideEnum.buy ? 'base' : 'quote',
-              price,
-            )
-          : null
+        // Spec 434 §2.7: the observed on-pair fee (signed — a rebate is
+        // negative) is booked on every grid bot, flagged or not. Only the
+        // ledger and the third-asset zero-booking below stay gated (§3).
+        const observedFee = observedFeeOnSide(
+          observedSplit,
+          o.side === OrderSideEnum.buy ? 'base' : 'quote',
+          price,
+        )
         const feeLegRaw = feeByAssetGated
           ? observedFeeLegs(
               o,
@@ -5267,7 +5267,7 @@ function createBotHelper<
           let usdRate: number
           if (feeLegRaw.length === 1 && o.feePaidUsd !== undefined) {
             const usd = +o.feePaidUsd
-            usdRate = leg.amount > 0 ? usd / leg.amount : 0
+            usdRate = leg.amount !== 0 ? Math.abs(usd / leg.amount) : 0
           } else if (leg.asset === this.data.symbol.baseAsset) {
             usdRate = await this.getUsdRate(this.data.symbol.symbol, 'base')
           } else if (leg.asset === this.data.symbol.quoteAsset) {

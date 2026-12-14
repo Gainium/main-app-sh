@@ -9128,7 +9128,7 @@ class MainBot<T extends IMainBot> {
       // only source Binance has for a resting fill — would have it erased by
       // the next poll, silently, and book as an estimate again. Only a payload
       // that actually states a fee is allowed to overwrite one.
-      ...observedFeeOf(hasObservedFee(co) ? co : o),
+      ...observedFeeOf(hasObservedFee(co, o.exchange) ? co : o),
       // The trade-id watermark only ever moves forward and is never rebuilt
       // from an exchange payload, so it has to be carried across explicitly.
       // Losing it would let an already-counted stream trade be added a second

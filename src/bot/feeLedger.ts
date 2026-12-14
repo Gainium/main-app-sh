@@ -32,8 +32,11 @@ export function observedFeeLegs(
       })
     }
   } else {
+    // Signed (spec 434): a negative amount is a rebate leg. Only a zero is
+    // dropped — a free fill (OKX) has nothing to ledger, and any other
+    // venue's zero is no statement at all.
     const amount = +(order.feePaid ?? 0)
-    if (!(amount > 0)) {
+    if (!Number.isFinite(amount) || amount === 0) {
       return []
     }
     rawLegs.push({
@@ -45,7 +48,7 @@ export function observedFeeLegs(
 
   const legs: { asset: string; amount: number }[] = []
   for (const leg of rawLegs) {
-    if (!Number.isFinite(leg.amount) || leg.amount <= 0) {
+    if (!Number.isFinite(leg.amount) || leg.amount === 0) {
       continue
     }
     const asset =

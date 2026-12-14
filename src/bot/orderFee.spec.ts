@@ -137,7 +137,9 @@ describe('orderFee', () => {
     })
     it('hasObservedFee on a breakdown', () => {
       expect(
-        hasObservedFee(order({ feeBreakdown: [{ asset: 'BNB', amount: '1' }] })),
+        hasObservedFee(
+          order({ feeBreakdown: [{ asset: 'BNB', amount: '1' }] }),
+        ),
       ).to.equal(true)
     })
   })
@@ -149,36 +151,149 @@ describe('orderFee', () => {
     // therefore be converted here, or the next conversion overwrites the real
     // fee with zero.
     it('a quote fee on a buy is converted into base', () => {
-      expect(
-        observedFeeOnSide({ base: 0, quote: 50 }, 'base', 100),
-      ).to.equal(0.5)
+      expect(observedFeeOnSide({ base: 0, quote: 50 }, 'base', 100)).to.equal(
+        0.5,
+      )
     })
     it('a base fee on a sell is converted into quote', () => {
-      expect(
-        observedFeeOnSide({ base: 0.5, quote: 0 }, 'quote', 100),
-      ).to.equal(50)
+      expect(observedFeeOnSide({ base: 0.5, quote: 0 }, 'quote', 100)).to.equal(
+        50,
+      )
     })
     it('a fee already on the requested side passes through', () => {
-      expect(
-        observedFeeOnSide({ base: 0, quote: 50 }, 'quote', 100),
-      ).to.equal(50)
+      expect(observedFeeOnSide({ base: 0, quote: 50 }, 'quote', 100)).to.equal(
+        50,
+      )
     })
     it('a split fee is combined onto one side', () => {
-      expect(
-        observedFeeOnSide({ base: 0.1, quote: 5 }, 'quote', 100),
-      ).to.equal(15)
+      expect(observedFeeOnSide({ base: 0.1, quote: 5 }, 'quote', 100)).to.equal(
+        15,
+      )
     })
 
     const fallbackCases: [string, any, number][] = [
       ['nothing observed', null, 100],
       ['a zero price', { base: 1, quote: 0 }, 0],
-      ['an empty split', { base: 0, quote: 0 }, 100],
     ]
     for (const [label, split, price] of fallbackCases) {
       it(`observedFeeOnSide falls back on ${label}`, () => {
         expect(observedFeeOnSide(split, 'quote', price)).to.equal(null)
       })
     }
+  })
+
+  describe('spec 434 — one signed fee per fill (negative = maker rebate)', () => {
+    it('§2.1 a negative quote fee is a quote rebate', () => {
+      expect(
+        observedFeeSplit(order({ feePaid: '-0.004', feeAsset: 'USDT' })),
+      ).to.deep.equal({ base: 0, quote: -0.004 })
+    })
+    it('§2.1 a negative base fee is a base rebate', () => {
+      expect(
+        observedFeeSplit(order({ feePaid: '-0.00001', feeAsset: 'BTC' })),
+      ).to.deep.equal({ base: -0.00001, quote: 0 })
+    })
+    it('§2.1 a negative sided fee is a rebate on that side', () => {
+      expect(
+        observedFeeSplit(order({ feePaid: '-0.2', feeSide: 'quote' })),
+      ).to.deep.equal({ base: 0, quote: -0.2 })
+    })
+    it('§2.2 mixed-sign breakdown: charge in quote, rebate in base', () => {
+      expect(
+        observedFeeSplit(
+          order({
+            feeBreakdown: [
+              { asset: 'USDT', amount: '0.01' },
+              { asset: 'BTC', amount: '-0.00001' },
+            ],
+          }),
+        ),
+      ).to.deep.equal({ base: -0.00001, quote: 0.01 })
+    })
+    it('§2.2 a zero breakdown leg is skipped, never booked as free', () => {
+      expect(
+        observedFeeSplit(
+          order({ feeBreakdown: [{ asset: 'USDT', amount: '0' }] }),
+        ),
+      ).to.equal(null)
+      expect(
+        observedFeeSplit(
+          order({
+            feeBreakdown: [
+              { asset: 'USDT', amount: '0.01' },
+              { asset: 'BTC', amount: '0' },
+            ],
+          }),
+        ),
+      ).to.deep.equal({ base: 0, quote: 0.01 })
+    })
+    for (const exchange of ['okx', 'okxLinear', 'okxInverse']) {
+      it(`§2.3 a reported 0 on ${exchange} is a free fill`, () => {
+        expect(
+          observedFeeSplit(order({ exchange, feePaid: '0', feeAsset: 'USDT' })),
+        ).to.deep.equal({ base: 0, quote: 0 })
+        expect(
+          hasObservedFee(order({ exchange, feePaid: '0', feeAsset: 'USDT' })),
+        ).to.equal(true)
+      })
+    }
+    for (const exchange of [
+      'bybit',
+      'bybitLinear',
+      'kraken',
+      'bitget',
+      'binance',
+    ]) {
+      it(`§2.3 a 0 on ${exchange} is not a statement and keeps the estimate`, () => {
+        expect(
+          observedFeeSplit(order({ exchange, feePaid: '0', feeAsset: 'USDT' })),
+        ).to.equal(null)
+        expect(
+          hasObservedFee(order({ exchange, feePaid: '0', feeAsset: 'USDT' })),
+        ).to.equal(false)
+      })
+    }
+    it('§2.1 hasObservedFee is true for a rebate', () => {
+      expect(hasObservedFee(order({ feePaid: '-0.004' }))).to.equal(true)
+    })
+    it('§2.4 observedFeeOnSide keeps a rebate negative, converted', () => {
+      expect(observedFeeOnSide({ base: 0, quote: -50 }, 'quote', 100)).to.equal(
+        -50,
+      )
+      expect(observedFeeOnSide({ base: 0, quote: -50 }, 'base', 100)).to.equal(
+        -0.5,
+      )
+      expect(
+        observedFeeOnSide({ base: -0.00001, quote: 0.01 }, 'quote', 1000),
+      ).to.be.closeTo(0, 1e-12)
+    })
+    it('§2.4 observedFeeOnSide books a free fill as 0', () => {
+      expect(observedFeeOnSide({ base: 0, quote: 0 }, 'quote', 100)).to.equal(0)
+    })
+    it('§2.5 stream accrual sums a rebate slice and a charge slice', () => {
+      const t1 = accrueStreamFee(
+        {},
+        { commission: '-0.01', commissionAsset: 'USDT', tradeId: 1 },
+      )
+      expect(t1).to.deep.equal({
+        feePaid: '-0.01',
+        feeAsset: 'USDT',
+        feeTradeId: 1,
+      })
+      const t2 = accrueStreamFee(t1 as any, {
+        commission: '0.03',
+        commissionAsset: 'USDT',
+        tradeId: 2,
+      })
+      expect(+(t2.feePaid as string)).to.be.closeTo(0.02, 1e-12)
+      expect(
+        accrueStreamFee(t1 as any, {
+          commission: '0.0002',
+          commissionAsset: 'BNB',
+          tradeId: 3,
+        }),
+      ).to.deep.equal({})
+    })
   })
 
   describe('accrueStreamFee — per-trade slices, summed, idempotently', () => {
@@ -237,7 +352,10 @@ describe('orderFee', () => {
     })
 
     const ignoredCases: [string, any][] = [
-      ['zero commission', { commission: '0', commissionAsset: 'USDT', tradeId: 1 }],
+      [
+        'zero commission',
+        { commission: '0', commissionAsset: 'USDT', tradeId: 1 },
+      ],
       ['no commission', { commissionAsset: 'USDT', tradeId: 1 }],
       ['null asset', { commission: '1', commissionAsset: null, tradeId: 1 }],
     ]

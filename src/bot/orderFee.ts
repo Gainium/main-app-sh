@@ -17,6 +17,14 @@ import { ExchangeEnum } from '../../types'
  *   **An order whose fee we cannot resolve keeps the ESTIMATE. It is never
  *   booked as zero.**
  *
+ * One signed fee per fill (spec 434): a positive amount is a charge, a
+ * NEGATIVE amount is a maker rebate the venue paid, and both are booked as
+ * reported. A reported zero is a statement only where the venue is known to
+ * report a fill it charged nothing for — the OKX family, whose connector and
+ * stream forward `'0'` solely for a filled order (`FREE_FILL_VENUES`).
+ * Everywhere else a zero is indistinguishable from "not reported" and keeps
+ * the estimate, per the rule above.
+ *
  * A zero would be a claim — "this fill was free" — and a wrong one, replacing
  * a roughly-right number with a definitely-wrong one. There are three ways an
  * order fails to resolve, and all three fall back rather than zero out:
@@ -36,6 +44,40 @@ import { ExchangeEnum } from '../../types'
 export type FeeSplit = { base: number; quote: number }
 
 /**
+ * Venues whose reported zero on a filled order means "this fill was free"
+ * (spec 434 §2.3). Their connector (exchange-connector-sh spec 067) and
+ * stream (websocket-connector-sh spec 033) only emit `'0'` for a settled
+ * fill; every other venue's zero is treated as "not reported".
+ */
+const FREE_FILL_VENUES = new Set<string>([
+  ExchangeEnum.okx,
+  ExchangeEnum.okxLinear,
+  ExchangeEnum.okxInverse,
+])
+
+/**
+ * The amount a single reported fee figure stands for, or `null` when it says
+ * nothing: blank, not a number, or a zero from a venue whose zero is not a
+ * statement. Negative amounts are rebates and are returned as such.
+ */
+function observedFeeAmount(
+  raw: string | number | undefined | null,
+  exchange: string | undefined,
+): number | null {
+  if (raw === undefined || raw === null || `${raw}`.trim() === '') {
+    return null
+  }
+  const n = +raw
+  if (!Number.isFinite(n)) {
+    return null
+  }
+  if (n === 0) {
+    return exchange && FREE_FILL_VENUES.has(exchange) ? 0 : null
+  }
+  return n
+}
+
+/**
  * The observed fee expressed on ONE side of the pair — the side the caller's
  * existing estimate would have used.
  *
@@ -50,7 +92,9 @@ export type FeeSplit = { base: number; quote: number }
  *
  * Converting here keeps the magnitude, which is the thing that was wrong, and
  * leaves the shape alone. Returns `null` when there is nothing to convert, so
- * the caller falls back to its estimate rather than to a zero.
+ * the caller falls back to its estimate rather than to a zero. A split that
+ * was observed returns its signed total — negative for a net rebate, 0 for a
+ * free fill (spec 434 §2.4).
  */
 export function observedFeeOnSide(
   split: FeeSplit | null,
@@ -64,7 +108,7 @@ export function observedFeeOnSide(
     side === 'base'
       ? split.base + split.quote / price
       : split.quote + split.base * price
-  return Number.isFinite(total) && total > 0 ? total : null
+  return Number.isFinite(total) ? total : null
 }
 
 /** Just the fee-bearing fields, for copying between order shapes. */
@@ -82,9 +126,18 @@ export function observedFeeOf(o: Partial<CommonOrder>): {
   return out
 }
 
-/** True when the venue told us anything at all about this order's fee. */
-export function hasObservedFee(o: Partial<Order>): boolean {
-  return Boolean(+(o?.feePaid ?? 0) > 0 || o?.feeBreakdown?.length)
+/**
+ * True when the venue told us anything at all about this order's fee: a
+ * charge, a rebate, a breakdown, or (OKX family only) a free fill. A payload
+ * without its own `exchange` (a connector `CommonOrder`) can name it.
+ */
+export function hasObservedFee(
+  o: Partial<Order>,
+  exchange: string | undefined = o?.exchange,
+): boolean {
+  return Boolean(
+    observedFeeAmount(o?.feePaid, exchange) !== null || o?.feeBreakdown?.length,
+  )
 }
 
 /**
@@ -115,8 +168,8 @@ export function observedFeeSplit(
       })
     }
   } else {
-    const amount = +(order.feePaid ?? 0)
-    if (!(amount > 0)) {
+    const amount = observedFeeAmount(order.feePaid, order.exchange)
+    if (amount === null) {
       return null
     }
     legs.push({
@@ -127,10 +180,17 @@ export function observedFeeSplit(
   }
 
   const split: FeeSplit = { base: 0, quote: 0 }
+  let booked = 0
   for (const leg of legs) {
-    if (!Number.isFinite(leg.amount) || leg.amount <= 0) {
+    // A breakdown leg of 0 states nothing (spec 434 §2.2); the single-leg
+    // path above has already decided whether its zero is a free fill.
+    if (
+      !Number.isFinite(leg.amount) ||
+      (leg.amount === 0 && order.feeBreakdown?.length)
+    ) {
       continue
     }
+    booked++
     // A side named by the venue is the strongest answer — it needs no ticker
     // comparison and so cannot be defeated by a symbol whose assets we hold
     // under a different spelling.
@@ -151,7 +211,7 @@ export function observedFeeSplit(
     // a complete one.
     return null
   }
-  if (split.base <= 0 && split.quote <= 0) {
+  if (!booked) {
     return null
   }
   return split
@@ -186,8 +246,10 @@ export function accrueStreamFee(
     tradeId?: number | string
   },
 ): { feePaid?: string; feeAsset?: string; feeTradeId?: number } {
+  // Signed: a negative slice is a maker rebate (spec 434 §2.5). A zero slice
+  // adds nothing and is no statement on its own.
   const amount = Number(msg?.commission)
-  if (!Number.isFinite(amount) || amount <= 0) {
+  if (!Number.isFinite(amount) || amount === 0) {
     return {}
   }
   const asset = `${msg?.commissionAsset ?? ''}`.trim().toUpperCase()
@@ -208,12 +270,13 @@ export function accrueStreamFee(
   // added. Keep the accumulated total and let the order-poll path, which sees
   // the venue's own complete answer, supersede it.
   const priorAsset = `${order?.feeAsset ?? ''}`.toUpperCase()
-  const prior = +(order?.feePaid ?? 0)
-  if (prior > 0 && priorAsset && priorAsset !== asset) {
+  const priorRaw = +(order?.feePaid ?? 0)
+  const prior = Number.isFinite(priorRaw) ? priorRaw : 0
+  if (prior !== 0 && priorAsset && priorAsset !== asset) {
     return {}
   }
   return {
-    feePaid: `${(prior > 0 ? prior : 0) + amount}`,
+    feePaid: `${prior + amount}`,
     feeAsset: asset,
     feeTradeId: tradeId,
   }
