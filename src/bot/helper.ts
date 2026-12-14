@@ -851,6 +851,18 @@ function createBotHelper<
      * Process filled swap
      */
     async processFilledSwap(order: Order) {
+      // Keep the in-memory swap order in step with the fill. Until a restart
+      // reloaded it from the database it stayed NEW, so stopping the bot tried
+      // to cancel a swap that had already filled, and grid trailing treated
+      // the start-up swap as still in flight.
+      // A bot has one start-up swap; every caller passes that order filled.
+      if (this.swapAssetData) {
+        this.swapAssetData = {
+          ...this.swapAssetData,
+          status: 'FILLED',
+          executedQty: order.executedQty ?? this.swapAssetData.executedQty,
+        }
+      }
       if (!this.swapLock) {
         this.swapLock = true
         this.handleLog('Swap order status FILLED, run limitOrders()')
@@ -3716,7 +3728,9 @@ function createBotHelper<
         !d ||
         this.gridTrailingBusy ||
         this.botType !== BotType.grid ||
-        this.swapLock ||
+        // A start-up swap still in flight, or no level list yet.
+        (!!this.swapAssetData && this.swapAssetData.status !== 'FILLED') ||
+        !this.initialGrid ||
         this.isGridClosing() ||
         (d.status !== BotStatusEnum.open && d.status !== BotStatusEnum.range) ||
         !gridTrailingOn(d.settings)
@@ -3833,18 +3847,44 @@ function createBotHelper<
         levels: ch.levels ?? +s.levels,
         budget: ch.budget ?? +s.budget,
       }
-      const grids = await this.generateBasicGrids({
-        pair: s.pair,
-        lowPrice: next.lowPrice,
-        topPrice: next.topPrice,
-        levels: next.levels,
-        sellDisplacement: s.sellDisplacement,
-        gridType: s.gridType,
+      const px = (v: number | string) =>
+        this.math.round(+v, ed.priceAssetPrecision)
+      // Shift the level list the bot already trades instead of regenerating
+      // it: a geometric grid compounds from its rounded low, so a rebuild from
+      // a new low can land existing levels a tick off and re-place their
+      // orders. Only the added level is new (spec 430 §5.3).
+      const level = (price: number): InitialGrid['price'] => ({
+        buy: px(price),
+        sell: px(price * (1 + +(s.sellDisplacement ?? 0))),
       })
+      const current = this.initialGrid
+      const shifted =
+        current && current.length === +s.levels + 1
+          ? plan.kind === 'up'
+            ? [
+                ...current.slice(1).map((g) => g.price),
+                level(next.topPrice),
+              ]
+            : [level(next.lowPrice), ...current.map((g) => g.price)]
+          : null
+      const grids: InitialGrid[] | null = shifted
+        ? shifted.map((price, number) => ({
+            number,
+            price,
+            type: TypeOrderEnum.regular,
+          }))
+        : await this.generateBasicGrids({
+            pair: s.pair,
+            lowPrice: next.lowPrice,
+            topPrice: next.topPrice,
+            levels: next.levels,
+            sellDisplacement: s.sellDisplacement,
+            gridType: s.gridType,
+          })
       if (!grids || grids.length < 2 || !this.data) {
         return
       }
-      const before = `${s.lowPrice}–${s.topPrice}`
+      const before = `${px(s.lowPrice)}–${px(s.topPrice)}`
       // Synchronous from here to limitOrders: a fill's limitOrders must never
       // see the new range with the old level list.
       this.data.settings = { ...this.data.settings, ...next }
@@ -3873,11 +3913,11 @@ function createBotHelper<
           ? { initialBalances: this.data.initialBalances }
           : {}),
       })
-      const after = `${next.lowPrice}–${next.topPrice}`
+      const after = `${px(next.lowPrice)}–${px(next.topPrice)}`
       this.gridTrailingEvent(
         plan.kind === 'up'
           ? `Grid moved up: ${before} → ${after} (move ${applied.state.movesUp})`
-          : `Grid extended down: buy level added at ${grids[0].price.buy}, extra funds ${this.math.round(plan.addedQuote, 2)} ${quoteAsset} (${applied.state.levelsAddedDown} levels below start: ${this.math.round(applied.state.extraQuote, 2)} ${quoteAsset})`,
+          : `Grid extended down: buy level added at ${px(grids[0].price.buy)}, extra funds ${this.math.round(plan.addedQuote, 2)} ${quoteAsset} (${applied.state.levelsAddedDown} level${applied.state.levelsAddedDown === 1 ? '' : 's'} below start: ${this.math.round(applied.state.extraQuote, 2)} ${quoteAsset})`,
       )
       this.handleLog(
         `Grid trailing ${plan.kind}: ${before} -> ${after}, levels ${next.levels}`,
