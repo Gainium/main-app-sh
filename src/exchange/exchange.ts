@@ -37,6 +37,16 @@ import RedisClient from '../db/redis'
 import { EXCHANGE_SERVICE_API_URL } from '../config'
 import { brokerCodesDb } from '../db/dbInit'
 import { brokerCodeExchangeOf, isBuilderFeeExchange } from './builderFeeVenues'
+import { asterBuilderFeeRate, withAsterBuilderFees } from './asterBuilderFee'
+
+/** Connector endpoints whose answers are orders that may carry a fee. */
+const ASTER_ORDER_ENDPOINTS = new Set([
+  'order',
+  'orders/batch',
+  'orders/byid',
+  'orders/cancelBatch',
+  'orders/openBatch',
+])
 import ExpirableMap from '../utils/expirableMap'
 import {
   isAmbiguousOrderFailure,
@@ -1433,7 +1443,10 @@ class Exchange extends AbstractExchange {
           ? (JSON.parse(prices) as BaseReturn<AllPricesResponse[]>)
           : undefined
         const endTime = parse?.timeProfile?.exchangeRequestEndTime
-        if (parse?.data?.length && (!endTime || +new Date() - endTime > maxAgeMs)) {
+        if (
+          parse?.data?.length &&
+          (!endTime || +new Date() - endTime > maxAgeMs)
+        ) {
           await client.hDel('allPrice', this.exchange)
         }
       }
@@ -1848,7 +1861,13 @@ class Exchange extends AbstractExchange {
           throw new Error(res.statusText)
         }
         return {
-          data: res.data,
+          data: ASTER_ORDER_ENDPOINTS.has(endpoint)
+            ? withAsterBuilderFees(
+                res.data,
+                this.exchange,
+                asterBuilderFeeRate(this.exchange, this.shouldCheckAffiliate),
+              )
+            : res.data,
           timeProfile: { ...(res.data.timeProfile ?? {}), ...timeProfile },
         }
       })

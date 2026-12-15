@@ -85,10 +85,8 @@ import {
 } from './remainderFill'
 import { bitgetSpotMarketBuyQty } from './bitgetMarketBuyAmount'
 import { statsAfterReset } from './dca/botStatsReset'
-import {
-  builderFeeVenueOf,
-  isBuilderFeeExchange,
-} from '../exchange/builderFeeVenues'
+import { isBuilderFeeExchange } from '../exchange/builderFeeVenues'
+import { asterBuilderFeeRate } from '../exchange/asterBuilderFee'
 import ExchangeChooser from '../exchange/exchangeChooser'
 import { withExchangeCaller } from '../exchange/requestContext'
 import Exchange from '../exchange'
@@ -4664,14 +4662,10 @@ class MainBot<T extends IMainBot> {
         subaccount,
         shouldCheckAffiliate,
       )
-      const asterLeg =
-        this.data.exchange === ExchangeEnum.aster ||
-        this.data.exchange === ExchangeEnum.asterUsdm
-      const leg = builderFeeVenueOf(this.data.exchange)?.legs[
-        this.data.exchange as ExchangeEnum
-      ]
-      this.asterStreamBuilderFeeRate =
-        asterLeg && shouldCheckAffiliate && leg ? leg.feeTenthBp / 100_000 : 0
+      this.asterStreamBuilderFeeRate = asterBuilderFeeRate(
+        this.data.exchange,
+        !!shouldCheckAffiliate,
+      )
       this.exchange?.setRequestContext({
         userId: this.userId,
         botId: this.botId,
