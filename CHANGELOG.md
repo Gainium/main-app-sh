@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.153.5] - 2026-12-15
+
+### Fixed
+
+- Combo deals with active minigrids no longer drop their completed level count to 1 on a deal restart, a deal settings save or a bot reload: levels the base order covered at open count as filled
+
 ## [1.153.4] - 2026-12-15
 
 ### Fixed
