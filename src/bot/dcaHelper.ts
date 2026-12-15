@@ -426,6 +426,7 @@ import {
   type MissedLevel,
 } from './dca/missedLevels'
 import { isComboFundsOrderRow } from './combo/comboDealFunds'
+import { comboRecountLevels } from './combo/comboDealLevels'
 import {
   isDustRemainder,
   isRebuildCloseOrder,
@@ -20916,6 +20917,7 @@ function createDCABotHelper<
             // which adds it to the ledger. Counting it here as well booked it
             // twice on a reload.
             this.updateDealBalances(d, true)
+            const comboLevels = this.combo ? this.recountComboLevels(d) : null
             const completeLevels =
               (this.getOrdersByStatusAndDealId({
                 dealId: `${d.deal._id}`,
@@ -20929,7 +20931,8 @@ function createDCABotHelper<
               ).length ?? 1) + (d.deal.parent ? 1 : 0)
             d.deal = {
               ...d.deal,
-              levels: {
+              // Spec 437: a Combo deal counts by level, not by row.
+              levels: comboLevels ?? {
                 complete: completeLevels,
                 all: Math.max(
                   completeLevels,
@@ -39103,6 +39106,33 @@ function createDCABotHelper<
         : o.status === 'FILLED'
     }
 
+    /**
+     * Spec 437: a Combo deal's `levels`, recounted from its entry rows by
+     * level, not by row — a level refilled after its minigrid closed has two
+     * FILLED rows and is one level. Used by the book rebuild and the reload.
+     */
+    recountComboLevels(d: FullDeal<ExcludeDoc<Deal>>) {
+      return comboRecountLevels({
+        rows: this.getOrdersByStatusAndDealId({
+          dealId: `${d.deal._id}`,
+          status: ['FILLED', 'CANCELED'],
+        }).filter(
+          (o) =>
+            (o.typeOrder === TypeOrderEnum.dealRegular ||
+              o.typeOrder === TypeOrderEnum.dealStart) &&
+            this.countsAsLevelFill(d.deal, o),
+        ),
+        hasParent: !!d.deal.parent,
+        lastFilledLevel: (d.deal as { lastFilledLevel?: number })
+          .lastFilledLevel,
+        ladderLevels: d.initialOrders
+          .filter((o) => o.type === TypeOrderEnum.dealRegular)
+          .map((o) => o.dcaLevel),
+        addFunds:
+          (d.deal.pendingAddFunds ?? []).length + (d.deal.funds ?? []).length,
+      })
+    }
+
     /** A chase order that filled in full completes its level (spec 408). */
     private isFullChaseFill(o: { executedQty?: string; origQty?: string }) {
       const executed = +(o.executedQty ?? 0)
@@ -43121,6 +43151,14 @@ function createDCABotHelper<
         findDeal.initialOrders = this.getDealInitialOrders(dealId)
       }
       if (
+        findDeal.deal.status !== DCADealStatusEnum.start &&
+        !opts.keepLevels &&
+        this.combo
+      ) {
+        // Spec 437: a Combo deal counts by level, not by row.
+        findDeal.deal.levels = this.recountComboLevels(findDeal)
+        findDeal.deal.fullFee = await this.getCommDeal(findDeal.deal)
+      } else if (
         findDeal.deal.status !== DCADealStatusEnum.start &&
         !opts.keepLevels
       ) {
