@@ -39128,6 +39128,9 @@ function createDCABotHelper<
         ladderLevels: d.initialOrders
           .filter((o) => o.type === TypeOrderEnum.dealRegular)
           .map((o) => o.dcaLevel),
+        hiddenLevels: d.initialOrders
+          .filter((o) => o.type === TypeOrderEnum.dealRegular && o.hide)
+          .map((o) => o.dcaLevel),
         addFunds:
           (d.deal.pendingAddFunds ?? []).length + (d.deal.funds ?? []).length,
       })

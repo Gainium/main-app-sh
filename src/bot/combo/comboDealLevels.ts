@@ -8,6 +8,12 @@
  * could report more levels complete than its ladder has. The count is by
  * level: the base order is level 1 and a DCA row counts once per `dcaLevel`.
  *
+ * A level whose DCA order is hidden (`hide`: an active minigrid the base order
+ * covered when the deal opened) never gets a FILLED row of its own, yet the
+ * deal opened with it complete (`levels.complete = hidden + 1`). It counts as
+ * filled. A hidden level whose minigrid closed is in `ignoreLevels`, is no
+ * longer hidden, and counts only once it fills again.
+ *
  * An add / reduce funds order is not a rung (it scales every rung, see
  * `comboDealFunds.ts`) and the Combo fill path never counts it as a level, so
  * it is left out here too.
@@ -33,12 +39,19 @@ export function comboRecountLevels(input: {
   lastFilledLevel?: number | null
   /** The `dcaLevel` of every DCA order of the deal's ladder. */
   ladderLevels: (number | undefined)[]
+  /** The `dcaLevel` of every hidden DCA order of the ladder (filled at open). */
+  hiddenLevels?: (number | undefined)[]
   /** Pending and filled add-funds entries of the deal. */
   addFunds: number
 }): { complete: number; all: number } {
   const filled = new Set<string>()
   if (input.hasParent) {
     filled.add('1')
+  }
+  for (const l of input.hiddenLevels ?? []) {
+    if (l) {
+      filled.add(`${l}`)
+    }
   }
   for (const o of input.rows) {
     if (o.typeOrder === TypeOrderEnum.dealStart) {

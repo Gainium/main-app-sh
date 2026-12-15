@@ -195,6 +195,102 @@ describe('combo deal level counter counts levels, not refill rows (spec 437)', (
     })
   })
 
+  /**
+   * §2.7 — the shape of a live Combo deal with 33 active minigrids: the base
+   * order covered levels 2..34 at open, so the deal opened 34 of 34. Each
+   * hidden level left a CANCELED row (executedQty set to the level's size) and
+   * never a FILLED one; `lastFilledLevel` stays 1.
+   */
+  const hiddenLadder = (levels: number[]) =>
+    levels.map((l) => ({
+      type: TypeOrderEnum.dealRegular,
+      dcaLevel: l,
+      price: 100 - l,
+      qty: 1,
+      side: 'BUY',
+      hide: true,
+    }))
+  const range = (a: number, b: number) =>
+    Array.from({ length: b - a + 1 }, (_, i) => a + i)
+  const hiddenOpenRows = () => [
+    row(TypeOrderEnum.dealStart, 1),
+    ...range(2, 34).map((l) =>
+      row(TypeOrderEnum.dealRegular, l, {
+        status: 'CANCELED',
+        executedQty: '0.5',
+      }),
+    ),
+  ]
+  const hiddenOpenBot = (exchange: ExchangeEnum) => {
+    const { bot, deal } = buildBot(hiddenOpenRows(), {
+      lastFilledLevel: 1,
+      levels: { complete: 34, all: 34 },
+      ignoreLevels: [],
+    })
+    bot.data = { ...bot.data, exchange }
+    deal.initialOrders = hiddenLadder(range(2, 34))
+    return { bot, deal }
+  }
+
+  it('§2.7 hidden levels the base covered count: 34 of 34, not 1 of 34', () => {
+    const { bot, deal } = hiddenOpenBot(ExchangeEnum.kucoin)
+    expect(bot.recountComboLevels(deal)).to.deep.equal({
+      complete: 34,
+      all: 34,
+    })
+  })
+
+  it('§2.7 a deal-settings save (book rebuild) keeps 34 of 34', async () => {
+    const { bot, deal } = hiddenOpenBot(ExchangeEnum.kucoin)
+    const ladder34 = hiddenLadder(range(2, 34))
+    bot.createInitialDealOrders = async () => ladder34
+    bot.getDealInitialOrders = () => ladder34
+    await bot.rebuildDealOrders(deal, DEAL_ID)
+    expect(deal.deal.levels).to.deep.equal({ complete: 34, all: 34 })
+    expect(bot.saved[0].levels).to.deep.equal({ complete: 34, all: 34 })
+  })
+
+  it('§2.7 on Bybit (CANCELED rows with a fill count too) still 34 of 34', () => {
+    const { bot, deal } = hiddenOpenBot(ExchangeEnum.bybit)
+    expect(bot.recountComboLevels(deal)).to.deep.equal({
+      complete: 34,
+      all: 34,
+    })
+  })
+
+  it('§2.7 a hidden level whose minigrid closed is no longer hidden: not counted', () => {
+    const { bot, deal } = hiddenOpenBot(ExchangeEnum.kucoin)
+    // Level 34 re-opened (in ignoreLevels): the ladder rebuild marks it visible.
+    deal.initialOrders = [
+      ...hiddenLadder(range(2, 33)),
+      { ...hiddenLadder([34])[0], hide: false },
+    ]
+    expect(bot.recountComboLevels(deal)).to.deep.equal({
+      complete: 33,
+      all: 34,
+    })
+  })
+
+  it('§2.7 a deal without hidden levels is unchanged: 7 of 9', () => {
+    // Base + levels 2..7 filled, 2, 3 and 5 refilled; no active minigrids; a
+    // ladder of levels 2..9.
+    const { bot, deal } = buildBot(
+      [
+        ...refilledRows(),
+        row(TypeOrderEnum.dealRegular, 8, {
+          status: 'CANCELED',
+          executedQty: '0',
+        }),
+      ],
+      { ignoreLevels: [3, 2, 5] },
+    )
+    deal.initialOrders = ladder().filter((o) => o.dcaLevel <= 9)
+    expect(bot.recountComboLevels(deal)).to.deep.equal({
+      complete: 7,
+      all: 9,
+    })
+  })
+
   it('§2.6 a child deal counts its inherited base once', () => {
     expect(
       comboRecountLevels({
