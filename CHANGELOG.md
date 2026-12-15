@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.153.2] - 2026-12-15
+
+### Fixed
+
+- A futures grid whose position was closed on the exchange outside the bot (for example a liquidation the bot never received, or a manual close) now confirms it with two position reads five minutes apart, tells the user, clears the position and stops, instead of re-sending reduce-only levels the exchange refuses
+
 ## [1.153.1] - 2026-12-14
 
 ### Fixed
