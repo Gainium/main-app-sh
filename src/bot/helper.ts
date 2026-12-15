@@ -9,6 +9,12 @@ import {
 import type { StartContext, StartOutcome } from './startHooks'
 import { isKeyPermissionRefusal } from './authGuard'
 import { isPositionAlreadyClosedReason } from './positionAlreadyClosed'
+import { RetryBackoff } from './retryBackoff'
+import { withExchangeCaller } from '../exchange/requestContext'
+import {
+  reconcileDealAgainstVenue,
+  type VenuePositionProbe,
+} from './dca/positionReconcile'
 import { heldAgainst } from './dca/opposingNetPosition'
 import { heldAgainstCloseDelay } from './gridCloseHeldAgainst'
 import {
@@ -146,6 +152,32 @@ const { sleep } = utils
  * second close beside the live one.
  */
 const sellAtStopChase = new Map<string, object>()
+
+/**
+ * Spec 436. Throttles the venue position read a held reduce-only grid level
+ * triggers: a refusal round is a whole ladder of levels, and rounds repeat.
+ */
+const gridPositionProbeBackoff = new RetryBackoff({
+  namespace: 'gpp',
+  minMs: 5 * 60 * 1000,
+  maxMs: 60 * 60 * 1000,
+})
+
+/**
+ * Spec 436. Answered "no position" readings for a grid that still stores one,
+ * as `dpg` does for deals (specs 185, 225): the second reading, at least
+ * `GRID_POSITION_GONE_MIN_GAP_MS` after the first, settles it. A day of
+ * memory, because refusal rounds come at restarts, hours apart.
+ */
+const gridPositionGoneReadings = new RetryBackoff({
+  namespace: 'gpg',
+  minMs: 5 * 60 * 1000,
+  maxMs: 60 * 60 * 1000,
+  memoryMs: 24 * 60 * 60 * 1000,
+})
+const GRID_POSITION_GONE_MIN_GAP_MS = 5 * 60 * 1000
+/** Spec 436 §4.2: the re-probe fires this long after the probe window. */
+const GRID_POSITION_REPROBE_MARGIN_MS = 5 * 1000
 
 function createBotHelper<
   Schema extends BotSchema = BotSchema,
@@ -2552,6 +2584,175 @@ function createBotHelper<
           this.stop(true)
         }
       }
+    }
+    /** Spec 436 §4.5: one venue read per refusal round, not one per level. */
+    private gridPositionProbeInFlight = false
+    /** Spec 436 §4.2: the second reading, taken by the bot itself. */
+    gridPositionReprobeTimer: NodeJS.Timeout | null = null
+
+    private clearGridPositionReprobe() {
+      if (this.gridPositionReprobeTimer) {
+        clearTimeout(this.gridPositionReprobeTimer)
+        this.gridPositionReprobeTimer = null
+      }
+    }
+
+    /**
+     * Spec 436. A reduce-only level was refused because the venue holds no
+     * position to reduce. Spec 379 holds the level, which is right while the
+     * grid's stored position is also empty. When the grid still stores one,
+     * the position was closed on the venue outside the bot (a liquidation the
+     * bot never heard about, or a manual close): confirm it the way deals do
+     * (specs 185, 225), then handle it as `processLiquidationOrder` does —
+     * tell the user, clear the position and stop.
+     */
+    protected override async onGridLevelHeldOnFlatPosition(): Promise<void> {
+      if (this.gridPositionProbeInFlight) {
+        return
+      }
+      this.gridPositionProbeInFlight = true
+      try {
+        await this.reconcileGridPositionGone()
+      } finally {
+        this.gridPositionProbeInFlight = false
+      }
+    }
+
+    private async reconcileGridPositionGone(): Promise<void> {
+      if (
+        !this.data ||
+        !this.futures ||
+        this.data.status === BotStatusEnum.closed ||
+        !(this.data.position.qty > 0)
+      ) {
+        return
+      }
+      const pair = this.data.settings.pair
+      const exchange = `${this.data.exchange ?? ''}`
+      if (typeof this.exchange?.futures_getPositions !== 'function') {
+        return
+      }
+      const parts = [this.botId]
+      if ((await gridPositionProbeBackoff.check(parts)).suppressed) {
+        return
+      }
+      const probeWindow = await gridPositionProbeBackoff.record(
+        parts,
+        'reduce-only level refused on a flat position',
+      )
+      let probe: VenuePositionProbe = { kind: 'unavailable' }
+      try {
+        const positions = await withExchangeCaller('bot.reconcile', () =>
+          this.exchange!.futures_getPositions(pair),
+        )
+        if (positions?.status === StatusEnum.ok && positions.data) {
+          probe = { kind: 'positions', positions: positions.data }
+        }
+      } catch {
+        probe = { kind: 'unavailable' }
+      }
+      const side = this.data.position.side
+      const verdict = reconcileDealAgainstVenue(
+        probe,
+        pair,
+        side === PositionSide.SHORT ? 'SHORT' : 'LONG',
+        !!this.hedge,
+      )
+      if (!verdict.closeDeal) {
+        if (probe.kind === 'positions') {
+          await gridPositionGoneReadings.clear(parts)
+          await gridPositionProbeBackoff.clear(parts)
+          this.clearGridPositionReprobe()
+        }
+        this.handleDebug(
+          `Reduce-only level held; ${verdict.verdict} — keeping the grid position`,
+        )
+        return
+      }
+      if (!this.hedge) {
+        // One-way account: another bot's open deal on this pair nets into
+        // the same venue position, so an empty answer is not ours to judge.
+        const holder = await this.findOpposingDealHolder(pair)
+        if (holder) {
+          this.handleLog(
+            `Reduce-only level held and ${verdict.verdict}, but another bot holds a deal on ${pair} — not treating the grid position as gone`,
+          )
+          return
+        }
+      }
+      const reading = await gridPositionGoneReadings.record(
+        parts,
+        verdict.verdict,
+      )
+      const firstAt = reading.firstAt ?? +new Date()
+      if (
+        reading.attempt < 2 ||
+        +new Date() - firstAt < GRID_POSITION_GONE_MIN_GAP_MS
+      ) {
+        this.handleLog(
+          `Reduce-only level held and ${verdict.verdict} on ${exchange} while the grid stores ${this.data.position.qty} — waiting for a second reading`,
+        )
+        this.clearGridPositionReprobe()
+        const delay =
+          Math.max(
+            probeWindow.until,
+            reading.until,
+            firstAt + GRID_POSITION_GONE_MIN_GAP_MS,
+          ) -
+          +new Date() +
+          GRID_POSITION_REPROBE_MARGIN_MS
+        this.gridPositionReprobeTimer = setTimeout(
+          () => {
+            this.gridPositionReprobeTimer = null
+            this.onGridLevelHeldOnFlatPosition().catch((e) =>
+              this.handleWarn(
+                `Grid position re-check failed: ${(e as Error)?.message ?? e}`,
+              ),
+            )
+          },
+          Math.max(delay, GRID_POSITION_REPROBE_MARGIN_MS),
+        )
+        return
+      }
+      if (
+        !this.data ||
+        this.data.status === BotStatusEnum.closed ||
+        !(this.data.position.qty > 0)
+      ) {
+        return
+      }
+      const { qty } = this.data.position
+      this.handleLog(
+        `Reduce-only level held and ${verdict.verdict} on ${exchange} (${reading.attempt} readings) while the grid stores ${qty} — clearing the position and stopping the bot`,
+      )
+      if (this.shouldProceed()) {
+        this.botEventDb.createData({
+          userId: this.userId,
+          botId: this.botId,
+          event: 'Position',
+          botType: this.botType,
+          description:
+            `${exchange} no longer holds this grid's ${side} position on ${pair} (${qty}) — it was closed on the exchange outside Gainium ` +
+            `(for example by a liquidation or by hand). The bot has cleared the position and stopped, instead of re-sending ` +
+            `reduce-only orders the exchange refuses. ${exchange} did not report the fills that closed it, so the result of that close ` +
+            `is not included in the bot's profit. Check the position history on the exchange for the real result.`,
+          paperContext: !!this.data.paperContext,
+          symbol: pair,
+          type: MessageTypeEnum.warning,
+        })
+      }
+      // `positionRebuildSlice` rebuilds from fills after this point, so a
+      // restart does not bring the vanished position back.
+      this.data.lastPositionChange = +new Date()
+      this.updateData({ lastPositionChange: this.data.lastPositionChange })
+      this.emit('bot settings update', {
+        lastPositionChange: this.data.lastPositionChange,
+      })
+      this.resetPosition()
+      await gridPositionGoneReadings.clear(parts)
+      await gridPositionProbeBackoff.clear(parts)
+      this.clearGridPositionReprobe()
+      await this.stop(true)
     }
     private async processFeeBalance(order: Order) {
       if (

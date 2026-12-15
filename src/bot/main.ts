@@ -7537,6 +7537,15 @@ class MainBot<T extends IMainBot> {
   }
 
   /**
+   * Spec 436: a reduce-only grid level was refused because the venue holds no
+   * position to reduce. The grid helper overrides this to check whether its
+   * own stored position is still on the venue. No-op for every other bot.
+   */
+  protected async onGridLevelHeldOnFlatPosition(_order?: Order): Promise<void> {
+    return
+  }
+
+  /**
    * Spec 078: which OTHER bot of this user holds an open deal on `symbol`, if
    * any — the owner of the position this bot is being refused for.
    *
@@ -13291,6 +13300,15 @@ class MainBot<T extends IMainBot> {
           if (heldGridLevel) {
             this.handleLog(
               `Reduce-only grid level ${order.side} ${order.price} refused on a flat position, hold the level until the position covers it`,
+            )
+            // Spec 436: unless the grid still stores a position the venue no
+            // longer holds. Not awaited: it is a venue read, off this path.
+            this.onGridLevelHeldOnFlatPosition(order).catch((e) =>
+              this.handleWarn(
+                `Grid position check after a held level failed: ${
+                  (e as Error)?.message ?? e
+                }`,
+              ),
             )
           }
           const setError = this.needToSendOrder(order) && !heldGridLevel

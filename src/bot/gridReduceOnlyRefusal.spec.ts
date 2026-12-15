@@ -368,6 +368,33 @@ describe('spec 186: a grid level refused as un-reducible is not re-sent per rebu
     ).to.deep.equal([true])
   })
 
+  it('spec 436 §4.1 a held level asks the grid to check its stored position against the venue', async () => {
+    const kraken = 'wouldNotReducePosition'
+    const asked: any[] = []
+    const bot = makeBot(refuse(kraken))
+    bot.onGridLevelHeldOnFlatPosition = async (o: any) => {
+      asked.push(o)
+    }
+    await bot.sendOrderToExchange(makeOrder())
+    expect(bot.orderErrorSetError, 'still held as a warning').to.deep.equal([false])
+    expect(asked, 'the check is asked once').to.have.length(1)
+
+    store.clear()
+    const askedOther: any[] = []
+    const other = makeBot(refuse('Order quantity exceeds the maximum'))
+    other.onGridLevelHeldOnFlatPosition = async (o: any) => {
+      askedOther.push(o)
+    }
+    await other.sendOrderToExchange(makeOrder())
+    expect(askedOther, 'other reasons are not a flat position').to.have.length(0)
+
+    store.clear()
+    // MainBot's own hook is a no-op (DCA/combo never reach it anyway).
+    const plain = makeBot(refuse(kraken))
+    await plain.sendOrderToExchange(makeOrder())
+    expect(plain.orderErrorSetError).to.deep.equal([false])
+  })
+
   it('§4.6 fails open when Redis is unavailable', async () => {
     ;(RedisClient as any).getInstance = async () => {
       throw new Error('redis down')
