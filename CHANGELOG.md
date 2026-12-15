@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.153.3] - 2026-12-15
+
+### Fixed
+
+- Aster order fees read back from the venue include the builder fee, so a fill's fee matches the venue's trade history instead of being overwritten with the venue fee alone.
+
 ## [1.153.2] - 2026-12-15
 
 ### Fixed
