@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.153.4] - 2026-12-15
+
+### Fixed
+
+- Combo deals now count filled DCA levels by level, not by fill: a level that fills again after its minigrid closes no longer raises the completed-level counter when deal settings are saved or the bot reloads
+
 ## [1.153.3] - 2026-12-15
 
 ### Fixed
