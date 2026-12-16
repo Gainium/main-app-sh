@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.153.7] - 2026-12-16
+
+### Changed
+
+- Aster: the builder fee added to order answers is one shared helper, so every exchange client applies the same rule.
+
 ## [1.153.6] - 2026-12-16
 
 ### Fixed
