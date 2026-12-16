@@ -127,3 +127,34 @@ export function withAsterBuilderFees<P>(
   }
   return payload
 }
+
+/** Connector endpoints whose answers are orders that may carry a fee. */
+const ASTER_ORDER_ENDPOINTS = new Set([
+  'order',
+  'orders/batch',
+  'orders/byid',
+  'orders/cancelBatch',
+  'orders/openBatch',
+])
+
+/**
+ * A connector answer with the builder fee added to the orders it carries, for
+ * the order endpoints of an Aster connection that pays one. Every exchange
+ * client calls this on its answers (core's and any class that replaces
+ * `apiCall`), so the rule lives here once.
+ */
+export function withAsterBuilderFeesOn<P>(
+  endpoint: string,
+  payload: P,
+  exchange: ExchangeEnum | string | undefined | null,
+  chargesBuilderFee: boolean,
+): P {
+  if (!exchange || !ASTER_ORDER_ENDPOINTS.has(endpoint)) {
+    return payload
+  }
+  return withAsterBuilderFees(
+    payload,
+    exchange,
+    asterBuilderFeeRate(exchange, chargesBuilderFee),
+  )
+}
