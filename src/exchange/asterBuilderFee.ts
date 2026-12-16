@@ -24,6 +24,26 @@ export const asterBuilderFeeRate = (
   return leg ? leg.feeTenthBp / 100_000 : 0
 }
 
+/**
+ * The asset Aster takes a trade's fees in when the report does not say:
+ * futures in the quote (margin) asset; spot in what the trade receives, the
+ * base on a buy and the quote on a sell.
+ */
+export const asterFeeAssetOf = (
+  exchange: ExchangeEnum | string | undefined | null,
+  side: string | undefined | null,
+  baseAsset: string | undefined,
+  quoteAsset: string | undefined,
+): string | undefined => {
+  if (exchange === ExchangeEnum.asterUsdm) {
+    return quoteAsset
+  }
+  if (exchange === ExchangeEnum.aster) {
+    return `${side ?? ''}`.toUpperCase() === 'BUY' ? baseAsset : quoteAsset
+  }
+  return undefined
+}
+
 type FeeBearing = {
   side?: string
   executedQty?: string | number

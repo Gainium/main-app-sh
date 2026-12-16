@@ -9,7 +9,13 @@ process.env.NODE_ENV = 'testing'
  */
 import { describe, it } from 'mocha'
 import { expect } from 'chai'
-import { accrueStreamFee, withStreamBuilderFee } from './orderFee'
+import {
+  accrueStreamFee,
+  streamBuilderFee,
+  withStreamBuilderFee,
+} from './orderFee'
+import { asterFeeAssetOf } from '../exchange/asterBuilderFee'
+import { ExchangeEnum } from '../../types'
 
 describe('withStreamBuilderFee', () => {
   it('adds the spot builder fee in base when the fee is taken in base', () => {
@@ -78,5 +84,81 @@ describe('withStreamBuilderFee', () => {
         'USDT',
       ),
     ).to.equal('0')
+  })
+
+  // A maker trade the venue charged nothing for comes with no `N` at all.
+  const makerNoAsset = {
+    commission: '0',
+    lastTradeQuantity: '0.007',
+    priceLastTrade: '1387.15',
+  }
+
+  it('books the futures builder fee on a maker fill that states no fee asset', () => {
+    const out = streamBuilderFee(
+      makerNoAsset,
+      0.00045,
+      'ETH',
+      'USDT',
+      asterFeeAssetOf(ExchangeEnum.asterUsdm, 'BUY', 'ETH', 'USDT'),
+    )
+    expect(out.commissionAsset).to.equal('USDT')
+    expect(+out.commission!).to.be.closeTo(0.00045 * 0.007 * 1387.15, 1e-12)
+    const fee = accrueStreamFee({}, { ...out, tradeId: 9 })
+    expect(+fee.feePaid!).to.be.closeTo(0.0043696, 1e-7)
+    expect(fee.feeAsset).to.equal('USDT')
+  })
+
+  it('treats a missing commission like 0 when no asset is stated', () => {
+    const { commission, ...noCommission } = makerNoAsset
+    void commission
+    const out = streamBuilderFee(noCommission, 0.00045, 'ETH', 'USDT', 'USDT')
+    expect(+out.commission!).to.be.closeTo(0.0043696, 1e-7)
+  })
+
+  it('books the spot builder fee in what the trade receives', () => {
+    const buy = streamBuilderFee(
+      { lastTradeQuantity: '0.0002', priceLastTrade: '45000' },
+      0.0007,
+      'BTC',
+      'USDT',
+      asterFeeAssetOf(ExchangeEnum.aster, 'BUY', 'BTC', 'USDT'),
+    )
+    expect(buy.commissionAsset).to.equal('BTC')
+    expect(+buy.commission!).to.be.closeTo(0.00000014, 1e-12)
+    const sell = streamBuilderFee(
+      { lastTradeQuantity: '0.0002', priceLastTrade: '45000' },
+      0.0007,
+      'BTC',
+      'USDT',
+      asterFeeAssetOf(ExchangeEnum.aster, 'SELL', 'BTC', 'USDT'),
+    )
+    expect(sell.commissionAsset).to.equal('USDT')
+    expect(+sell.commission!).to.be.closeTo(0.0063, 1e-9)
+  })
+
+  it('leaves a stated amount without an asset as reported', () => {
+    const out = streamBuilderFee(
+      { ...makerNoAsset, commission: '0.002' },
+      0.00045,
+      'ETH',
+      'USDT',
+      'USDT',
+    )
+    expect(out).to.deep.equal({
+      commission: '0.002',
+      commissionAsset: undefined,
+    })
+  })
+
+  it('adds nothing on a paid connection, even with no asset stated', () => {
+    const out = streamBuilderFee(makerNoAsset, 0, 'ETH', 'USDT', 'USDT')
+    expect(out.commission).to.equal('0')
+    expect(accrueStreamFee({}, { ...out, tradeId: 9 })).to.deep.equal({})
+  })
+
+  it('names no default asset off Aster', () => {
+    expect(
+      asterFeeAssetOf(ExchangeEnum.binance, 'BUY', 'BTC', 'USDT'),
+    ).to.equal(undefined)
   })
 })

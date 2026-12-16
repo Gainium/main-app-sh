@@ -295,8 +295,13 @@ export function accrueStreamFee(
  * `rate * qty * price` when it is the quote. Any other asset (fee burn in
  * ASTER) is left as reported: converting it needs a rate we do not have, and
  * that order already falls back to the estimate.
+ *
+ * A trade the venue charged nothing for arrives with no commission asset at
+ * all (Binance-style `N` is only pushed when there is a commission). The
+ * builder fee is still charged on it, in `assetWhenUnstated`: the asset the
+ * venue takes fees in for that market and side.
  */
-export function withStreamBuilderFee(
+export function streamBuilderFee(
   msg: {
     commission?: string | number
     commissionAsset?: string | null
@@ -306,8 +311,12 @@ export function withStreamBuilderFee(
   builderFeeRate: number,
   baseAsset: string | undefined,
   quoteAsset: string | undefined,
-): string | number | undefined {
-  const reported = msg?.commission
+  assetWhenUnstated?: string,
+): { commission?: string | number; commissionAsset?: string | null } {
+  const reported = {
+    commission: msg?.commission,
+    commissionAsset: msg?.commissionAsset,
+  }
   if (!(builderFeeRate > 0)) {
     return reported
   }
@@ -316,9 +325,21 @@ export function withStreamBuilderFee(
   if (!(qty > 0) || !(price > 0)) {
     return reported
   }
-  const asset = `${msg?.commissionAsset ?? ''}`.trim().toUpperCase()
-  if (!asset) {
+  const venue = Number(msg?.commission ?? 0)
+  if (!Number.isFinite(venue)) {
     return reported
+  }
+  let asset = `${msg?.commissionAsset ?? ''}`.trim().toUpperCase()
+  if (!asset) {
+    // An unstated asset is only "no venue fee": a stated amount without its
+    // asset cannot be placed, so it stays as reported.
+    if (venue !== 0) {
+      return reported
+    }
+    asset = `${assetWhenUnstated ?? ''}`.trim().toUpperCase()
+    if (!asset) {
+      return reported
+    }
   }
   let builder: number
   if (asset === `${baseAsset ?? ''}`.toUpperCase()) {
@@ -328,11 +349,17 @@ export function withStreamBuilderFee(
   } else {
     return reported
   }
-  const venue = Number(reported ?? 0)
-  if (!Number.isFinite(venue)) {
-    return reported
-  }
-  return `${venue + builder}`
+  return { commission: `${venue + builder}`, commissionAsset: asset }
+}
+
+/** `streamBuilderFee`'s commission alone, for a report that states its asset. */
+export function withStreamBuilderFee(
+  msg: Parameters<typeof streamBuilderFee>[0],
+  builderFeeRate: number,
+  baseAsset: string | undefined,
+  quoteAsset: string | undefined,
+): string | number | undefined {
+  return streamBuilderFee(msg, builderFeeRate, baseAsset, quoteAsset).commission
 }
 
 /**

@@ -64,7 +64,7 @@ import {
   lateFillFeeFields,
   observedFeeOf,
   streamFeeFields,
-  withStreamBuilderFee,
+  streamBuilderFee,
 } from './orderFee'
 import { isFillEvidenceFree, statesQuantity } from './fillEvidence'
 import { marketReference, placementStampsOf } from './orderSlippage'
@@ -86,7 +86,10 @@ import {
 import { bitgetSpotMarketBuyQty } from './bitgetMarketBuyAmount'
 import { statsAfterReset } from './dca/botStatsReset'
 import { isBuilderFeeExchange } from '../exchange/builderFeeVenues'
-import { asterBuilderFeeRate } from '../exchange/asterBuilderFee'
+import {
+  asterBuilderFeeRate,
+  asterFeeAssetOf,
+} from '../exchange/asterBuilderFee'
 import ExchangeChooser from '../exchange/exchangeChooser'
 import { withExchangeCaller } from '../exchange/requestContext'
 import Exchange from '../exchange'
@@ -9228,11 +9231,17 @@ class MainBot<T extends IMainBot> {
       order,
       accrueStreamFee(order, {
         ...msg,
-        commission: withStreamBuilderFee(
+        ...streamBuilderFee(
           msg,
           this.asterStreamBuilderFeeRate,
           order.baseAsset,
           order.quoteAsset,
+          asterFeeAssetOf(
+            this.data?.exchange,
+            order.side,
+            order.baseAsset,
+            order.quoteAsset,
+          ),
         ),
       }),
     )
