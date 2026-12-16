@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.153.6] - 2026-12-16
+
+### Fixed
+
+- Aster: fills the venue charged no fee for (maker futures fills) now record the builder fee instead of no fee.
+
 ## [1.153.5] - 2026-12-15
 
 ### Fixed
