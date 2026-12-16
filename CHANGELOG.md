@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.153.8] - 2026-12-16
+
+### Fixed
+
+- Orders refused while a Kraken Futures market is cancel-only are now held and placed again when it reopens, instead of being dropped and putting the bot in error
+
 ## [1.153.7] - 2026-12-16
 
 ### Changed
