@@ -752,6 +752,10 @@ export const errorDict = {
   'trading price cannot exceed': orderPrice,
   'cannot exceed the current price': orderPrice,
   'market is closed': marketClosed,
+  // Kraken Futures: a market switched to cancel-only refuses every new order
+  // with the bare status `marketIsCancelOnly` until it reopens. The order is
+  // fine; hold it and place it again like a closed market (spec 437).
+  marketIsCancelOnly: marketClosed,
   'Cannot start the bot because of hard limits': 'User limit',
   'Reduce order is rejected': futuresPosition,
   'reduce only order would increase position': futuresPosition,

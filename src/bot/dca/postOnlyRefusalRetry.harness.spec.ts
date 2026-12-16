@@ -30,7 +30,7 @@ import {
 import MainBot from '../main'
 import RedisClient from '../../db/redis'
 import { MathHelper } from '../../utils/math'
-import { marketClosed, orderProcessing } from '../utils'
+import { getErrorSubType, marketClosed, orderProcessing } from '../utils'
 import {
   MARKET_CLOSED_RETRY_MAX_MS,
   MARKET_CLOSED_RETRY_MIN_MS,
@@ -340,5 +340,40 @@ describe('write-off of a post-only refusal (spec 407 §3.2)', () => {
     const bot = makeMainBot('postWouldExecute', orderProcessing)
     await bot.sendOrderToExchange(order())
     expect(bot.held).to.deep.equal([])
+  })
+
+  // Spec 437: Kraken Futures also switches a market to cancel-only and then
+  // refuses every new order with the bare status `marketIsCancelOnly`. Like
+  // post-only, it is about the market, not the order.
+  describe('a cancel-only refusal (spec 437)', () => {
+    const CANCEL_ONLY = 'marketIsCancelOnly'
+
+    it('§3.1 is classified as Market closed, not Uncategorized', () => {
+      expect(getErrorSubType(CANCEL_ONLY)).to.equal(marketClosed)
+      expect(getErrorSubType(`krakenUsdm: ${CANCEL_ONLY}`)).to.equal(
+        marketClosed,
+      )
+    })
+
+    it('§3.2 holds the refused order for the closed-market retry', async () => {
+      store.clear()
+      const bot = makeMainBot(CANCEL_ONLY, getErrorSubType(CANCEL_ONLY))
+      await bot.sendOrderToExchange(order())
+      expect(
+        bot.dbUpdates.some(
+          (u: any) =>
+            u.filter.clientOrderId === 'D-PO-level-3' &&
+            u.update.status === 'CANCELED',
+        ),
+        'the refused id is still written off',
+      ).to.equal(true)
+      expect(bot.held).to.deep.equal([
+        { kind: 'marketClosed', id: 'D-PO-level-3' },
+      ])
+    })
+
+    it('§3.1 the post-only status keeps its own classification', () => {
+      expect(getErrorSubType(POST_ONLY)).to.not.equal(marketClosed)
+    })
   })
 })
