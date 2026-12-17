@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.153.13] - 2026-12-17
+
+### Fixed
+
+- When an exchange makes a pair's order size coarser, stored order sizes are cut to it before sending, and a combo grid left with nothing on the book is rebuilt at the new size
+
 ## [1.153.12] - 2026-12-17
 
 ### Fixed
