@@ -650,6 +650,62 @@ describe('bug #664 — a refused quantity precision must be learned (spec 018)',
       })
     })
 
+    /**
+     * Spec 440 §4.1: once the venue taught the scale, stored sizes are cut to
+     * it before they are sent, so a put-back costs no refusal per order.
+     */
+    describe('spec 440 — sizes cut to the learned scale before sending', () => {
+      it('sends 2 for a stored 2.37 once scale 0 is learned, with no refusal', async () => {
+        const bot = withReports(makeBot(bitgetScale(0)))
+        await QtyStepGuard.record(UUID, SYMBOL, 0)
+
+        await bot.sendOrderToExchange(makeOrder('2.37'))
+
+        expect(bot.venueCalls.map((c: any) => c.quantity)).to.deep.equal([2])
+        expect(bot.ordersDb.rows.get(CLIENT_ID)?.origQty).to.equal('2')
+        expect(bot.processErrorCalls).to.have.length(0)
+      })
+
+      it('does not send a stored size below one step, reports it once and hands it on', async () => {
+        const bot = withReports(makeBot(bitgetScale(0)))
+        const handedOn: any[] = []
+        bot.onQtyBelowVenueStep = (o: any) => handedOn.push(o)
+        await QtyStepGuard.record(UUID, SYMBOL, 0)
+
+        await bot.sendOrderToExchange(makeOrder('0.3091'))
+        await new Promise((r) => setImmediate(r))
+
+        expect(bot.venueCalls, 'nothing reaches the venue').to.have.length(0)
+        expect(bot.orderErrorCalls).to.have.length(0)
+        expect(
+          bot.processErrorCalls.filter(
+            (a: any[]) => a[1] === orderBelowExchangeMinSubType,
+          ),
+        ).to.have.length(1)
+        expect(handedOn.map((o) => o.origQty)).to.deep.equal(['0.3091'])
+      })
+
+      it('leaves a size already on the learned scale alone', async () => {
+        const bot = withReports(makeBot(bitgetScale(0)))
+        await QtyStepGuard.record(UUID, SYMBOL, 0)
+
+        await bot.sendOrderToExchange(makeOrder('3'))
+
+        expect(bot.venueCalls.map((c: any) => c.quantity)).to.deep.equal([3])
+      })
+
+      it('hands a refused below-step level on too (no lesson yet)', async () => {
+        const bot = withReports(makeBot(bitgetScale(0)))
+        const handedOn: any[] = []
+        bot.onQtyBelowVenueStep = (o: any) => handedOn.push(o)
+
+        await bot.sendOrderToExchange(makeOrder('0.1882'))
+
+        expect(bot.venueCalls).to.have.length(1)
+        expect(handedOn).to.have.length(1)
+      })
+    })
+
     describe('§4.4 the Bybit path is unchanged', () => {
       it('still derives d-1 from the Bybit wording', async () => {
         const bot = withReports(makeBot(refusesFinerThan(3)))

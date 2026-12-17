@@ -175,6 +175,14 @@ const gridShortfallNotice = new RetryBackoff({
   memoryMs: 24 * 60 * 60 * 1000,
 })
 const mutexConcurrently = new IdMutex(300)
+/**
+ * Spec 440: how long after a below-step refusal the minigrid's ladder is
+ * rebuilt. A venue put-back sends a whole ladder within a few seconds, and the
+ * rebuild must see all of it refused first.
+ */
+export const PRECISION_REBUILD_DELAY_MS = 15_000
+/** Spec 440: rebuild checks per minigrid while some of its orders rest. */
+export const PRECISION_REBUILD_MAX_CHECKS = 4
 
 export type FullMinigrid = {
   schema: CleanComboMinigridSchema
@@ -722,6 +730,157 @@ function createComboBotHelper<
           m.schema.status !== ComboMinigridStatusEnum.closed,
       )
     }
+    /**
+     * Make a ladder rebuilt by {@link prepareMinigrids} the minigrid's own:
+     * the counts the prune left at 0/0 are rewritten off the rebuilt ladder,
+     * as the fill and prune paths do, and the minigrid is stored. Spec 179
+     * §4.4 (restart) and spec 440 (venue precision change).
+     */
+    private async adoptRebuiltLadder(rebuilt: FullMinigrid) {
+      const currentBalances = this.calculateMinigridBalances(
+        rebuilt.currentOrders,
+      )
+      rebuilt.schema.currentBalances = currentBalances
+      rebuilt.schema.assets = {
+        used: currentBalances,
+        required: currentBalances,
+      }
+      rebuilt.schema.grids = {
+        buy: rebuilt.currentOrders.filter((g) => g.side === OrderSideEnum.buy)
+          .length,
+        sell: rebuilt.currentOrders.filter((g) => g.side === OrderSideEnum.sell)
+          .length,
+      }
+      this.setMinigrid(rebuilt, false)
+      await this.saveMinigrid(rebuilt, {
+        currentBalances: rebuilt.schema.currentBalances,
+        assets: rebuilt.schema.assets,
+        grids: rebuilt.schema.grids,
+      })
+    }
+
+    /** Spec 440: minigrids waiting for their precision rebuild, by id. */
+    private precisionRebuildTimers = new Map<string, NodeJS.Timeout>()
+    /** Spec 440: rebuild checks already spent per minigrid (bounded). */
+    private precisionRebuildChecks = new Map<string, number>()
+    /** Spec 440: minigrids whose every level is below one venue step. */
+    private precisionRebuildReported = new Set<string>()
+
+    /**
+     * Spec 440 §4.2. A grid level of this bot could not be placed because the
+     * venue's quantity step is now coarser than the level (Bitget moved a
+     * stock token to whole units, and the put-back of the venue's daily
+     * cancel-all re-sent every level at its old size). Before this, the level
+     * was written off and its minigrid kept a ladder nothing could place, so
+     * the deal sat with no grid order on the book until a worker restart
+     * rebuilt the ladder (spec 179 §4.4). Do that rebuild here, once the
+     * refusal burst of the put-back has ended.
+     */
+    protected override onQtyBelowVenueStep(order: Order): void {
+      if (order.typeOrder !== TypeOrderEnum.dealGrid || !order.minigridId) {
+        return
+      }
+      this.schedulePrecisionRebuild(`${order.minigridId}`)
+    }
+
+    private schedulePrecisionRebuild(minigridId: string) {
+      if (this.precisionRebuildTimers.has(minigridId)) {
+        return
+      }
+      this.precisionRebuildTimers.set(
+        minigridId,
+        setTimeout(() => {
+          this.precisionRebuildTimers.delete(minigridId)
+          this.rebuildLadderAtVenueStep(minigridId).catch((e) =>
+            this.handleWarn(
+              `Minigrid ${minigridId}: rebuild at the venue quantity step failed: ${e}`,
+            ),
+          )
+        }, PRECISION_REBUILD_DELAY_MS),
+      )
+    }
+
+    /**
+     * Spec 440 §4.2/§4.3. Rebuild a minigrid's ladder at the venue's current
+     * quantity step and place it. Only a minigrid with NOTHING on the book is
+     * rebuilt — the state a restart rebuilds (spec 179) — so no resting order
+     * is ever cancelled or duplicated by this path. While some of its orders
+     * still rest, the check is repeated a bounded number of times.
+     *
+     * @returns what happened, for tests and the log
+     */
+    async rebuildLadderAtVenueStep(
+      minigridId: string,
+    ): Promise<'rebuilt' | 'nothing-placeable' | 'resting' | 'skipped'> {
+      const m = this.getMinigrid(minigridId)
+      if (
+        !m ||
+        ![
+          ComboMinigridStatusEnum.active,
+          ComboMinigridStatusEnum.range,
+        ].includes(m.schema.status)
+      ) {
+        return 'skipped'
+      }
+      const dealId = `${m.schema.dealId}`
+      const deal = this.getDeal(dealId)
+      if (
+        !deal ||
+        deal.deal.status !== DCADealStatusEnum.open ||
+        deal.closeBySl ||
+        deal.closeByTp ||
+        this.isDealClosing(dealId)
+      ) {
+        return 'skipped'
+      }
+      const resting = this.getOrdersByStatusAndDealId({
+        dealId,
+        status: ['NEW', 'PARTIALLY_FILLED'],
+      }).filter(
+        (o) =>
+          o.typeOrder === TypeOrderEnum.dealGrid &&
+          `${o.minigridId}` === minigridId,
+      )
+      if (resting.length) {
+        const checks = (this.precisionRebuildChecks.get(minigridId) ?? 0) + 1
+        this.precisionRebuildChecks.set(minigridId, checks)
+        if (checks < PRECISION_REBUILD_MAX_CHECKS) {
+          this.schedulePrecisionRebuild(minigridId)
+        }
+        return 'resting'
+      }
+      this.precisionRebuildChecks.delete(minigridId)
+      const [rebuilt] = await this.prepareMinigrids([m.schema])
+      const ladder = (rebuilt?.currentOrders ?? []).filter((g) => +g.qty > 0)
+      if (!rebuilt || !ladder.length) {
+        // §4.3: every level is below one step. Nothing can be placed, and
+        // retrying cannot change that; say so once for this minigrid.
+        if (!this.precisionRebuildReported.has(minigridId)) {
+          this.precisionRebuildReported.add(minigridId)
+          const pair = m.schema.symbol.symbol
+          const message = `${pair}: the exchange now accepts larger order sizes for this pair, and every grid level of deal ${dealId} is smaller than that, so its grid orders cannot be placed. The deal's take-profit and stop-loss still apply; change the deal's settings or close it to trade its holding.`
+          this.handleWarn(message)
+          await this.postUserNotice(message, pair)
+        }
+        return 'nothing-placeable'
+      }
+      rebuilt.currentOrders = ladder
+      this.handleLog(
+        `Minigrid ${minigridId} had no order on the book after a venue quantity step change, rebuilt ${ladder.length} levels at ${m.schema.lastPrice}`,
+      )
+      await this.adoptRebuiltLadder(rebuilt)
+      // `prepareMinigrids` gave every level a fresh client order id.
+      this.pendingOrdersList.set(
+        minigridId,
+        (this.pendingOrdersList.get(minigridId) ?? []).concat(ladder),
+      )
+      await this.placeOrders(this.botId, m.schema.symbol.symbol, dealId, {
+        new: ladder,
+        cancel: [],
+      })
+      return 'rebuilt'
+    }
+
     private async prepareMinigrids(
       minigrids: ExcludeDoc<CleanComboMinigridSchema>[],
     ): Promise<FullMinigrid[]> {
@@ -903,30 +1062,7 @@ function createComboBotHelper<
                   this.handleLog(
                     `Minigrid ${m.schema._id} had no ladder, rebuilt ${rebuilt.currentOrders.length} levels at ${m.schema.lastPrice}`,
                   )
-                  // The counts the prune left at 0/0 are rewritten off the
-                  // rebuilt ladder, as the fill and prune paths do.
-                  const currentBalances = this.calculateMinigridBalances(
-                    rebuilt.currentOrders,
-                  )
-                  rebuilt.schema.currentBalances = currentBalances
-                  rebuilt.schema.assets = {
-                    used: currentBalances,
-                    required: currentBalances,
-                  }
-                  rebuilt.schema.grids = {
-                    buy: rebuilt.currentOrders.filter(
-                      (g) => g.side === OrderSideEnum.buy,
-                    ).length,
-                    sell: rebuilt.currentOrders.filter(
-                      (g) => g.side === OrderSideEnum.sell,
-                    ).length,
-                  }
-                  this.setMinigrid(rebuilt, false)
-                  await this.saveMinigrid(rebuilt, {
-                    currentBalances: rebuilt.schema.currentBalances,
-                    assets: rebuilt.schema.assets,
-                    grids: rebuilt.schema.grids,
-                  })
+                  await this.adoptRebuiltLadder(rebuilt)
                   continue
                 }
               }

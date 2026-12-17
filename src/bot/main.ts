@@ -2424,6 +2424,57 @@ class MainBot<T extends IMainBot> {
   }
 
   /**
+   * Spec 440: a resting-size order of this bot can no longer be expressed at
+   * the venue's quantity step (the venue made the pair coarser and the order
+   * rounds down to nothing). Called once per such order, after the user has
+   * been told. No-op by default; the combo engine rebuilds the minigrid's
+   * ladder at the new step so the deal is not left with nothing on the book.
+   */
+  protected onQtyBelowVenueStep(_order: Order): void {
+    return
+  }
+
+  /**
+   * Spec 438 §4.3 / spec 440: tell the user that `order` was not placed
+   * because its quantity is below one step of the venue's current quantity
+   * rule, then hand it to {@link MainBot#onQtyBelowVenueStep}. Never throws:
+   * reporting must not break the order path.
+   */
+  protected reportBelowVenueStep(
+    order: Order,
+    step: number,
+    venueReply?: string,
+  ): void {
+    const message = `${order.symbol}: ${order.side} order at ${order.price} was not placed. Its quantity ${order.origQty} is smaller than ${step}, the smallest size the exchange now accepts for this pair.${
+      venueReply ? ` Exchange reply: ${venueReply}` : ''
+    }`
+    this.handleLog(
+      `Order ${order.clientOrderId} below the venue quantity step ${step} (qty ${order.origQty}), not retried`,
+    )
+    Promise.resolve()
+      .then(() =>
+        this.processError(
+          this.botId,
+          orderBelowExchangeMinSubType,
+          false,
+          false,
+          true,
+          message,
+          +new Date(),
+          message,
+          false,
+          order.symbol,
+        ),
+      )
+      .catch(() => undefined)
+    try {
+      this.onQtyBelowVenueStep(order)
+    } catch (e) {
+      this.handleWarn(`Below-step follow-up for ${order.clientOrderId}: ${e}`)
+    }
+  }
+
+  /**
    * Place one venue-cancelled order back, if the engine still wants that
    * level. Returns whether an order was sent. Spec 247.
    */
@@ -11719,6 +11770,36 @@ class MainBot<T extends IMainBot> {
       this.endMethod(_id)
       return returnError ? reason : undefined
     }
+    // Spec 440 §4.1: a quantity this connection's venue has already refused
+    // as too fine (spec 018 / 438) is cut to the learned scale BEFORE it is
+    // sent. Stored levels (venue-cancel put-backs, spec 247; restored
+    // ladders) carry the size they were made with, and re-sending that would
+    // cost one refusal per order every time. Limit orders only: their size
+    // is always the base quantity, the unit the lesson was learned in. A
+    // size that rounds to nothing is not sent at all.
+    if (order.type !== OrderTypeEnum.market) {
+      const learnedScale = QtyStepGuard.peek(
+        this.data?.exchangeUUID,
+        order.symbol,
+      )
+      if (
+        learnedScale !== null &&
+        this.math.countDecimals(sendQty) > learnedScale
+      ) {
+        const cut = this.math.round(sendQty, learnedScale, true)
+        if (!(cut > 0)) {
+          this.reportBelowVenueStep(order, decimalsToStep(learnedScale))
+          // Already reported, so no reason string: callers hand a string to
+          // the generic order-error handler, which would report it again.
+          this.endMethod(_id)
+          return
+        }
+        this.handleLog(
+          `Order ${order.clientOrderId} ${order.symbol} quantity ${order.origQty} cut to the learned venue scale ${learnedScale}: ${cut}`,
+        )
+        order.origQty = `${cut}`
+      }
+    }
     const ed = await this.getExchangeInfo(order.symbol)
     if (
       this.isBitget &&
@@ -12873,28 +12954,11 @@ class MainBot<T extends IMainBot> {
               }
               if (requantized <= 0) {
                 belowVenueStepShortCircuit = true
-                const step = decimalsToStep(learned ?? accepted)
-                const message = `${order.symbol}: ${order.side} order at ${order.price} was not placed. Its quantity ${order.origQty} is smaller than ${step}, the smallest size the exchange now accepts for this pair. Exchange reply: ${request.reason}`
-                this.handleLog(
-                  `Order ${order.clientOrderId} below the venue quantity step ${step} (qty ${order.origQty}), not retried`,
+                this.reportBelowVenueStep(
+                  order,
+                  decimalsToStep(learned ?? accepted),
+                  request.reason,
                 )
-                // Reporting must never break the order path.
-                Promise.resolve()
-                  .then(() =>
-                    this.processError(
-                      this.botId,
-                      orderBelowExchangeMinSubType,
-                      false,
-                      false,
-                      true,
-                      message,
-                      +new Date(),
-                      message,
-                      false,
-                      order.symbol,
-                    ),
-                  )
-                  .catch(() => undefined)
               }
             }
           }
