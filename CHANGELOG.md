@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.153.10] - 2026-12-17
+
+### Fixed
+
+- Bitget orders refused because a pair now accepts fewer quantity decimals are re-sent at a size the exchange accepts; an order too small for the new size gets a clear below-minimum warning
+
 ## [1.153.9] - 2026-12-17
 
 ### Changed
