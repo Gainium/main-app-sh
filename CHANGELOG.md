@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.153.9] - 2026-12-17
+
+### Changed
+
+- Bot error and warning alerts pass the failing pair to the alert hook
+
 ## [1.153.8] - 2026-12-16
 
 ### Fixed
