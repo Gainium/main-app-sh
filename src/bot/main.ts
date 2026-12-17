@@ -14198,6 +14198,14 @@ class MainBot<T extends IMainBot> {
               price: o.price,
             }))
             .sort((a, b) => +b.executedQty - +a.executedQty)[0]
+          // Spec `439`. The latest dated report the bot already holds. A cancel
+          // answer may carry no time (Binance spot says `updateTime: -1`), and
+          // the copy below would write that over the fill's own time.
+          const datedBefore = Math.max(
+            ...[order, heldWhenAnswered].map((o) =>
+              o && +o.updateTime > 0 ? +o.updateTime : 0,
+            ),
+          )
           Object.keys(order).map((key) => {
             if (Object.prototype.hasOwnProperty.call(request.data, key)) {
               if (
@@ -14263,6 +14271,15 @@ class MainBot<T extends IMainBot> {
           }
           if (order.updateTime === -1) {
             order.updateTime = request.data.updateTime
+          }
+          // Spec `439`. A row promoted to FILLED is a fill and must be dated, or
+          // the order timeline and its export (both keyed on `updateTime`) never
+          // list it. Rows that stay CANCELED keep the answer's value: readers
+          // use a positive `updateTime` there to decide which fills to trust.
+          if (order.status === 'FILLED' && !(+order.updateTime > 0)) {
+            const ended = +(request.data.transactTime ?? 0)
+            order.updateTime =
+              datedBefore > 0 ? datedBefore : ended > 0 ? ended : order.updateTime
           }
           if (order.transactTime === -1) {
             order.transactTime = request.data.transactTime
