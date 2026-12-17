@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.153.11] - 2026-12-17
+
+### Fixed
+
+- Every retry loop in the grid position check now declares how it ends, so the retry-loop guard test passes again
+
 ## [1.153.10] - 2026-12-17
 
 ### Fixed
