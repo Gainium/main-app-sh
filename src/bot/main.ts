@@ -4991,7 +4991,12 @@ class MainBot<T extends IMainBot> {
     return
   }
 
-  cbEmit(_setError: boolean, _message: string) {
+  /**
+   * User-alert hook for a raised bot message. `symbol` is the pair the
+   * occurrence failed on, when known (a multi-pair bot's error otherwise
+   * cannot say which coin); undefined for bot-level conditions.
+   */
+  cbEmit(_setError: boolean, _message: string, _symbol?: string) {
     return
   }
 
@@ -5357,7 +5362,15 @@ class MainBot<T extends IMainBot> {
           // cooldown warning without parsing the message text. No event rename.
           subType,
         })
-        this.cbEmit(setError, messageToSet)
+        // The failing pair only when the caller named it, or the bot has a
+        // single pair — never the `settings.pair[0]` fallback, which would
+        // label a multi-pair bot's bot-level error with an unrelated coin.
+        const pairs = [this.data?.settings.pair ?? []].flat()
+        this.cbEmit(
+          setError,
+          messageToSet,
+          _symbol ?? (pairs.length === 1 ? pairs[0] : undefined),
+        )
       }
     }
 
