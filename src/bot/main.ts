@@ -124,6 +124,7 @@ import {
   orderWaitingForPrice,
   positionLeftOpen,
   unplaceableGridOrderSubType,
+  orderBelowExchangeMinSubType,
   webhookSignalIgnored,
 } from './utils'
 import {
@@ -195,6 +196,7 @@ import QtyStepGuard, {
   decimalsToStep,
   deriveAcceptedDecimals,
   isQtyDecimalsRefusal,
+  venueQtyScaleFromRefusal,
 } from './qtyStepGuard'
 import {
   HEDGE_REFUSAL_MAX_AGE_MS,
@@ -12251,6 +12253,9 @@ class MainBot<T extends IMainBot> {
         let refusalHeldForRetry = false
         // Set when this refusal ended the order's give-up clock (spec 434).
         let refusalGaveUp = false
+        // Set when the venue's quantity step is coarser than this whole order
+        // and it was reported as below the exchange minimum (spec 438).
+        let belowVenueStepShortCircuit = false
         // Set when a DCA order is held past its deal ladder (spec 294): the
         // market it was held at.
         let heldPastLadderAt: number | undefined
@@ -12832,11 +12837,19 @@ class MainBot<T extends IMainBot> {
           // coin-M, OKX-contract and Bybit market-buy paths above send a
           // converted number, and deriving a base-asset precision from one of
           // those would learn a fiction.
+          //
+          // Spec 438: Bitget states the scale it accepts (`size checkBDScale
+          // … checkScale=N`), which is exact, so it is used as is. When
+          // rounding down to it leaves nothing, the level is smaller than the
+          // venue's smallest size: say so for the pair instead of the generic
+          // "Invalid order argument".
+          const venueQtyScale = venueQtyScaleFromRefusal(request.reason)
           if (
-            isQtyDecimalsRefusal(request.reason) &&
+            (venueQtyScale !== null || isQtyDecimalsRefusal(request.reason)) &&
             requestData.quantity === parseFloat(order.origQty)
           ) {
-            const accepted = deriveAcceptedDecimals(requestData.quantity)
+            const accepted =
+              venueQtyScale ?? deriveAcceptedDecimals(requestData.quantity)
             if (accepted !== null) {
               const learned = await QtyStepGuard.record(
                 this.data.exchangeUUID,
@@ -12857,6 +12870,31 @@ class MainBot<T extends IMainBot> {
                 order.origQty = `${requantized}`
                 this.endMethod(_id)
                 return this.sendOrderToExchange(order, returnError, count)
+              }
+              if (requantized <= 0) {
+                belowVenueStepShortCircuit = true
+                const step = decimalsToStep(learned ?? accepted)
+                const message = `${order.symbol}: ${order.side} order at ${order.price} was not placed. Its quantity ${order.origQty} is smaller than ${step}, the smallest size the exchange now accepts for this pair. Exchange reply: ${request.reason}`
+                this.handleLog(
+                  `Order ${order.clientOrderId} below the venue quantity step ${step} (qty ${order.origQty}), not retried`,
+                )
+                // Reporting must never break the order path.
+                Promise.resolve()
+                  .then(() =>
+                    this.processError(
+                      this.botId,
+                      orderBelowExchangeMinSubType,
+                      false,
+                      false,
+                      true,
+                      message,
+                      +new Date(),
+                      message,
+                      false,
+                      order.symbol,
+                    ),
+                  )
+                  .catch(() => undefined)
               }
             }
           }
@@ -13352,6 +13390,7 @@ class MainBot<T extends IMainBot> {
             !marketClosedShortCircuit &&
             !flatCloseShortCircuit &&
             !givenUpShortCircuit &&
+            !belowVenueStepShortCircuit &&
             heldPastLadderAt === undefined
           ) {
             this.handleOrderErrors(

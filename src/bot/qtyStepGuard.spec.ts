@@ -38,7 +38,9 @@ import {
   deriveAcceptedDecimals,
   decimalsToStep,
   isQtyDecimalsRefusal,
+  venueQtyScaleFromRefusal,
 } from './qtyStepGuard'
+import { orderBelowExchangeMinSubType } from './utils'
 
 /** The exact Bybit wording behind the reported rows. */
 const REASON = 'Order quantity has too many decimals.'
@@ -547,6 +549,117 @@ describe('bug #664 — a refused quantity precision must be learned (spec 018)',
         'the row every other bot on this pair shares must be untouched',
       ).to.equal(0.0001)
       expect(bot.sharedRow.baseAsset.minAmount).to.equal(0.0001)
+    })
+  })
+
+  /**
+   * Spec 438: Bitget states the accepted size scale in its refusal. A stock
+   * token moved to whole units at the venue, and the put-back of a
+   * venue-cancelled order re-sent its stored fractional quantity.
+   */
+  describe('spec 438 — Bitget size-scale refusal', () => {
+    const bitgetReason = (qty: number | string, scale = 0) =>
+      `parameter verification exception size checkBDScale error value=${qty} checkScale=${scale}`
+
+    /** Accepts only quantities with at most `scale` decimals, Bitget wording. */
+    const bitgetScale = (scale: number) => {
+      const accept = refusesFinerThan(scale)
+      const math = new MathHelper()
+      return async (req: any) =>
+        math.countDecimals(req.quantity) > scale
+          ? {
+              status: StatusEnum.notok,
+              reason: bitgetReason(req.quantity, scale),
+              data: null,
+            }
+          : accept(req)
+    }
+
+    const withReports = (bot: any) => {
+      bot.processErrorCalls = [] as any[]
+      bot.orderErrorCalls = [] as any[]
+      bot.processError = async (...args: any[]) => {
+        bot.processErrorCalls.push(args)
+      }
+      bot.handleOrderErrors = (...args: any[]) => {
+        bot.orderErrorCalls.push(args)
+      }
+      return bot
+    }
+
+    describe('§4.1 recognising the refusal', () => {
+      it('reads the scale Bitget states', () => {
+        expect(
+          venueQtyScaleFromRefusal(
+            'parameter verification exception size checkbdscale error value=1.0299 checkscale=0',
+          ),
+        ).to.equal(0)
+        expect(venueQtyScaleFromRefusal(bitgetReason('0.12345', 4))).to.equal(4)
+      })
+      it('ignores the market-buy quote-amount variant (spec 084)', () => {
+        expect(
+          venueQtyScaleFromRefusal(
+            'parameter verification exception delegateAmount checkBDScale error value=10.1234567 checkScale=6',
+          ),
+        ).to.equal(null)
+      })
+      it('ignores Bybit wording and unrelated refusals', () => {
+        expect(venueQtyScaleFromRefusal(REASON)).to.equal(null)
+        expect(venueQtyScaleFromRefusal('Insufficient balance')).to.equal(null)
+        expect(venueQtyScaleFromRefusal(undefined)).to.equal(null)
+      })
+    })
+
+    describe('§4.2 the retry', () => {
+      it('re-sends a DCA order rounded down to whole units', async () => {
+        const bot = withReports(makeBot(bitgetScale(0)))
+
+        await bot.sendOrderToExchange(makeOrder('1.0299'))
+
+        expect(bot.venueCalls.map((c: any) => c.quantity)).to.deep.equal([
+          1.0299, 1,
+        ])
+        expect(bot.ordersDb.rows.get(CLIENT_ID)?.status).to.equal('NEW')
+        expect(QtyStepGuard.peek(UUID, SYMBOL)).to.equal(0)
+      })
+    })
+
+    describe('§4.3 a level smaller than one step', () => {
+      it('is not re-sent and is reported as below the exchange minimum', async () => {
+        const bot = withReports(makeBot(bitgetScale(0)))
+
+        await bot.sendOrderToExchange(makeOrder('0.1882'))
+
+        expect(bot.venueCalls).to.have.length(1)
+        expect(
+          bot.orderErrorCalls,
+          'must not fall through to the generic "Invalid order argument" report',
+        ).to.have.length(0)
+        const below = bot.processErrorCalls.filter(
+          (a: any[]) => a[1] === orderBelowExchangeMinSubType,
+        )
+        expect(below).to.have.length(1)
+        const [, , terminal, setError, , message, , , , symbol] = below[0]
+        expect(terminal).to.equal(false)
+        expect(setError).to.equal(false)
+        expect(symbol).to.equal(SYMBOL)
+        expect(message).to.contain(SYMBOL)
+        expect(message).to.contain('0.1882')
+        expect(message).to.contain('104.52')
+        expect(message).to.match(/smallest size/i)
+      })
+    })
+
+    describe('§4.4 the Bybit path is unchanged', () => {
+      it('still derives d-1 from the Bybit wording', async () => {
+        const bot = withReports(makeBot(refusesFinerThan(3)))
+
+        await bot.sendOrderToExchange(makeOrder('0.2473'))
+
+        expect(bot.venueCalls.map((c: any) => c.quantity)).to.deep.equal([
+          0.2473, 0.247,
+        ])
+      })
     })
   })
 })

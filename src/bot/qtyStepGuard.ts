@@ -90,6 +90,29 @@ export const isQtyDecimalsRefusal = (reason?: string | null): boolean =>
   reason.toLowerCase().indexOf('quantity has too many decimals') !== -1
 
 /**
+ * The quantity scale a venue states in its refusal, or null.
+ *
+ * Bitget refuses a base quantity finer than the symbol's current scale with
+ * `parameter verification exception size checkBDScale error value=1.0299
+ * checkScale=0` (spec 438). The number after `checkScale` is the precision
+ * it accepts, which is exact, unlike the one-decimal-fewer guess that
+ * {@link deriveAcceptedDecimals} makes from Bybit's wording.
+ *
+ * Only the `size` variant. Bitget's market-buy `delegateAmount checkBDScale`
+ * refusal is about a QUOTE amount (spec 084) and must not teach a base
+ * precision.
+ */
+export const venueQtyScaleFromRefusal = (
+  reason?: string | null,
+): number | null => {
+  if (typeof reason !== 'string') {
+    return null
+  }
+  const m = /\bsize checkbdscale error\b.*?\bcheckscale=(\d+)/i.exec(reason)
+  return m ? Number(m[1]) : null
+}
+
+/**
  * The precision a refusal proves the venue accepts.
  *
  * The venue refused the quantity we sent, so whatever it accepts is strictly
