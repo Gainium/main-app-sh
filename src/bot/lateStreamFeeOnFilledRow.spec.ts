@@ -34,7 +34,8 @@ type Row = Record<string, any>
 /**
  * `orders` in memory. `updateData` applies only when every filter field
  * matches. It knows exactly the operators this path and `updateOrderOnDb`
- * use: equality, `$ne`, `$in`, `$exists`, `$and`.
+ * use: equality, `$ne`, `$in`, `$nin`, `$exists`, `$regex`, `$lt`, `$and`,
+ * `$or` (the superseding filter of `orderWriteFilter`).
  */
 function ordersCollection(rows: Row[]) {
   const writes: { filter: Row; update: Row }[] = []
@@ -43,9 +44,13 @@ function ordersCollection(rows: Row[]) {
   const ok = (r: Row, f: Row): boolean =>
     Object.entries(f).every(([k, cond]) => {
       if (k === '$and') return (cond as Row[]).every((c) => ok(r, c))
+      if (k === '$or') return (cond as Row[]).some((c) => ok(r, c))
       const v = get(r, k)
       if (cond && typeof cond === 'object' && !Array.isArray(cond)) {
         if ('$ne' in cond) return v !== cond.$ne
+        if ('$nin' in cond) return !(cond.$nin as unknown[]).includes(v)
+        if ('$regex' in cond) return new RegExp(cond.$regex).test(`${v ?? ''}`)
+        if ('$lt' in cond) return v != null && +v < +cond.$lt
         if ('$in' in cond)
           return (cond.$in as unknown[]).some((x) =>
             x === null ? v == null : v === x,
@@ -539,7 +544,8 @@ describe('spec 286: a late stream fee for an order the placement answer filled',
     expect(rec.logs.join('\n')).to.include(`LATE-FEE-DROP ${id} tracked but not held`)
   })
 
-  it('§4.7 a deduped report for a held FILLED order with no fee is logged', async () => {
+  it('§4.10 a deduped report for a held FILLED order with no fee lands its fee', async () => {
+    // Was §4.7's "already processed" drop: the fee is now taken, not logged.
     const id = 'D-TP-dropDeduped0000000000000001'
     const row = answered(id)
     const { bot: b, rec } = bot([row])
@@ -547,7 +553,105 @@ describe('spec 286: a late stream fee for an order the placement answer filled',
     b.processedOrders.set(`${id}FILLED53`, { id, status: 'FILLED', qty: 53 })
     await b.accountCallback(lateReport(id))
     await settle(b)
-    expect(rec.logs.join('\n')).to.include(`LATE-FEE-DROP ${id} already processed`)
+    await tick(10)
+    expect(feeFields(row)).to.deep.equal({ feePaid: FEE, feeAsset: 'USD' })
+    expect(b.orders.get(id).feePaid, 'held copy has it too').to.equal(FEE)
+    expect(rec.filled, 'no second fill handling').to.have.length(0)
+    expect(rec.logs.join('\n')).to.not.include('LATE-FEE-DROP')
+  })
+
+  it('§4.9 write-behind race: the answer\'s FILLED write commits between the late-fee write and the stream write', async () => {
+    // Prod shape: the write-ahead row reads NEW; the placement answer's FILLED
+    // write (no fee, unawaited) is still in flight when the fee-bearing FILLED
+    // report is processed, and commits before the report's own write runs.
+    const id = 'D-TP-writeBehindRace00000000000001'
+    const row = answered(id, { status: 'NEW', executedQty: '0', orderId: '-1' })
+    const { bot: b, db, rec } = bot([row])
+    b.setOrder(answered(id))
+    const answerCommit = tick(10).then(() =>
+      Object.assign(row, { status: 'FILLED', executedQty: '53', orderId: 'kraken-1' }),
+    )
+    const update = db.updateData
+    db.updateData = async (f: Row, u: Row) => {
+      // `updateOrderOnDb` (no botId in its filter) runs after the answer lands.
+      if (!('botId' in f)) await answerCommit
+      return update(f, u)
+    }
+    await b.accountCallback(lateReport(id))
+    await settle(b)
+    await answerCommit
+    await tick(20)
+    expect(row.status).to.equal('FILLED')
+    expect(feeFields(row)).to.deep.equal({ feePaid: FEE, feeAsset: 'USD' })
+    expect(rec.logs.join('\n')).to.not.include('LATE-FEE-DROP')
+  })
+
+  it('§4.9 the report\'s own write lands first: the fee rides on it, the late-fee write is refused', async () => {
+    const id = 'D-TP-writeBehindFirst0000000000001'
+    const row = answered(id, { status: 'NEW', executedQty: '0', orderId: '-1' })
+    const { bot: b } = bot([row])
+    b.setOrder(answered(id))
+    await b.accountCallback(lateReport(id))
+    await settle(b)
+    await tick(20)
+    // The answer's write arrives last and is refused by the FILLED row.
+    expect(row.status).to.equal('FILLED')
+    expect(feeFields(row)).to.deep.equal({ feePaid: FEE, feeAsset: 'USD' })
+  })
+
+  /** Kraken Futures' two reports of one partial fill, 1 ms apart. */
+  const openOrders = (id: string) =>
+    krakenReport(id, {
+      orderStatus: 'PARTIALLY_FILLED',
+      orderType: 'LIMIT',
+      totalTradeQuantity: '36',
+      totalQuoteTradeQuantity: '0',
+      feePaid: undefined,
+      feeAsset: undefined,
+    })
+  const fills = (id: string, feePaid = '0.0056052') =>
+    krakenReport(id, {
+      orderStatus: 'PARTIALLY_FILLED',
+      orderType: 'LIMIT',
+      totalTradeQuantity: '36',
+      totalQuoteTradeQuantity: '34.29',
+      eventTime: AT + 417,
+      feePaid,
+      feeAsset: 'USD',
+    })
+
+  it('§4.10 a fills report deduped against the fee-less open_orders report keeps its fee', async () => {
+    const id = 'D-BO-dedupedFills000000000000001'
+    const row = answered(id, { typeOrder: 'dealStart', type: 'LIMIT', status: 'NEW', executedQty: '0' })
+    const { bot: b, db } = bot([row])
+    b.setOrder({ ...row })
+    // The open_orders report's write is slow to commit.
+    const update = db.updateData
+    db.updateData = async (f: Row, u: Row) => {
+      if (!('botId' in f)) await tick(10)
+      return update(f, u)
+    }
+    await b.accountCallback(openOrders(id))
+    await b.accountCallback(fills(id))
+    await settle(b)
+    await tick(30)
+    expect(b.orders.get(id).feePaid, 'held copy').to.equal('0.0056052')
+    expect(row.status).to.equal('PARTIALLY_FILLED')
+    expect(row.executedQty).to.equal('36')
+    expect(feeFields(row)).to.deep.equal({ feePaid: '0.0056052', feeAsset: 'USD' })
+  })
+
+  it('§4.10 a deduped report never overwrites a fee the held order has', async () => {
+    const id = 'D-BO-dedupedHasFee00000000000001'
+    const row = answered(id, { typeOrder: 'dealStart', type: 'LIMIT', status: 'NEW', executedQty: '0' })
+    const { bot: b } = bot([row])
+    b.setOrder({ ...row })
+    await b.accountCallback(fills(id, '0.001'))
+    await b.accountCallback(fills(id, '0.002'))
+    await settle(b)
+    await tick(20)
+    expect(b.orders.get(id).feePaid).to.equal('0.001')
+    expect(row.feePaid).to.equal('0.001')
   })
 
   it('§4.4 never overwrites a fee the row already holds', async () => {

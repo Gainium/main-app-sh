@@ -10095,9 +10095,16 @@ class MainBot<T extends IMainBot> {
         const origExecutedQty = +order.executedQty
         order = await this.fillPartiallyFilledOrder(order)
         const newExecutedQty = +order.executedQty
-        this.updateOrderOnDb(order, origExecutedQty < newExecutedQty)
+        const saved = this.trackOrderWrite(
+          order.clientOrderId,
+          this.updateOrderOnDb(order, origExecutedQty < newExecutedQty),
+        )
         if (lateFee && order.status === 'FILLED') {
-          void this.recordLateFillFee(order.clientOrderId, lateFee)
+          // Spec 286 §4.9: after this report's own write, never beside it. The
+          // two race the placement answer's unawaited FILLED write otherwise.
+          void saved.then(() =>
+            this.recordLateFillFee(order.clientOrderId, lateFee),
+          )
         }
         if (this.needToSendOrder(order)) {
           this.emit('bot update', order)
@@ -10139,13 +10146,24 @@ class MainBot<T extends IMainBot> {
           this.noteVenueCancel(order, venueCancelReason(msg))
         }
       } else {
+        // Spec 286 §4.10: a duplicate of a report already processed (same
+        // order, status and quantity) can still be the one stating the fee —
+        // Kraken Futures sends a fee-less `open_orders` and a fee-bearing
+        // `fills` report of one fill. Take its fee when the order has none.
         const held = this.getOrderFromMap(orderId)
+        const fee = streamFeeFields(msg)
         if (
-          held?.status === 'FILLED' &&
-          !hasObservedFee(held) &&
-          lateFillFeeFields(msg)
+          held &&
+          !hasObservedFee(held, this.data?.exchange) &&
+          hasObservedFee(fee, this.data?.exchange)
         ) {
-          this.logLateFeeDrop(orderId, 'already processed')
+          this.setOrder({ ...held, ...fee })
+          const prior =
+            this.pendingOrderWrites?.get(held.clientOrderId) ??
+            Promise.resolve()
+          void prior.then(() =>
+            this.recordLateFillFee(held.clientOrderId, fee, false),
+          )
         }
       }
       next()
@@ -14447,13 +14465,35 @@ class MainBot<T extends IMainBot> {
   }
 
   /**
+   * The last `updateOrderOnDb` processOrderQueue issued per order. A fee-only
+   * write for that order waits for it (spec 286 §4.9, §4.10). Lazily created:
+   * never rejects, and an entry is dropped once its write settles.
+   */
+  pendingOrderWrites?: Map<string, Promise<void>>
+
+  trackOrderWrite(clientOrderId: string, write: Promise<void>): Promise<void> {
+    const done = write.catch((e) => {
+      this.handleWarn(`Order ${clientOrderId} not saved: ${e}`)
+    })
+    const pending = (this.pendingOrderWrites ??= new Map())
+    pending.set(clientOrderId, done)
+    void done.then(() => {
+      if (pending.get(clientOrderId) === done) {
+        pending.delete(clientOrderId)
+      }
+    })
+    return done
+  }
+
+  /**
    * Record the fee a late FILLED stream report states for an order whose fill
    * is already booked (spec 286 §4.4). One `$set` of the fee fields only,
    * guarded so it lands only on this bot's FILLED row that holds no fee yet:
    * idempotent, never overwrites a fee, never touches status, quantities or
    * `updateTime` (the partial `latestOrders_filled` index entry stays put).
    * `updateOrderOnDb` cannot carry it — its status guard refuses FILLED rows.
-   * A failure is logged and changes nothing else.
+   * A failure is logged and changes nothing else. `requireFilled: false` (a
+   * deduped report, §4.10) drops the FILLED condition and keeps the no-fee one.
    */
   /** A fee-bearing FILLED report whose fee is not saved (spec 286 §4.7). */
   logLateFeeDrop(clientOrderId: string, reason: string) {
@@ -14469,13 +14509,14 @@ class MainBot<T extends IMainBot> {
   async recordLateFillFee(
     clientOrderId: string,
     fields: NonNullable<ReturnType<typeof lateFillFeeFields>>,
+    requireFilled = true,
   ): Promise<void> {
     try {
       const res = await this.ordersDb.updateData(
         {
           clientOrderId,
           botId: this.botId,
-          status: 'FILLED',
+          ...(requireFilled ? { status: 'FILLED' } : {}),
           feePaid: { $in: [null, ''] },
           'feeBreakdown.0': { $exists: false },
         },
@@ -14500,7 +14541,7 @@ class MainBot<T extends IMainBot> {
           clientOrderId,
           !row
             ? 'no stored row'
-            : row.status !== 'FILLED'
+            : requireFilled && row.status !== 'FILLED'
               ? `stored row not FILLED (${row.status})`
               : this.guardRefusedReason(row),
         )

@@ -137,6 +137,7 @@ const REAL_FROM_MAIN_BOT = [
   'fillPartiallyFilledOrder',
   'buyRemainder',
   'processOrderQueue',
+  'trackOrderWrite',
 ] as const
 
 describe('a topped-up base entry is erased by its own cancel report (spec 088)', () => {
