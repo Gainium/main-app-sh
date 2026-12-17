@@ -387,6 +387,8 @@ export const RETRY_LOOP_ENDINGS: Record<string, string> = {
   mtg: 'ledger of a count-based give-up (5 re-sends)',
   dpp: 'not a send: throttles position probes',
   dpg: 'not a send: counts position-gone readings',
+  gpp: 'not a send: throttles grid position probes (spec 436)',
+  gpg: 'not a send: counts grid position-gone readings; second reading >= 5 min apart settles it (spec 436)',
   sbr: 'not a send: counts shortfall readings',
   sbh: 'hold with a 7-day window; re-sends go through the send gate',
   lk: 'not a send: venue lockout window',
