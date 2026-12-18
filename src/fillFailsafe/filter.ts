@@ -21,6 +21,13 @@ import {
  * un-cross resets the debounce. Candidates carry a TTL (FF_CANDIDATE_TTL_MS)
  * after which they re-debounce from scratch. A per-order false-positive cooldown
  * (FF_FP_COOLDOWN_MS) suppresses re-candidacy after a confirm found no fill.
+ *
+ * Touch re-check (core spec 444): the debounce deliberately ignores crossings
+ * shorter than FF_DEBOUNCE_MS, but a short spike can still fill a limit order,
+ * and once the price pulls back nothing would ever look at it again. The first
+ * crossed tick of an episode therefore arms `touchedAt`; `dueTouches` turns it
+ * into ONE candidate FF_TOUCH_RECHECK_MS later unless the order graduated or a
+ * confirm settled it in the meantime.
  */
 
 const fresh = (): OrderDebounce => ({
@@ -133,15 +140,45 @@ export function candidateFilter(
 
     if (d.candidateAt !== null) continue // already an active candidate
 
+    // The price traded through: remember it until a confirm settles it.
+    if (d.touchedAt == null) d.touchedAt = now
+
     const heldLongEnough = now - d.crossedSince >= cfg.debounceMs
     const enoughTicks = d.crossedTicks >= cfg.minTicks
     if (heldLongEnough && enoughTicks) {
       d.candidateAt = now
+      d.touchedAt = null
       candidates.push({ order, since: now })
     }
   }
 
   return { candidates }
+}
+
+/**
+ * Touch re-check (core spec 444) — PURE. Returns the resting orders whose
+ * crossing was armed at least `touchRecheckMs` ago and never became a
+ * candidate, marking each as an active candidate (one shot per episode).
+ * Time-driven, so it fires even when no further tick reaches the filter.
+ */
+export function dueTouches(
+  restingOrders: RestingOrder[],
+  state: FilterState,
+  cfg: FailsafeConfig,
+  now: number = Date.now(),
+): Candidate[] {
+  const out: Candidate[] = []
+  if (!(cfg.touchRecheckMs > 0)) return out
+  for (const order of restingOrders) {
+    const d = state.debounce.get(order.clientOrderId)
+    if (!d || d.touchedAt == null) continue
+    if (d.fpUntil > now || d.candidateAt !== null) continue
+    if (now - d.touchedAt < cfg.touchRecheckMs) continue
+    d.touchedAt = null
+    d.candidateAt = now
+    out.push({ order, since: now })
+  }
+  return out
 }
 
 /**
@@ -159,17 +196,25 @@ export function markFalsePositive(
   d.crossedSince = null
   d.crossedTicks = 0
   d.candidateAt = null
+  d.touchedAt = null
   d.fpUntil = now + cfg.fpCooldownMs
   state.debounce.set(clientOrderId, d)
 }
 
-/** Clear a candidate's active flag after a confirm (divergence or skip retry). */
+/**
+ * Clear a candidate's active flag after a load-control skip. The confirm never
+ * ran, so re-arm the touch re-check (core spec 444): a skipped order whose
+ * crossing has already ended would otherwise never be confirmed.
+ */
 export function clearCandidate(
   state: FilterState,
   clientOrderId: string,
+  now: number = Date.now(),
 ): void {
   const d = state.debounce.get(clientOrderId)
-  if (d) d.candidateAt = null
+  if (!d) return
+  d.candidateAt = null
+  if (d.touchedAt == null) d.touchedAt = now
 }
 
 /**
@@ -193,6 +238,7 @@ export function markConfirmedDivergence(
   d.crossedSince = null
   d.crossedTicks = 0
   d.candidateAt = null
+  d.touchedAt = null
   // Exponential backoff: a divergence the sweep resolves leaves the registry
   // before the cooldown matters; one it CANNOT resolve (dead account, zombie
   // row) re-confirms — so each repeat divergence triples the cooldown up to

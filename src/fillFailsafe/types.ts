@@ -68,6 +68,14 @@ export interface OrderDebounce {
   candidateAt: number | null
   fpUntil: number
   /**
+   * When the price first traded through this order in the current episode
+   * without the order becoming a candidate (core spec 444). A crossing shorter
+   * than the debounce never graduates; this arms ONE re-check
+   * `touchRecheckMs` later so a brief spike that filled the order is not
+   * forgotten once the price pulls back. Null = nothing pending.
+   */
+  touchedAt?: number | null
+  /**
    * How many times this order has confirmed divergent without resolving.
    * Drives the exponential sweep backoff (5m → 15m → 45m → … cap dormantMs):
    * a divergence a sweep cannot fix (dead account, zombie row) must not
@@ -104,6 +112,11 @@ export interface FailsafeConfig {
   debounceMs: number
   minTicks: number
   candidateTtlMs: number
+  /**
+   * Delay before an order the price traded through, but that never became a
+   * candidate, is confirmed once anyway (core spec 444). 0 = off.
+   */
+  touchRecheckMs: number
   fpCooldownMs: number
   confirmCoalesceMs: number
   confirmBatchThreshold: number
@@ -149,6 +162,7 @@ export function loadConfig(
     debounceMs: num(env.FF_DEBOUNCE_MS, 30_000),
     minTicks: num(env.FF_MIN_TICKS, 3),
     candidateTtlMs: num(env.FF_CANDIDATE_TTL_MS, 900_000),
+    touchRecheckMs: num(env.FF_TOUCH_RECHECK_MS, 120_000),
     fpCooldownMs: num(env.FF_FP_COOLDOWN_MS, 300_000),
     confirmCoalesceMs: num(env.FF_CONFIRM_COALESCE_MS, 30_000),
     confirmBatchThreshold: num(env.FF_CONFIRM_BATCH_THRESHOLD, 2),

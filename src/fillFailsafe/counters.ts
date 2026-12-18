@@ -23,6 +23,7 @@ export type CounterField =
   | 'sweepsUnacked'
   | 'deafBots'
   | 'selfHealsSent'
+  | 'touchRechecks'
 
 const FIELDS: CounterField[] = [
   'candidates',
@@ -38,6 +39,7 @@ const FIELDS: CounterField[] = [
   'sweepsUnacked',
   'deafBots',
   'selfHealsSent',
+  'touchRechecks',
 ]
 
 export class Counters {

@@ -16,6 +16,7 @@ import {
   buildThresholds,
   candidateFilter,
   clearCandidate,
+  dueTouches,
   markConfirmedDivergence,
   markFalsePositive,
   pruneDebounce,
@@ -271,6 +272,16 @@ export class FillFailsafe {
 
   /** Coalesce flush: batch pending candidates and confirm per account. */
   private async flushConfirms(): Promise<void> {
+    // Touch re-check (core spec 444): brief crossings that never graduated.
+    for (const c of dueTouches(
+      this.registry.getOrders(),
+      this.state,
+      this.cfg,
+    )) {
+      this.pending.push(c)
+      void this.counters.bump(c.order.realExchange, 'candidates')
+      void this.counters.bump(c.order.realExchange, 'touchRechecks')
+    }
     if (this.pending.length === 0) return
     const batch = this.pending
     this.pending = []
@@ -455,6 +466,7 @@ export class FillFailsafe {
     logger.info(
       `${LOG_PREFIX} starting (shadow=${this.cfg.shadow}) — refresh=${this.cfg.ordersRefreshMs}ms ` +
         `debounce=${this.cfg.debounceMs}ms/${this.cfg.minTicks}ticks coalesce=${this.cfg.confirmCoalesceMs}ms ` +
+        `touchRecheck=${this.cfg.touchRecheckMs}ms ` +
         `skip=[${[...this.cfg.exchangesSkip].join(',')}]`,
     )
 
