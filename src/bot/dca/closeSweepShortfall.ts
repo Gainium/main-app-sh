@@ -120,6 +120,8 @@ export const unfundedShortStopLossMessage = (p: {
   unbought: number
   need: number
   free: number
+  /** Refused for over a day: the give-up rule (spec 434) answers the retries. */
+  held?: boolean
 }) =>
   `Deal ${p.dealId} (${p.symbol}) reached its stop loss, but the exchange refused to buy back ${fmt(
     p.unbought,
@@ -127,8 +129,14 @@ export const unfundedShortStopLossMessage = (p: {
     Math.max(p.free, 0),
   )} ${p.quoteAsset} free, ${fmt(p.need - Math.max(p.free, 0))} ${
     p.quoteAsset
-  } short. The deal stays open and the stop loss is retried every few minutes; it can only close once the account holds that ${
-    p.quoteAsset
+  } short. The deal stays open and ${
+    p.held
+      ? 'the buy-back is sent again once the account holds enough'
+      : 'the stop loss is retried every few minutes; it can only close once the account holds that'
+  } ${p.quoteAsset}${
+    p.held
+      ? ' and the stop loss is still due, for up to 30 days from its first refusal'
+      : ''
   }.`
 
 /**

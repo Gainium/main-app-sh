@@ -3,7 +3,7 @@ process.env.NODE_ENV = 'testing'
 /**
  * Spec 434: one give-up rule for orders the venue keeps refusing.
  */
-import { describe, it } from 'mocha'
+import { afterEach, beforeEach, describe, it } from 'mocha'
 import { expect } from 'chai'
 import * as fs from 'fs'
 import * as path from 'path'
@@ -11,18 +11,23 @@ import {
   CLOSE_PROBE_EVERY_MS,
   ENTRY_PROBE_EVERY_MS,
   REFUSAL_GIVE_UP_MS,
+  RefusalGiveUp,
   REFUSAL_SPELL_GAP_MS,
   REFUSAL_STOP_AFTER_MS,
   RETRY_LOOP_ENDINGS,
   classifyRefusal,
   decideSend,
   isClosingOrder,
+  isHeldByGiveUp,
+  refusalGiveUpNotice,
   isGiveUpTracked,
   nextSpell,
   refusalIdentity,
   type RefusalSpell,
 } from './refusalGiveUp'
 import { TypeOrderEnum } from '../../types'
+import RedisClient from '../db/redis'
+import { unfundedShortStopLossMessage } from './dca/closeSweepShortfall'
 
 const H = 60 * 60 * 1000
 const D = 24 * H
@@ -74,7 +79,9 @@ describe('refusalGiveUp (spec 434)', () => {
 
   it('a given-up opening order is probed once a week, never after 30 days', () => {
     const s = refuseHourly(false, T0 + D)
-    expect(decideSend(s, T0 + D + ENTRY_PROBE_EVERY_MS - H).send).to.equal(false)
+    expect(decideSend(s, T0 + D + ENTRY_PROBE_EVERY_MS - H).send).to.equal(
+      false,
+    )
     expect(decideSend(s, T0 + D + ENTRY_PROBE_EVERY_MS).send).to.equal(true)
     const late = { ...s, lastAt: T0 + 30 * D - H }
     expect(decideSend(late, T0 + 30 * D + ENTRY_PROBE_EVERY_MS).send).to.equal(
@@ -160,12 +167,12 @@ describe('refusalGiveUp (spec 434)', () => {
       riskTier: false,
       marketClosed: false,
     }
-    expect(classifyRefusal({ ...base, transient: true, hardAuth: true })).to.equal(
-      null,
-    )
-    expect(classifyRefusal({ ...base, transient: false, hardAuth: true })).to.equal(
-      'auth',
-    )
+    expect(
+      classifyRefusal({ ...base, transient: true, hardAuth: true }),
+    ).to.equal(null)
+    expect(
+      classifyRefusal({ ...base, transient: false, hardAuth: true }),
+    ).to.equal('auth')
     expect(classifyRefusal({ ...base, transient: false })).to.equal('other')
   })
 
@@ -182,9 +189,9 @@ describe('refusalGiveUp (spec 434)', () => {
     expect(isClosingOrder(close)).to.equal(true)
     expect(isClosingOrder({ ...entry, reduceOnly: true })).to.equal(true)
     expect(isClosingOrder(entry)).to.equal(false)
-    expect(isGiveUpTracked({ ...entry, typeOrder: TypeOrderEnum.swap })).to.equal(
-      false,
-    )
+    expect(
+      isGiveUpTracked({ ...entry, typeOrder: TypeOrderEnum.swap }),
+    ).to.equal(false)
   })
 })
 
@@ -193,6 +200,114 @@ describe('refusalGiveUp (spec 434)', () => {
  * runs the gate. A new RetryBackoff namespace missing from RETRY_LOOP_ENDINGS
  * fails here, so a loop that never gives up cannot ship unnoticed.
  */
+describe('a close held for balance is sent when the money arrives (spec 434 §2)', () => {
+  const store = new Map<string, string>()
+  let original: any
+  const order = { ...close, side: 'BUY' }
+  const refuse = (
+    at: number,
+    free?: number,
+    o: any = order,
+    cls: any = 'balance',
+  ) =>
+    RefusalGiveUp.record(
+      'b',
+      o,
+      { cls, reason: 'no funds', exchangeUUID: 'u', free },
+      at,
+    )
+  const ask = (at: number, free: number | null, o: any = order) =>
+    RefusalGiveUp.decide('b', o, 'u', at, async () =>
+      free === null ? null : { free, required: 75 },
+    )
+  beforeEach(async () => {
+    store.clear()
+    original = (RedisClient as any).getInstance
+    ;(RedisClient as any).getInstance = async () => ({
+      get: async (k: string) => store.get(k) ?? null,
+      set: async (k: string, v: string) => void store.set(k, v),
+      del: async (k: string) => void store.delete(k),
+    })
+    // Refused for two days with 2 free: past the 24 h limit, so held.
+    await refuse(T0, 2)
+    await refuse(T0 + 2 * D, 2)
+  })
+  afterEach(() => {
+    ;(RedisClient as any).getInstance = original
+  })
+
+  it('still short, or the balance cannot be read: held', async () => {
+    expect((await ask(T0 + 2 * D + H, 74)).send).to.equal(false)
+    const d = await ask(T0 + 2 * D + H, null)
+    expect(d.send).to.equal(false)
+    expect(!d.send && isHeldByGiveUp(d.reason)).to.equal(true)
+  })
+  it('funded: sent at once, not at the 6 h probe', async () => {
+    expect((await ask(T0 + 2 * D + H, 150)).send).to.equal(true)
+  })
+  it('refused again on that balance: held until it grows or the probe is due', async () => {
+    const t = T0 + 2 * D + H
+    await refuse(t, 150)
+    expect((await ask(t + H, 150)).send).to.equal(false)
+    expect((await ask(t + H, 120)).send).to.equal(false)
+    expect((await ask(t + H, 200)).send).to.equal(true)
+    await refuse(t + H, 200)
+    expect((await ask(t + H + CLOSE_PROBE_EVERY_MS, 200)).send).to.equal(true)
+  })
+  it('a spell recorded before this rule has no balance: one send', async () => {
+    store.clear()
+    await refuse(T0)
+    await refuse(T0 + 2 * D)
+    expect((await ask(T0 + 2 * D + H, 150)).send).to.equal(true)
+    await refuse(T0 + 2 * D + H, 150)
+    expect((await ask(T0 + 2 * D + 2 * H, 150)).send).to.equal(false)
+  })
+  it('never after 30 days', async () => {
+    for (let d = 3; d <= 30; d++) await refuse(T0 + d * D, 2)
+    expect((await ask(T0 + 30 * D + H, 1e6)).send).to.equal(false)
+  })
+  it('opening orders and other refusal classes are unchanged', async () => {
+    store.clear()
+    for (const at of [T0, T0 + 2 * D]) {
+      await refuse(at, 2, entry)
+      await refuse(at, 2, order, 'auth')
+    }
+    expect((await ask(T0 + 2 * D + H, 1e6, entry)).send).to.equal(false)
+    expect((await ask(T0 + 2 * D + H, 1e6)).send).to.equal(false)
+  })
+  it('the notices say when the close is sent again', () => {
+    const base = {
+      symbol: 'X',
+      stage: 'probing' as const,
+      close: true,
+      sinceIso: 's',
+      reason: 'r',
+    }
+    expect(refusalGiveUpNotice({ ...base, fundsRelease: true })).to.contain(
+      'or sooner once',
+    )
+    expect(refusalGiveUpNotice(base)).not.to.contain('sooner')
+    const sl = {
+      dealId: 'd',
+      symbol: 'X',
+      baseAsset: 'A',
+      quoteAsset: 'USDC',
+      unbought: 1,
+      need: 75,
+      free: 2,
+    }
+    expect(unfundedShortStopLossMessage(sl)).to.contain(
+      'retried every few minutes',
+    )
+    expect(unfundedShortStopLossMessage({ ...sl, held: true })).to.not.contain(
+      'every few minutes',
+    )
+    expect(unfundedShortStopLossMessage({ ...sl, held: true })).to.contain(
+      'once the account holds enough USDC and',
+    )
+  })
+})
+
 describe('refusalGiveUp guard: no retry loop without an ending', () => {
   const root = path.resolve(__dirname, '..')
   const files: string[] = []
@@ -234,6 +349,8 @@ describe('refusalGiveUp guard: no retry loop without an ending', () => {
     expect(gate).to.be.greaterThan(0)
     expect(gate).to.be.lessThan(seam)
     expect(main).to.include('refusalGaveUp = await this.noteRefusalForGiveUp(')
-    expect(main).to.include('marketClosedShortCircuit ||\n            givenUpShortCircuit')
+    expect(main).to.include(
+      'marketClosedShortCircuit ||\n            givenUpShortCircuit',
+    )
   })
 })

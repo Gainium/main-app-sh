@@ -21,7 +21,8 @@ import { TypeOrderEnum } from '../../types'
  * - a CLOSING order (take profit, stop loss, close, any reduce-only order) is
  *   not given up at the limit: it drops to one re-send every 6 h, and after
  *   30 days it stops; the position stays open and the user is told to close
- *   it by hand.
+ *   it by hand. A close refused for balance does not wait the 6 h out once
+ *   the account can pay for it: see {@link closeFunded}.
  *
  * Fixing the cause from Gainium (new API key, builder fee re-approved) clears
  * every spell of the account at once through {@link clearAccount}.
@@ -78,7 +79,12 @@ export type RefusalSpell = {
   reason: string
   close: boolean
   exchangeUUID: string
+  /** Free balance of the asset a refused spot close spends, at that refusal. */
+  free?: number
 }
+
+/** What a held close would spend, and what the account has free for it. */
+export type CloseFunds = { free: number; required: number }
 
 export type RefusalOrder = {
   symbol: string
@@ -165,6 +171,7 @@ export const nextSpell = (
     reason: string
     close: boolean
     exchangeUUID: string
+    free?: number
   },
 ): RefusalSpell => {
   const { now } = input
@@ -174,7 +181,9 @@ export const nextSpell = (
   // The class can change within a spell (a closed market, then a balance
   // refusal); the longer limit wins so a spell never ends early.
   const cls =
-    !fresh && prev && REFUSAL_GIVE_UP_MS[prev.cls] > REFUSAL_GIVE_UP_MS[input.cls]
+    !fresh &&
+    prev &&
+    REFUSAL_GIVE_UP_MS[prev.cls] > REFUSAL_GIVE_UP_MS[input.cls]
       ? prev.cls
       : input.cls
   let stage: RefusalStage = 'retrying'
@@ -193,8 +202,34 @@ export const nextSpell = (
     reason: input.reason.slice(0, 300),
     close: input.close,
     exchangeUUID: input.exchangeUUID,
+    free: input.free ?? (fresh ? undefined : prev?.free),
   }
 }
+
+/** Pure: is this spell a close held only because the account was short? */
+export const waitsForFunds = (
+  spell: RefusalSpell | null | undefined,
+  now: number,
+): spell is RefusalSpell =>
+  !!spell &&
+  spell.close &&
+  spell.cls === 'balance' &&
+  now - spell.firstAt < REFUSAL_STOP_AFTER_MS
+
+/**
+ * Pure: money arrived for a close held for balance, so it is sent now instead
+ * of at its next 6 h probe. The free balance must pay for the order AND be
+ * higher than at the last refusal: a refusal the balance does not explain is
+ * therefore never re-sent on the same balance.
+ */
+export const closeFunded = (
+  spell: RefusalSpell,
+  funds: CloseFunds | null | undefined,
+): boolean =>
+  !!funds &&
+  funds.required > 0 &&
+  funds.free >= funds.required &&
+  funds.free > (spell.free ?? 0)
 
 export type RefusalDecision = (
   | { send: true; spell: RefusalSpell | null }
@@ -229,10 +264,13 @@ export const decideSend = (
   return { send: false, spell, reason: givenUpReason(spell) }
 }
 
+const HELD_PREFIX = 'Not sent: the exchange has refused this order since'
+
+/** Did the give-up gate answer this, instead of the venue? */
+export const isHeldByGiveUp = (reason: string) => reason.includes(HELD_PREFIX)
+
 const givenUpReason = (spell: RefusalSpell) =>
-  `Not sent: the exchange has refused this order since ${new Date(
-    spell.firstAt,
-  ).toISOString()}. ${spell.reason}`
+  `${HELD_PREFIX} ${new Date(spell.firstAt).toISOString()}. ${spell.reason}`
 
 const logPrefix = '[RefusalGiveUp]'
 const spellKey = (identity: string) => `rg:sp:${identity}`
@@ -252,12 +290,16 @@ const parse = (raw: unknown): RefusalSpell | null => {
 }
 
 export class RefusalGiveUp {
-  /** Pre-send gate. Fail-open: any Redis error lets the order go. */
+  /**
+   * Pre-send gate. Fail-open: any Redis error lets the order go. `funds` is
+   * asked only for a close this gate would hold for balance.
+   */
   static async decide(
     botId: string,
     order: RefusalOrder,
     exchangeUUID: string,
     now = Date.now(),
+    funds?: () => Promise<CloseFunds | null>,
   ): Promise<RefusalDecision> {
     try {
       const redis = await RedisClient.getInstance()
@@ -267,7 +309,15 @@ export class RefusalGiveUp {
         exchangeUUID ? redis.get(accountKey(exchangeUUID)) : undefined,
       ])
       const spell = parse(rawSpell)
-      const decision = decideSend(spell, now, Number(rawCleared) || undefined)
+      let decision = decideSend(spell, now, Number(rawCleared) || undefined)
+      if (
+        !decision.send &&
+        funds &&
+        waitsForFunds(spell, now) &&
+        closeFunded(spell, await funds().catch(() => null))
+      ) {
+        decision = { send: true, spell }
+      }
       if (decision.send && decision.spell) {
         // Let one probe through and remember it, so sibling workers and the
         // next tick do not each take one.
@@ -291,7 +341,12 @@ export class RefusalGiveUp {
   static async record(
     botId: string,
     order: RefusalOrder,
-    input: { cls: RefusalClass; reason: string; exchangeUUID: string },
+    input: {
+      cls: RefusalClass
+      reason: string
+      exchangeUUID: string
+      free?: number
+    },
     now = Date.now(),
   ): Promise<{ spell: RefusalSpell; changed: boolean } | null> {
     try {
@@ -304,6 +359,7 @@ export class RefusalGiveUp {
         reason: input.reason,
         close: isClosingOrder(order),
         exchangeUUID: input.exchangeUUID,
+        free: input.free,
       })
       await redis.set(key, JSON.stringify(spell), ttlSec)
       const changed =
@@ -354,11 +410,17 @@ export const refusalGiveUpNotice = (input: {
   close: boolean
   sinceIso: string
   reason: string
+  /** Arriving funds send it before the next probe. */
+  fundsRelease?: boolean
 }): string => {
   const what = input.close ? 'a closing order' : 'an order'
   const since = `The exchange has refused ${what} on ${input.symbol} since ${input.sinceIso} (${input.reason}).`
   if (input.stage === 'probing') {
-    return `${since} The bot now re-sends it once every 6 hours, for up to 30 days from the first refusal.`
+    return `${since} The bot now re-sends it once every 6 hours, for up to 30 days from the first refusal${
+      input.fundsRelease
+        ? ', or sooner once the account has enough free balance for it'
+        : ''
+    }.`
   }
   if (input.close) {
     return `${since} The bot stopped re-sending it and the position stays open: close it from the deal when the cause is fixed.`

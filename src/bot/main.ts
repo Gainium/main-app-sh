@@ -266,6 +266,8 @@ import AuthFailureGuard, {
 import RetryBackoff from './retryBackoff'
 import {
   RefusalGiveUp,
+  type CloseFunds,
+  isClosingOrder,
   classifyRefusal,
   isGiveUpTracked,
   refusalGiveUpNotice,
@@ -2708,10 +2710,15 @@ class MainBot<T extends IMainBot> {
     if (!cls) {
       return false
     }
+    const funds =
+      cls === 'balance' && isClosingOrder(order)
+        ? await this.spotCloseFunds(order)
+        : null
     const res = await RefusalGiveUp.record(this.botId, order, {
       cls,
       reason,
       exchangeUUID: `${this.data?.exchangeUUID ?? ''}`,
+      free: funds?.free,
     })
     if (!res) {
       return false
@@ -2745,6 +2752,7 @@ class MainBot<T extends IMainBot> {
       close: spell.close,
       sinceIso: new Date(spell.firstAt).toISOString(),
       reason: reason.slice(0, 160),
+      fundsRelease: !this.futures && spell.cls === 'balance',
     })
     if (
       givenUp &&
@@ -11424,6 +11432,24 @@ class MainBot<T extends IMainBot> {
     }
   }
   /**
+   * Spec 434 §2. What a spot close spends and what the account has free for
+   * it, from the stored balances. `null` on futures, whose closes spend no
+   * wallet balance, and when the balance cannot be read.
+   */
+  protected async spotCloseFunds(order: Order): Promise<CloseFunds | null> {
+    if (this.futures) {
+      return null
+    }
+    try {
+      const { balance, required } =
+        await this.getAssetBalanceAndRequiredByOrder(order)
+      const free = Number(balance?.free)
+      return balance && Number.isFinite(free) ? { free, required } : null
+    } catch {
+      return null
+    }
+  }
+  /**
    * Has an operator armed bulk CANCEL for this bot? See `batchFlags.ts` and
    * spec `082` §5.
    *
@@ -12510,7 +12536,13 @@ class MainBot<T extends IMainBot> {
         let givenUpShortCircuit = false
         let refusalSpellSeen = false
         if (!request && isGiveUpTracked(order)) {
-          const gate = await RefusalGiveUp.decide(this.botId, order, authUUID)
+          const gate = await RefusalGiveUp.decide(
+            this.botId,
+            order,
+            authUUID,
+            undefined,
+            () => this.spotCloseFunds(order),
+          )
           refusalSpellSeen = !!gate.exists
           if (!gate.send) {
             givenUpShortCircuit = true

@@ -5,6 +5,7 @@ import {
   shortfallRounding,
   type KnownShortfall,
 } from './dca/knownShortfall'
+import { isHeldByGiveUp } from './refusalGiveUp'
 import {
   HeldOutOfBandOrder,
   sameHeldOrders,
@@ -2738,6 +2739,7 @@ function createDCABotHelper<
             unbought: owed,
             need,
             free,
+            held: isHeldByGiveUp(reason),
           }),
         )
       }
