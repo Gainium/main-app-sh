@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.154.0] - 2026-12-18
+
+### Added
+
+- Split an open terminal deal into several terminal deals, each with its own quantity and average price
+
 ## [1.153.22] - 2026-12-18
 
 ### Fixed
