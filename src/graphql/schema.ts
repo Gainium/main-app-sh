@@ -1097,10 +1097,10 @@ export const BotSchema = /* GraphQL */ `
       input: moveDealToTerminalInput!
     ): moveDealToTerminalResponse
     restoreDeal(input: restoreDealInput!): moveDealToTerminalResponse
+    splitDCADeal(input: splitDCADealInput!): splitDCADealResponse
     moveGridToTerminal(
       input: moveGridToTerminalInput!
     ): moveGridToTerminalResponse
-    splitDCADeal(input: splitDCADealInput!): splitDCADealResponse
     requestServerSideBacktest(
       input: requestServerSideBacktestInput!
     ): requestOnboardingBacktestResponse
@@ -1253,9 +1253,6 @@ export const BotSchema = /* GraphQL */ `
     dealId: ID!
     combo: Boolean!
   }
-  input restoreDealInput {
-    botId: ID!
-    dealId: ID!
   input splitDealPieceInput {
     "Share of the held position, 0 to 1; the shares add up to 1"
     share: Float!
@@ -1272,6 +1269,9 @@ export const BotSchema = /* GraphQL */ `
     reason: String
     data: [String]
   }
+  input restoreDealInput {
+    botId: ID!
+    dealId: ID!
   }
   input moveGridToTerminalInput {
     gridId: ID!

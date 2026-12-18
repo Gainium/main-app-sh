@@ -4422,10 +4422,6 @@ class Bot<T extends UserSchema = UserSchema> {
     return saveBotRequest
   }
 
-  protected async prepareDCABot(
-    userId: string,
-    _settings: DCABotSettings & {
-      baseAsset?: string[]
   /**
    * Spec 447. Splits an open terminal deal into new terminal deals that each
    * import one piece of its position (no exchange order).
@@ -4511,6 +4507,10 @@ class Bot<T extends UserSchema = UserSchema> {
     return { status: StatusEnum.ok as const, reason: null, data: created }
   }
 
+  protected async prepareDCABot(
+    userId: string,
+    _settings: DCABotSettings & {
+      baseAsset?: string[]
       quoteAsset?: string[]
       exchange: ExchangeEnum
       exchangeUUID: string

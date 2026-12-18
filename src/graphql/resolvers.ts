@@ -166,8 +166,8 @@ import {
   terminalImportFraction,
   withTerminalMoveGuard,
 } from './handlers/terminalMove'
-import {
 import { planDealSplit, splitPieceExits } from './handlers/splitDeal'
+import {
   fundsExecutionError,
   fundsTriggerError,
   validateOrderExecution,
@@ -5450,8 +5450,6 @@ const resolvers = <
         data: 'Successfully created deal with terminal type',
       }
     },
-    restoreDeal: async (
-      _parents: any,
     splitDCADeal: async (
       _parents: any,
       {
@@ -5631,6 +5629,8 @@ const resolvers = <
         ),
       )
     },
+    restoreDeal: async (
+      _parents: any,
       {
         input,
       }: {
