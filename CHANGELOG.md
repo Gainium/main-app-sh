@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.153.17] - 2026-12-18
+
+### Fixed
+
+- A spot SHORT market or trailing close sizes the buy-back from booked plus queued entry fills
+
 ## [1.153.16] - 2026-12-18
 
 ### Fixed
