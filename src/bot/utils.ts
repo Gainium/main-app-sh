@@ -756,6 +756,10 @@ export const errorDict = {
   // with the bare status `marketIsCancelOnly` until it reopens. The order is
   // fine; hold it and place it again like a closed market (spec 437).
   marketIsCancelOnly: marketClosed,
+  // Kraken Futures: an order priced too far from the market is refused with
+  // the bare status `outsidePriceCollar`. A limit-price band like any other
+  // venue's: held until the price comes near, never given up (spec 438).
+  outsidePriceCollar: orderPrice,
   'Cannot start the bot because of hard limits': 'User limit',
   'Reduce order is rejected': futuresPosition,
   'reduce only order would increase position': futuresPosition,

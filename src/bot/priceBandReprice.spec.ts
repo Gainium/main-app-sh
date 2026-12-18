@@ -5,6 +5,7 @@ import {
   priceBandEdgeFromReason,
   priceBandRepriceTarget,
 } from './priceBandReprice'
+import { getErrorSubType, orderPrice } from './utils'
 
 /**
  * Numbers recorded from a short spot combo deal on Bybit BTCUSDT: its
@@ -186,5 +187,25 @@ describe('isPriceBandRefusal (spec 251)', () => {
       isPriceBandRefusal('Buy order price cannot be higher than 1USDT.', true),
     ).to.equal(true)
     expect(isPriceBandRefusal(null, false)).to.equal(false)
+  })
+})
+
+describe('Kraken Futures price collar (spec 438)', () => {
+  const COLLAR = 'outsidePriceCollar'
+
+  it('§4.1 is classified Order price, bare or prefixed', () => {
+    expect(getErrorSubType(COLLAR)).to.equal(orderPrice)
+    expect(getErrorSubType(`Kraken API error: ${COLLAR}`)).to.equal(orderPrice)
+  })
+
+  it('§4.2 is a price-band refusal whatever its class', () => {
+    expect(isPriceBandRefusal(COLLAR, false)).to.equal(true)
+    expect(isPriceBandRefusal(`Kraken API error: ${COLLAR}`, false)).to.equal(
+      true,
+    )
+    // other Kraken refusals are not
+    expect(isPriceBandRefusal('insufficientAvailableFunds', false)).to.equal(
+      false,
+    )
   })
 })

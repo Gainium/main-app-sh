@@ -24,7 +24,11 @@ import {
 import MainBot from './main'
 import RedisClient from '../db/redis'
 import { MathHelper } from '../utils/math'
-import { orderWaitingForPrice, positionLeftOpen } from './utils'
+import {
+  getErrorSubType,
+  orderWaitingForPrice,
+  positionLeftOpen,
+} from './utils'
 import {
   VenuePriceBand,
   bandForUnnamedRefusal,
@@ -867,5 +871,58 @@ describe('Binance percent-price refusals are held and placed in range (spec 283)
       expect(reloaded.missingTpRearm.has(deal._id)).to.equal(false)
       expect(ledger.size).to.equal(0)
     })
+  })
+})
+
+describe('Kraken Futures price-collar refusals (spec 438)', () => {
+  // Kraken Futures refuses an order too far from the market with the bare
+  // status `outsidePriceCollar`, naming no band.
+  const COLLAR = 'outsidePriceCollar'
+  let previousGetInstance: unknown
+  before(() => {
+    previousGetInstance = (RedisClient as any).getInstance
+  })
+  after(() => {
+    ;(RedisClient as any).getInstance = previousGetInstance
+  })
+  beforeEach(() => {
+    store.clear()
+    pairFilter = undefined
+    VenuePriceBand.resetCache()
+    ;(RedisClient as any).getInstance = async () => fakeRedis
+  })
+
+  it('§4.3 a DCA buy below the market is held with one notice and never on the give-up clock', async () => {
+    const market = { price: 45000 }
+    const venue: { fn: Venue } = {
+      fn: async () => ({ status: StatusEnum.notok, reason: COLLAR, data: null }),
+    }
+    const bot: any = wire(Object.create(MainBot.prototype), market, venue)
+    // the real classifier, as on prod where no DB rule matches the status
+    bot.getErrorSubType = (r: string) => getErrorSubType(r)
+    bot.data.exchange = ExchangeEnum.krakenUsdm
+    bot.replacesVenueCancel = (o: any) =>
+      o.typeOrder === TypeOrderEnum.dealRegular
+    const so = {
+      ...binanceOrder({
+        symbol: 'BTC-USD',
+        side: 'BUY',
+        price: 30000,
+        typeOrder: TypeOrderEnum.dealRegular,
+        dealId: 'deal-kraken',
+        qty: '0.0005',
+      }),
+      exchange: ExchangeEnum.krakenUsdm,
+    }
+    expect(await bot.sendOrderToExchange(so, true)).to.equal(COLLAR)
+    await settleAll()
+    expect(bot.venueCalls).to.have.length(1)
+    expect(bot.outOfBandOrders?.size).to.equal(1)
+    expect(bot.notices).to.have.length(1)
+    expect(bot.notices[0].subType).to.equal(orderWaitingForPrice)
+    expect(bot.notices[0].setError).to.equal(false)
+    expect([...store.keys()].filter((k) => k.startsWith('rg:'))).to.deep.equal(
+      [],
+    )
   })
 })

@@ -58,12 +58,17 @@ export function repricesOnPriceBand(order: {
  * the generic `Filter failure` match with LOT_SIZE, NOTIONAL and the rest and
  * so classifies as `Order params`. Matched here by the filter's own name, so
  * only the price band is re-sent and no other Binance filter ever is.
+ * Kraken Futures' `outsidePriceCollar` is matched by name too: like Binance's
+ * it names no band edge, so the hold takes the band from the pair's filter or
+ * the default (spec 438).
  */
 export function isPriceBandRefusal(
   reason: string | null | undefined,
   isOrderPriceClass: boolean,
 ): boolean {
-  return isOrderPriceClass || /PERCENT_PRICE/.test(reason ?? '')
+  return (
+    isOrderPriceClass || /PERCENT_PRICE|outsidePriceCollar/.test(reason ?? '')
+  )
 }
 
 /**
