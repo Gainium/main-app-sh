@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.153.21] - 2026-12-18
+
+### Fixed
+
+- Bitget and Hyperliquid bots no longer report "Not enough balance" from a stored balance that stopped refreshing; they read the exchange and report its refusal instead
+
 ## [1.153.20] - 2026-12-18
 
 ### Fixed
