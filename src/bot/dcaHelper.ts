@@ -219,6 +219,7 @@ import {
   DCACloseTriggerEnum,
   TrailingCloseRetry,
   DealFunding,
+  Funding,
 } from '../../types'
 import { ExchangeIntervals } from '../../types'
 import {
@@ -6436,30 +6437,176 @@ function createDCABotHelper<
           )
         }
 
-        // Fold settled funding into the realized P&L so the headline profit
-        // (deal + bot aggregate) is net of funding. `funding.total` stays as the
-        // breakdown line; the UI must not add it again for closed deals.
-        const fundingTotal = findDeal.deal.funding?.total ?? 0
-        const fundingTotalUsd = findDeal.deal.funding?.totalUsd ?? 0
-        if (
-          findDeal.deal.status === DCADealStatusEnum.closed &&
-          (fundingTotal || fundingTotalUsd) &&
-          // Spec `282`: stays the breakdown line on a "profit unknown" close.
-          !isProfitUnknown(findDeal.deal)
-        ) {
-          findDeal.deal.profit.total += fundingTotal
-          findDeal.deal.profit.totalUsd += fundingTotalUsd
-          this.data.profit.total += fundingTotal
-          this.data.profit.totalUsd += fundingTotalUsd
-          this.updateData({ profit: this.data.profit })
-          this.saveDeal(findDeal, { profit: findDeal.deal.profit })
-        }
+        await this.foldClosedDealFunding(findDeal)
 
         if (stop) {
           this.stop()
         }
       }
       this.endMethod(_id)
+    }
+
+    /**
+     * Read a deal's committed funding line from Mongo. `null` when it cannot
+     * be read, so the caller can fall back to the in-memory copy.
+     */
+    private async readStoredFunding(
+      dealId: string,
+    ): Promise<Funding | null> {
+      if (!this.shouldProceed()) {
+        return null
+      }
+      try {
+        const res = await this.dealsDb.readData({ _id: dealId } as any, {
+          funding: 1,
+        })
+        if (res.status !== StatusEnum.ok || !res.data?.result) {
+          return null
+        }
+        return (
+          res.data.result.funding ?? {
+            total: 0,
+            totalUsd: 0,
+            offset: 0,
+            lastTime: 0,
+          }
+        )
+      } catch {
+        return null
+      }
+    }
+
+    /**
+     * Fold a closed deal's settled funding into its realized profit, so the
+     * headline profit (deal + bot aggregate) is net of funding. `funding.total`
+     * stays as the breakdown line; the UI must not add it again for closed
+     * deals.
+     *
+     * The funding taken is the one committed in Mongo, not the in-memory
+     * deal's: the fold must not depend on the in-memory copy having seen every
+     * commit (it can be a map entry replaced across the close's awaits, or a
+     * deal restored from an older Redis snapshot), because a lagging copy
+     * folds nothing while the stored funding line holds the settlements. The
+     * deal is written with one awaited update that sets `profit.total` to the
+     * closing booking plus that funding, matched on the funding it read — an
+     * absolute value, so repeating it never folds twice.
+     */
+    private async foldClosedDealFunding(findDeal: FullDeal<ExcludeDoc<Deal>>) {
+      if (!this.data) {
+        return
+      }
+      const dealId = `${findDeal.deal._id}`
+      const closed = findDeal.deal.status === DCADealStatusEnum.closed
+      const memory = findDeal.deal.funding
+      let stored = this.futures ? await this.readStoredFunding(dealId) : null
+      const funding = stored ?? memory
+      let fundingTotal = funding?.total ?? 0
+      let fundingTotalUsd = funding?.totalUsd ?? 0
+      if (
+        this.futures &&
+        (!closed ||
+          (!fundingTotal && !fundingTotalUsd) ||
+          (stored && (stored.total ?? 0) !== (memory?.total ?? 0)))
+      ) {
+        this.handleLog(
+          `Funding fold for deal ${dealId}: ${
+            !closed
+              ? 'skipped, deal not closed'
+              : !fundingTotal && !fundingTotalUsd
+                ? 'no funding to fold'
+                : 'stored funding differs from memory'
+          }. Status ${findDeal.deal.status}, memory total ${
+            memory?.total ?? 'none'
+          } offset ${memory?.offset ?? 'none'}, stored total ${
+            stored ? (stored.total ?? 0) : 'unread'
+          } offset ${stored ? (stored.offset ?? 'none') : 'unread'}`,
+        )
+      }
+      if (
+        !closed ||
+        (!fundingTotal && !fundingTotalUsd) ||
+        // Spec `282`: stays the breakdown line on a "profit unknown" close.
+        isProfitUnknown(findDeal.deal)
+      ) {
+        return
+      }
+      const base = findDeal.deal.profit
+      let profit = {
+        ...base,
+        total: base.total + fundingTotal,
+        totalUsd: base.totalUsd + fundingTotalUsd,
+      }
+      if (stored && this.shouldProceed()) {
+        const write = (f: { total: number; totalUsd: number }) =>
+          this.dealsDb.updateData(
+            {
+              _id: dealId,
+              'funding.total': f.total,
+              'funding.totalUsd': f.totalUsd,
+            } as any,
+            {
+              $set: {
+                'profit.total': base.total + f.total,
+                'profit.totalUsd': base.totalUsd + f.totalUsd,
+              },
+            } as any,
+            true,
+          )
+        let res = await write({
+          total: fundingTotal,
+          totalUsd: fundingTotalUsd,
+        })
+        if (res.status === StatusEnum.ok && !res.data) {
+          // The funding line moved between the read and the write: fold what
+          // it holds now.
+          const again = await this.readStoredFunding(dealId)
+          if (again) {
+            stored = again
+            fundingTotal = again.total ?? 0
+            fundingTotalUsd = again.totalUsd ?? 0
+            profit = {
+              ...base,
+              total: base.total + fundingTotal,
+              totalUsd: base.totalUsd + fundingTotalUsd,
+            }
+            res = await write({
+              total: fundingTotal,
+              totalUsd: fundingTotalUsd,
+            })
+          }
+        }
+        if (res.status !== StatusEnum.ok || !res.data) {
+          this.handleWarn(
+            `Funding fold for deal ${dealId} not saved: ${
+              res.status !== StatusEnum.ok
+                ? res.reason
+                : 'stored funding changed again'
+            }`,
+          )
+          return
+        }
+        findDeal.deal.funding = stored
+      } else {
+        // No stored copy to match on: the in-memory one is all there is.
+        this.saveDeal(findDeal, { profit }, false)
+      }
+      findDeal.deal.profit = profit
+      this.data.profit.total += fundingTotal
+      this.data.profit.totalUsd += fundingTotalUsd
+      this.updateData({ profit: this.data.profit })
+      const live = this.getDeal(dealId)
+      if (live) {
+        live.deal.profit = profit
+        if (stored) {
+          live.deal.funding = stored
+        }
+        this.setDeal(live)
+      }
+      this.emit('bot deal update', {
+        ...(live ?? findDeal).deal,
+        botName: this.data?.settings?.name ?? '',
+        combo: this.combo,
+      })
     }
 
     /**
