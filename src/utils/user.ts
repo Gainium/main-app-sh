@@ -64,6 +64,11 @@ import {
 } from '../db/dbInit'
 import { balanceAssetToPairBase } from './assetClass'
 import type { PairsSchema } from '../../types'
+import {
+  BITGET_BALANCE_POLL_MS,
+  COINBASE_BALANCE_POLL_MS,
+  HYPERLIQUID_BALANCE_POLL_MS,
+} from './restPolledBalance'
 import RedisClient from '../db/redis'
 import Rabbit from '../db/rabbit'
 import type { ErrorResponse, MessageResponse } from '../db/crud'
@@ -131,15 +136,15 @@ const streamsSet: Set<string> = new Set()
 
 const coinsbaseTimer: Map<string, NodeJS.Timeout> = new Map()
 
-const coinbaseTimeout = 10 * 60 * 1000
+const coinbaseTimeout = COINBASE_BALANCE_POLL_MS
 
 const hyperliquidTimer: Map<string, NodeJS.Timeout> = new Map()
 
-const hyperliquidTimeout = 10 * 60 * 1000
+const hyperliquidTimeout = HYPERLIQUID_BALANCE_POLL_MS
 
 const bitgetTimer: Map<string, NodeJS.Timeout> = new Map()
 
-const bitgetTimeout = 2 * 60 * 1000
+const bitgetTimeout = BITGET_BALANCE_POLL_MS
 
 const rabbitClient = new Rabbit()
 

@@ -94,6 +94,7 @@ import ExchangeChooser from '../exchange/exchangeChooser'
 import { withExchangeCaller } from '../exchange/requestContext'
 import Exchange from '../exchange'
 import { MathHelper } from '../utils/math'
+import { isStoredBalanceStale } from '../utils/restPolledBalance'
 import { placedOrderRecord, tradedAsTaker } from './placedOrderType'
 import utils, { isPaper } from '../utils'
 import { resolveConnection } from '../utils/credentials'
@@ -7799,6 +7800,7 @@ class MainBot<T extends IMainBot> {
           asset: string
           free: number
           locked: number
+          updated?: Date
         }>(
           {
             userId: this.userId,
@@ -7807,11 +7809,24 @@ class MainBot<T extends IMainBot> {
               ? linkedExchange
               : this.data?.exchangeUUID,
           },
-          { asset: 1, free: 1, locked: 1 },
+          { asset: 1, free: 1, locked: 1, updated: 1 },
           {},
           true,
         )
-        if (balancesFromDb.status === StatusEnum.ok) {
+        if (
+          balancesFromDb.status === StatusEnum.ok &&
+          isStoredBalanceStale(
+            this.data?.exchange,
+            balancesFromDb.data?.result ?? [],
+          )
+        ) {
+          // A REST-polled connection whose poll has stopped landing (a revoked
+          // key, an IP-whitelist refusal) keeps its last figures forever.
+          // Serving them made every balance check quote a frozen "available"
+          // as if it were the account. Read the venue instead: its answer, or
+          // its refusal reported through handleErrors, is the truth.
+          this.handleDebug('Stored balances are stale, reading the exchange')
+        } else if (balancesFromDb.status === StatusEnum.ok) {
           const b = balancesFromDb?.data?.result ?? []
           const find: string[] = []
           for (const p of this.pairs) {
