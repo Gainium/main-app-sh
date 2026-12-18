@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.153.20] - 2026-12-18
+
+### Fixed
+
+- Grid bot no longer rebuilds its orders around an order the exchange cancelled after a partial fill, which could place buys far above the market after a restart
+
 ## [1.153.19] - 2026-12-18
 
 ### Fixed
