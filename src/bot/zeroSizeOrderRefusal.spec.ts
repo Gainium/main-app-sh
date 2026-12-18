@@ -151,7 +151,9 @@ function makeDcaBot(filledSells: Row[] = FILLED_SELLS) {
       return false
     }
     setDeal() {}
-    handleLog() {}
+    handleLog(m: string) {
+      debug.push(m)
+    }
     handleDebug(m: string) {
       debug.push(m)
     }

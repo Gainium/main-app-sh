@@ -5420,6 +5420,9 @@ function createDCABotHelper<
           // Spec `369`: a spot SHORT's remainder the account could not pay to
           // buy back (`unsoldBase` is then that remainder).
           let unaffordableShort: { need: number; free: number } | undefined
+          // Spec `442`: the balance the stamp checks below read, for the
+          // decision log written when a spot SHORT closes unstamped.
+          let shortStampCheck: { need: number; free: number } | undefined
           // A futures sweep refused as "no position to close": the deal held
           // more than the exchange did. Reported after the close below.
           let missingPosition:
@@ -5617,6 +5620,7 @@ function createDCABotHelper<
               )
               const refusedForBalance =
                 !!refusal && this.isErrorNotEnoughBalance(refusal)
+              shortStampCheck = { need, free }
               if (
                 (Number.isFinite(free) && free < need) ||
                 (refusedForBalance && !Number.isFinite(free))
@@ -5654,6 +5658,7 @@ function createDCABotHelper<
               preRemainder,
               findDeal.deal,
             )
+            shortStampCheck = { need, free }
             if (Number.isFinite(free) && free < need) {
               this.handleLog(
                 `Deal ${dealId}: ${preRemainder} ${findDeal.deal.symbol.baseAsset} of the short left under the order minimum at close, ${free} ${sweepEd.quoteAsset.name} free of ${need} needed`,
@@ -5706,6 +5711,30 @@ function createDCABotHelper<
                 unaffordableShort = { need, free }
               }
             }
+          }
+          // Spec `442` §4.1: a spot SHORT that closes owing coins, with no
+          // buy-back filled and no `unsoldBase` stamp, says which way it went.
+          if (
+            !this.isLong &&
+            !this.futures &&
+            !this.combo &&
+            unsoldBase === undefined &&
+            !(Number(preRemainder) <= 0) &&
+            !(sweep && sweep.result && typeof sweep.result !== 'string')
+          ) {
+            this.handleLog(
+              `Short close unstamped | Deal ${dealId}: remainder ${preRemainder} ${findDeal.deal.symbol.baseAsset}, buy-back ${
+                !sweep
+                  ? 'not sent'
+                  : typeof sweep.result === 'string'
+                    ? `refused (${sweep.result})`
+                    : 'unanswered'
+              }, ${
+                shortStampCheck
+                  ? `${Number.isFinite(shortStampCheck.free) ? shortStampCheck.free : 'unreadable'} ${sweepEd?.quoteAsset?.name} free of ${shortStampCheck.need} needed`
+                  : 'balance not checked'
+              }, profitBase ${!!profitBase}, over base minimum ${remainderOverBaseMin}, over step ${remainderOverStep}, ledger base ${preLedger?.base} quote ${preLedger?.quote}`,
+            )
           }
 
           findDeal.deal.status = DCADealStatusEnum.closed
@@ -13529,8 +13558,10 @@ function createDCABotHelper<
             })
           }
         } else {
-          this.handleDebug(
-            `Sell remainder | qty less than minimals qty: ${sellQty} (before rounding ${qtyWithoutFee}), min: ${
+          // Spec `442` §4.2: info, not debug, so a sweep that is not sent
+          // leaves a line in the prod log.
+          this.handleLog(
+            `Sell remainder | Deal ${dealId} not sent, qty less than minimals qty: ${sellQty} (before rounding ${qtyWithoutFee}), min: ${
               ed.baseAsset.minAmount
             }, quote: ${sellQty * price}, min ${ed.quoteAsset.minAmount} `,
           )

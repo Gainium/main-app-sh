@@ -11277,7 +11277,18 @@ class MainBot<T extends IMainBot> {
         )
         return result
       }
+      // Spec `442` §4.3.
+      this.handleLog(
+        `Order ${order.newClientOrderId} ${ed?.pair} not sent: it could not be converted to an order`,
+      )
+      return
     }
+    // Spec `442` §4.3.
+    this.handleLog(
+      `Order ${order.newClientOrderId} ${ed?.pair} not sent: ${
+        this.data ? 'no exchange connection' : 'no bot data'
+      }`,
+    )
   }
 
   /**
@@ -11806,6 +11817,10 @@ class MainBot<T extends IMainBot> {
       ) {
         const cut = this.math.round(sendQty, learnedScale, true)
         if (!(cut > 0)) {
+          // Spec `442` §4.4.
+          this.handleLog(
+            `Order ${order.clientOrderId} ${order.symbol} not sent: quantity ${order.origQty} rounds to 0 at the learned venue scale ${learnedScale}`,
+          )
           this.reportBelowVenueStep(order, decimalsToStep(learnedScale))
           // Already reported, so no reason string: callers hand a string to
           // the generic order-error handler, which would report it again.
@@ -13808,6 +13823,17 @@ class MainBot<T extends IMainBot> {
         return orderToPush
       }
       this.endMethod(_id)
+    } else {
+      // Spec `442` §4.4: returns nothing before the order is written or sent.
+      this.handleLog(
+        `Order ${order.clientOrderId} ${order.symbol} not sent: ${
+          !fee
+            ? 'no user fee'
+            : this.data
+              ? 'no exchange connection'
+              : 'no bot data'
+        }`,
+      )
     }
   }
 

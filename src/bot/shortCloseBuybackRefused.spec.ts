@@ -127,6 +127,7 @@ const makeShortBot = (
   const sets: Row[] = []
   const saved: Row[] = []
   const warnings: string[] = []
+  const logs: string[] = []
   class TestBot extends Helper {
     public math = new MathHelper()
     public pendingClose = new Set<string>()
@@ -265,7 +266,9 @@ const makeShortBot = (
     updateUserProfitStep() {}
     updateData() {}
     emit() {}
-    handleLog() {}
+    handleLog(m: string) {
+      logs.push(m)
+    }
     handleDebug() {}
     handleWarn() {}
     handleErrors() {}
@@ -275,7 +278,7 @@ const makeShortBot = (
     endMethod() {}
   }
   const bot = new (TestBot as any)()
-  return { bot, deal, sent, sets, saved, warnings }
+  return { bot, deal, sent, sets, saved, warnings, logs }
 }
 
 const flagged = (sets: Row[]) => sets.some((s) => s.sellRemainder === true)
@@ -567,5 +570,76 @@ describe('spot SHORT close that leaves coins owed with no usable read (spec 399)
     expect(deal.status).to.equal('closed')
     expect(stamped(saved, sets)).to.deep.equal([])
     expect(warnings).to.deep.equal([])
+  })
+})
+
+/**
+ * Spec 442: a spot SHORT that closes owing coins with no buy-back filled and
+ * no `unsoldBase` stamp writes one info line naming the branch. Logs only:
+ * the stamp decisions of specs 369 / 382 / 399 are unchanged.
+ */
+describe('unstamped spot SHORT close names its branch in the log (spec 442)', () => {
+  before(loadHelper)
+  const unstamped = (logs: string[]) =>
+    logs.filter((l) => l.startsWith('Short close unstamped'))
+
+  it('§4.1 an unanswered buy-back the balance could pay for: one line, no stamp', async () => {
+    const { bot, deal, sent, sets, saved, warnings, logs } = makeShortBot({
+      answer: 'nothing',
+      free: 100,
+    })
+    await bot.closeDeal(BOT_ID, DEAL_ID, { ...TP })
+    expect(deal.status).to.equal('closed')
+    expect(sent).to.have.length(1)
+    expect(stamped(saved, sets)).to.deep.equal([])
+    expect(warnings).to.deep.equal([])
+    const lines = unstamped(logs)
+    expect(lines).to.have.length(1)
+    expect(lines[0]).to.contain(`remainder ${PRE_REMAINDER} ALT`)
+    expect(lines[0]).to.contain('buy-back unanswered')
+    expect(lines[0]).to.contain('100 USDT free of')
+  })
+
+  it('§4.1 a refused buy-back the balance could pay for names the refusal', async () => {
+    const { bot, logs, warnings } = makeShortBot({ answer: 'refused', free: 100 })
+    await bot.closeDeal(BOT_ID, DEAL_ID, { ...TP })
+    expect(warnings).to.deep.equal([])
+    const lines = unstamped(logs)
+    expect(lines).to.have.length(1)
+    expect(lines[0]).to.contain(`buy-back refused (${REFUSAL})`)
+  })
+
+  it('§4.1 an unreadable balance with an unanswered buy-back says so', async () => {
+    const { bot, logs } = makeShortBot({ answer: 'nothing', free: 'unreadable' })
+    await bot.closeDeal(BOT_ID, DEAL_ID, { ...TP })
+    const lines = unstamped(logs)
+    expect(lines).to.have.length(1)
+    expect(lines[0]).to.contain('unreadable USDT free of')
+  })
+
+  it('§4.1 no line when the buy-back filled or the close was stamped', async () => {
+    const filled = makeShortBot({ answer: 'filled', free: 100 })
+    await filled.bot.closeDeal(BOT_ID, DEAL_ID, { ...TP })
+    expect(unstamped(filled.logs)).to.deep.equal([])
+    const short = makeShortBot({ answer: 'refused' })
+    await short.bot.closeDeal(BOT_ID, DEAL_ID, { ...TP })
+    expect(stamped(short.saved, short.sets)).to.deep.equal([SWEPT])
+    expect(unstamped(short.logs)).to.deep.equal([])
+  })
+
+  it('§4.2 a sweep under the minimums at the latest price logs that it was not sent', async () => {
+    const { bot, sent, logs } = makeShortBot({
+      answer: 'nothing',
+      free: 100,
+      price: 0.000001,
+    })
+    await bot.closeDeal(BOT_ID, DEAL_ID, { ...TP })
+    expect(sent).to.deep.equal([])
+    expect(
+      logs.some((l) =>
+        l.startsWith(`Sell remainder | Deal ${DEAL_ID} not sent, qty less than minimals`),
+      ),
+    ).to.equal(true)
+    expect(unstamped(logs)[0]).to.contain('buy-back not sent')
   })
 })
