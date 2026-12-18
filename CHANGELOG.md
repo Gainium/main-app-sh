@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.154.2] - 2026-12-18
+
+### Added
+
+- Closed trades list: filter by bot type (DCA, Combo, Grid, Signal, Terminal) on the server
+
 ## [1.154.1] - 2026-12-18
 
 ### Fixed
