@@ -57,6 +57,59 @@ export const withStatuses = (
   }
 }
 
+export const CLOSED_TRADE_KINDS: readonly ClosedTradeKind[] = [
+  'dca',
+  'terminal',
+  'combo',
+  'grid',
+  'signal',
+]
+
+/** The logical filter field that picks which kinds of trade the list holds. */
+export const KIND_FILTER_FIELD = 'kind'
+
+/** Filter fields the list resolves itself (served by `closedTradeListFilters`). */
+export const CLOSED_TRADE_LIST_FILTERS = [KIND_FILTER_FIELD]
+
+const kindValues = (value: unknown): string[] =>
+  (Array.isArray(value) ? value : `${value ?? ''}`.split(','))
+    .map((v) => `${v}`.trim().toLowerCase())
+    .filter(Boolean)
+
+/**
+ * The kinds the caller's `kind` items allow, and the input without those
+ * items (no deal or bot document has a `kind` field, so they must never reach
+ * Mongo). Kind items always AND with the rest, like status. A value that names
+ * no kind matches nothing; an item with an operator this list does not know is
+ * dropped.
+ */
+export const splitKindFilter = (
+  input: DataGridFilterInput | undefined,
+): { input: DataGridFilterInput | undefined; kinds: Set<ClosedTradeKind> } => {
+  const kinds = new Set<ClosedTradeKind>(CLOSED_TRADE_KINDS)
+  const items = input?.filterModel?.items
+  if (!items?.length) return { input, kinds }
+  const fieldOf = (i: (typeof items)[number]) =>
+    i?.field ?? (i as { columnField?: string })?.columnField
+  const rest = items.filter((i) => fieldOf(i) !== KIND_FILTER_FIELD)
+  if (rest.length === items.length) return { input, kinds }
+  for (const item of items) {
+    if (fieldOf(item) !== KIND_FILTER_FIELD) continue
+    const operator =
+      item.operator ?? (item as { operatorValue?: string }).operatorValue
+    const values = new Set(kindValues(item.value))
+    if (operator === 'isAnyOf' || operator === 'equals' || operator === 'is') {
+      for (const k of [...kinds]) if (!values.has(k)) kinds.delete(k)
+    } else if (operator === 'isNoneOf' || operator === 'not') {
+      for (const k of values) kinds.delete(k as ClosedTradeKind)
+    }
+  }
+  return {
+    input: { ...input, filterModel: { ...input?.filterModel, items: rest } },
+    kinds,
+  }
+}
+
 /** Deal fields a grid bot lacks, derived so the deal filters apply to it. */
 export const GRID_AS_DEAL_STAGE: PipelineStage = {
   $addFields: {

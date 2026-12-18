@@ -80,6 +80,7 @@ import {
   FundsTrigger,
 } from '../../types'
 import BotInstance from '../bot'
+import { CLOSED_TRADE_LIST_FILTERS } from '../bot/closedTradeList'
 import {
   checkBotSmoothing,
   checkHedgeBotSmoothing,
@@ -1636,6 +1637,7 @@ const resolvers = <
         signal,
       )
     },
+    closedTradeListFilters: () => CLOSED_TRADE_LIST_FILTERS,
     closedTradeList: async (
       _parent: any,
       { input }: { input?: { dataGridInput?: DataGridFilterInput } },

@@ -969,6 +969,9 @@ export const BotSchema = /* GraphQL */ `
     # Closed deals of every kind and stopped grid bots as one server-paged
     # list (spec 200).
     closedTradeList(input: closedTradeListInput): closedTradeListResponse
+    # The logical filter fields closedTradeList resolves itself (spec 200 §1.7):
+    # lets a dashboard tell whether this backend applies them.
+    closedTradeListFilters: [String]
     getBot(input: getBotInput!): getBotResponse
     getDCABot(input: getBotInput!): getDCABotResponse
     getComboBot(input: getBotInput!): getComboBotResponse

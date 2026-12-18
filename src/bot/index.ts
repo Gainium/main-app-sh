@@ -238,6 +238,7 @@ import {
   closedTradeSort,
   keysFacet,
   mergeClosedTradeKeys,
+  splitKindFilter,
   withStatuses,
   withWorkingTimeTotal,
   type ClosedTradeKey,
@@ -2138,7 +2139,8 @@ class Bot<T extends UserSchema = UserSchema> {
   ) {
     const userId = user._id.toString()
     const context = paperContext ? { $eq: true } : { $ne: true }
-    const dealInput = withStatuses(dataGridFilter, CLOSED_DEAL_STATUSES)
+    const { input: tradeFilter, kinds } = splitKindFilter(dataGridFilter)
+    const dealInput = withStatuses(tradeFilter, CLOSED_DEAL_STATUSES)
     const dealScope = (terminal: boolean) => ({
       paperContext: context,
       type: terminal
@@ -2159,7 +2161,7 @@ class Bot<T extends UserSchema = UserSchema> {
       this.dealListSearch(user, false, signalScope, dealInput),
     ])
     const grid = await buildDealListFilter(
-      withStatuses(dataGridFilter, CLOSED_GRID_STATUSES),
+      withStatuses(tradeFilter, CLOSED_GRID_STATUSES),
       {
         timezone: user.timezone,
         botIdsByName: async (nameCond) => {
@@ -2185,7 +2187,7 @@ class Bot<T extends UserSchema = UserSchema> {
     const keysOf =
       (db: typeof this.dcaDealsDb) => (pipeline: PipelineStage[]) =>
         db.aggregate<KeysFacet>(pipeline)
-    const sources: {
+    const allSources: {
       kind: ClosedTradeKind
       run: ReturnType<typeof keysOf>
       match: PipelineStage[]
@@ -2222,6 +2224,8 @@ class Bot<T extends UserSchema = UserSchema> {
         ],
       },
     ]
+    // Spec 200 §1.7: only the kinds the caller's kind filter allows are read.
+    const sources = allSources.filter((s) => kinds.has(s.kind))
     const facets = await Promise.all(
       sources.map((s) => s.run(keysFacet(s.match, field, dir, skip + limit))),
     )

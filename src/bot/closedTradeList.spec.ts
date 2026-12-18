@@ -8,6 +8,7 @@ import { expect } from 'chai'
 import {
   closedTradeSort,
   mergeClosedTradeKeys,
+  splitKindFilter,
   withStatuses,
   type ClosedTradeKey,
 } from './closedTradeList'
@@ -91,5 +92,74 @@ describe('closedTradeList (spec 200)', () => {
       { field: 'pair', operator: 'contains', value: 'BTC' },
       { field: 'status', operator: 'isAnyOf', value: 'closed,canceled' },
     ])
+  })
+
+  describe('§1.7 kind filter', () => {
+    const withItems = (
+      items: { field: string; operator: string; value: unknown }[],
+    ) => ({ page: 2, filterModel: { items } }) as never
+
+    it('keeps every kind when no kind item is sent, and passes the input through', () => {
+      const input = withItems([
+        { field: 'pair', operator: 'contains', value: 'BTC' },
+      ])
+      const out = splitKindFilter(input)
+      expect(out.input).to.equal(input)
+      expect([...out.kinds].sort()).to.deep.equal([
+        'combo',
+        'dca',
+        'grid',
+        'signal',
+        'terminal',
+      ])
+    })
+
+    it('isAnyOf keeps only the named kinds, case-insensitively, and the item never reaches Mongo', () => {
+      const out = splitKindFilter(
+        withItems([
+          { field: 'kind', operator: 'isAnyOf', value: 'DCA,Grid' },
+          { field: 'pair', operator: 'contains', value: 'BTC' },
+        ]),
+      )
+      expect([...out.kinds].sort()).to.deep.equal(['dca', 'grid'])
+      expect(out.input?.page).to.equal(2)
+      expect(out.input?.filterModel?.items).to.deep.equal([
+        { field: 'pair', operator: 'contains', value: 'BTC' },
+      ])
+    })
+
+    it('isNoneOf removes the named kinds', () => {
+      const out = splitKindFilter(
+        withItems([
+          { field: 'kind', operator: 'isNoneOf', value: ['grid', 'Signal'] },
+        ]),
+      )
+      expect([...out.kinds].sort()).to.deep.equal(['combo', 'dca', 'terminal'])
+    })
+
+    it('a value naming no kind matches nothing', () => {
+      const out = splitKindFilter(
+        withItems([{ field: 'kind', operator: 'isAnyOf', value: 'Hedge DCA' }]),
+      )
+      expect(out.kinds.size).to.equal(0)
+    })
+
+    it('several kind items AND together', () => {
+      const out = splitKindFilter(
+        withItems([
+          { field: 'kind', operator: 'isAnyOf', value: 'dca,combo,grid' },
+          { field: 'kind', operator: 'isNoneOf', value: 'grid' },
+        ]),
+      )
+      expect([...out.kinds].sort()).to.deep.equal(['combo', 'dca'])
+    })
+
+    it('an unknown operator is dropped rather than sent to Mongo', () => {
+      const out = splitKindFilter(
+        withItems([{ field: 'kind', operator: 'contains', value: 'dc' }]),
+      )
+      expect(out.kinds.size).to.equal(5)
+      expect(out.input?.filterModel?.items).to.deep.equal([])
+    })
   })
 })
