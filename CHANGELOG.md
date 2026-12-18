@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.153.22] - 2026-12-18
+
+### Fixed
+
+- Kraken Futures orders refused for being priced too far from the market now wait for the price like other venues' price-band refusals, instead of being re-sent at the same price, shown as a raw error code and then given up
+
 ## [1.153.21] - 2026-12-18
 
 ### Fixed
