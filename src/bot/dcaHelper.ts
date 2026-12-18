@@ -10843,8 +10843,12 @@ function createDCABotHelper<
             const precision = await this.baseAssetPrecision(
               findDeal.deal.symbol.symbol,
             )
+            // Spec `443`: `getTPOrder` sizes from FILLED rows, so the quote
+            // that pays for it includes entry fills still queued for booking
+            // (spec `238`). Combo has none (it books from its own ledger).
+            const queued = this.queuedEntryFills(`${findDeal.deal._id}`)
             const quote = this.math.round(
-              findDeal.deal.currentBalances.quote * (1 - fee),
+              (findDeal.deal.currentBalances.quote + queued.quote) * (1 - fee),
               (await this.getExchangeInfo(findDeal.deal.symbol.symbol))
                 ?.priceAssetPrecision,
               true,
@@ -10879,7 +10883,7 @@ function createDCABotHelper<
               if (refused && dcaShortCarry && !this.combo) {
                 const owed = this.math.round(
                   findDeal.deal.initialBalances.base -
-                    findDeal.deal.currentBalances.base,
+                    (findDeal.deal.currentBalances.base + queued.base),
                   precision,
                   true,
                 )
