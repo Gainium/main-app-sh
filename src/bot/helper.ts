@@ -50,6 +50,7 @@ import {
   reduceLevelOverCovers,
 } from './gridPositionFills'
 import { marketClosedLevelKey } from './marketClosedRetry'
+import { newestAnchorFill } from './gridAnchorFill'
 import {
   GRID_TRAILING_EVENT,
   GRID_TRAILING_SETTLE_MS,
@@ -1444,7 +1445,12 @@ function createBotHelper<
     private async handleUnknownOrder(order: Order): Promise<void> {
       if (order && order.status === 'FILLED') {
         this.processFilledOrder(order, order.updateTime)
-        if (this.restart && !this.swapAssetData) {
+        // Spec 445: a cancelled partial's price is not an anchor.
+        if (
+          this.restart &&
+          !this.swapAssetData &&
+          !this.isPromotedCancel(order)
+        ) {
           if (this.lastFilled) {
             if (
               this.lastFilled.side === order.side &&
@@ -1558,18 +1564,21 @@ function createBotHelper<
             reconcileUnresolvedWarn(unresolved, unresolvedLookupAttempts),
           )
         }
-        const [lastFilled] = filledOrders.sort(
-          (a, b) => b.updateTime - a.updateTime,
+        // Spec 445: a cancelled partial is booked but never the anchor.
+        // Replayed newest first, as before.
+        filledOrders.sort((a, b) => b.updateTime - a.updateTime)
+        const lastFilled = newestAnchorFill(filledOrders, (o) =>
+          this.isPromotedCancel(o),
         )
+        if (filledOrders.length && this.reconcileViaSweep) {
+          // Greppable health signal: the periodic sweep (not a reconnect)
+          // caught order fills the user stream had dropped.
+          this.handleLog(
+            `reconcile-sweep caught ${filledOrders.length} missed fill(s)`,
+          )
+          this.recordReconcileSweepCatch(filledOrders.length)
+        }
         if (lastFilled) {
-          if (this.reconcileViaSweep) {
-            // Greppable health signal: the periodic sweep (not a reconnect)
-            // caught order fills the user stream had dropped.
-            this.handleLog(
-              `reconcile-sweep caught ${filledOrders.length} missed fill(s)`,
-            )
-            this.recordReconcileSweepCatch(filledOrders.length)
-          }
           this.handleDebug(
             `Rebuilding grid after ${lastFilled.clientOrderId}, ${lastFilled.side}, base: ${lastFilled.executedQty}, quote: ${lastFilled.cummulativeQuoteQty}, price: ${lastFilled.price}`,
           )
@@ -1578,7 +1587,7 @@ function createBotHelper<
           this.processFilledOrder(
             o,
             o.updateTime,
-            o.clientOrderId !== lastFilled.clientOrderId,
+            o.clientOrderId !== lastFilled?.clientOrderId,
           )
         }
       } catch (e) {
@@ -1903,17 +1912,22 @@ function createBotHelper<
             this.endRestartProbeBudget('checkOrders')
             this.endOrderCheckRun()
             if (filledOrders.length > 0) {
-              const [lastFilled] = filledOrders.sort(
-                (a, b) => b.updateTime - a.updateTime,
+              // Spec 445: a cancelled partial is booked but never the anchor.
+              // Replayed newest first, as before.
+              filledOrders.sort((a, b) => b.updateTime - a.updateTime)
+              const lastFilled = newestAnchorFill(filledOrders, (o) =>
+                this.isPromotedCancel(o),
               )
-              this.handleDebug(
-                `Rebuilding grid after ${lastFilled.clientOrderId}, ${lastFilled.side}, base: ${lastFilled.executedQty}, quote: ${lastFilled.cummulativeQuoteQty}, price: ${lastFilled.price}`,
-              )
+              if (lastFilled) {
+                this.handleDebug(
+                  `Rebuilding grid after ${lastFilled.clientOrderId}, ${lastFilled.side}, base: ${lastFilled.executedQty}, quote: ${lastFilled.cummulativeQuoteQty}, price: ${lastFilled.price}`,
+                )
+              }
               for (const o of filledOrders) {
                 this.processFilledOrder(
                   o,
                   o.updateTime,
-                  o.clientOrderId !== lastFilled.clientOrderId,
+                  o.clientOrderId !== lastFilled?.clientOrderId,
                 )
               }
             }
@@ -2850,8 +2864,23 @@ function createBotHelper<
         // decides the entry the TP/SL values the position against.
         booked.then(() => this.refreshTpSlEntry(order))
       }
+      // Spec 445. The venue cancelled this order after part of it executed,
+      // maybe long ago: booked above, but its price is not where the market
+      // is, so it never re-anchors the ladder.
+      const promotedCancel = this.isPromotedCancel(order)
+      if (
+        promotedCancel &&
+        !skipLimitOrders &&
+        order.typeOrder !== TypeOrderEnum.fee
+      ) {
+        this.processFeeBalance(order)
+        this.handleLog(
+          `Order ${order.clientOrderId} was cancelled after executing ${order.executedQty} of ${order.origQty}: booked, grid not rebuilt around ${price}`,
+        )
+      }
       if (
         !skipLimitOrders &&
+        !promotedCancel &&
         this.isLastOrder(
           updateTime,
           price,

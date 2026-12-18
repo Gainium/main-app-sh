@@ -1384,6 +1384,13 @@ class MainBot<T extends IMainBot> {
    */
   private unknownOrderInFlight: Map<string, Promise<null | Order>> = new Map()
   /**
+   * Client order ids `getOrder` reported FILLED only because the venue said
+   * CANCELED after a partial execution. The row is booked like a fill, but it
+   * is not a level the market crossed: its price says nothing about where the
+   * market is now. Spec 445.
+   */
+  private promotedCancelIds: Set<string> = new Set()
+  /**
    * A client order id the venue has already seen → the id its order was re-sent
    * under. Lets a ladder level that still carries the spent id find the order
    * that replaced it. See `resolveLevelClientOrderId`. Spec 161.
@@ -8275,6 +8282,7 @@ class MainBot<T extends IMainBot> {
     paceUntil?: number,
   ) {
     const _id = this.startMethod('getOrder')
+    const askedId = id
     try {
       if (fromCache && this.redisDb && this.redisDb.isReady) {
         const order = await this.redisDb.hGet('orders', id)
@@ -8394,6 +8402,12 @@ class MainBot<T extends IMainBot> {
       }
       if (result.data.status === 'CANCELED' && +result.data.executedQty !== 0) {
         result.data.status = 'FILLED'
+        // Spec 445. Asked-for id and the answer's own: Kraken answers by txid.
+        const promoted = (this.promotedCancelIds ??= new Set())
+        promoted.add(askedId)
+        if (result.data.clientOrderId) {
+          promoted.add(`${result.data.clientOrderId}`)
+        }
       }
       this.endMethod(_id)
       return result
@@ -8974,6 +8988,17 @@ class MainBot<T extends IMainBot> {
       }
     }
     return null
+  }
+
+  /**
+   * Did `getOrder` turn a venue CANCELED with a partial execution into this
+   * FILLED row? Such a row is booked, but never anchors a grid. Spec 445.
+   */
+  isPromotedCancel(order: { clientOrderId?: string }): boolean {
+    return (
+      !!order?.clientOrderId &&
+      !!this.promotedCancelIds?.has(`${order.clientOrderId}`)
+    )
   }
 
   /**

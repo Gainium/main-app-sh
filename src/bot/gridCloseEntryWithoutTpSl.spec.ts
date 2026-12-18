@@ -226,6 +226,7 @@ const lastFillArrives = async (opts: Parameters<typeof makeBot>[0] = {}) => {
     loadingComplete: true,
     ordersInProgress: new Set(),
     isLastOrder: () => false,
+    isPromotedCancel: () => false,
     createTransaction: async () => {
       await new Promise((r) => setTimeout(r, 5))
       bot.paired = [...PAIRS]

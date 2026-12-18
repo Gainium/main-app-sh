@@ -559,6 +559,7 @@ describe('a neutral grid value-changed TP/SL values the position against the clo
         ordersInProgress: new Set(),
         shouldProceed: () => true,
         isLastOrder: () => false,
+        isPromotedCancel: () => false,
         createTransaction: async () => {
           await new Promise((r) => setTimeout(r, 5))
           bot.paired = [...BR.pairs]
