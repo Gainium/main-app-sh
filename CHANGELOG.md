@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.154.1] - 2026-12-18
+
+### Fixed
+
+- GraphQL schema and two methods were spliced incorrectly in 1.154.0, so the API could not start
+
 ## [1.154.0] - 2026-12-18
 
 ### Added
