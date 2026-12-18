@@ -4426,6 +4426,91 @@ class Bot<T extends UserSchema = UserSchema> {
     userId: string,
     _settings: DCABotSettings & {
       baseAsset?: string[]
+  /**
+   * Spec 447. Splits an open terminal deal into new terminal deals that each
+   * import one piece of its position (no exchange order).
+   *
+   * Every piece is checked before anything changes. The source deal is then
+   * cancelled, which leaves its coins in place, and the pieces are created
+   * once its bot has stopped, so the credits the source held are free for
+   * them. A piece refused after that point is reported with what was created.
+   */
+  public async splitTerminalDeal(
+    userId: string,
+    sourceBotId: string,
+    dealId: string,
+    pieces: CreateDCABotInput[],
+    paperContext: boolean,
+  ) {
+    for (const [i, piece] of pieces.entries()) {
+      const prepared = await this.prepareDCABot(userId, piece, paperContext)
+      if (prepared.status === StatusEnum.notok) {
+        return {
+          status: StatusEnum.notok as const,
+          reason: `Deal ${i + 1}: ${prepared.reason}`,
+          data: null,
+        }
+      }
+      if (!prepared.data) {
+        return {
+          status: StatusEnum.notok as const,
+          reason: `Deal ${i + 1}: cannot create the deal`,
+          data: null,
+        }
+      }
+      const numbersRefusal = this.botProtectionNumbersRefusal(
+        {},
+        prepared.data.settings,
+        prepared.data.vars,
+      )
+      if (numbersRefusal) {
+        return numbersRefusal
+      }
+    }
+    const cancelled = await this.closeDCADeal(
+      userId,
+      sourceBotId,
+      dealId,
+      CloseDCATypeEnum.cancel,
+      true,
+      paperContext,
+      DCACloseTriggerEnum.auto,
+    )
+    if (cancelled?.status === StatusEnum.notok) {
+      return {
+        status: StatusEnum.notok as const,
+        reason: cancelled.reason || 'Could not close the deal to split it',
+        data: null,
+      }
+    }
+    for (let wait = 0; wait < 40; wait++) {
+      const source = await this.dcaBotDb.readData(
+        { _id: sourceBotId },
+        { status: 1 },
+      )
+      if (source.data?.result?.status === BotStatusEnum.closed) {
+        break
+      }
+      await utils.sleep(500)
+    }
+    const created: string[] = []
+    for (const [i, piece] of pieces.entries()) {
+      const result = await this.createDCABot(userId, piece, paperContext)
+      if (result.status === StatusEnum.notok || !result.data) {
+        this.handleWarn(
+          `${loggerPrefix} Split of deal ${dealId} stopped at piece ${i + 1}/${pieces.length}: ${result.reason}. Created: ${created.join(', ')}`,
+        )
+        return {
+          status: StatusEnum.notok as const,
+          reason: `The split stopped at deal ${i + 1} of ${pieces.length}: ${result.reason}. ${created.length} new deal(s) were created; the rest of the position has no deal managing it.`,
+          data: created,
+        }
+      }
+      created.push(`${result.data._id}`)
+    }
+    return { status: StatusEnum.ok as const, reason: null, data: created }
+  }
+
       quoteAsset?: string[]
       exchange: ExchangeEnum
       exchangeUUID: string

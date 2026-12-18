@@ -1100,6 +1100,7 @@ export const BotSchema = /* GraphQL */ `
     moveGridToTerminal(
       input: moveGridToTerminalInput!
     ): moveGridToTerminalResponse
+    splitDCADeal(input: splitDCADealInput!): splitDCADealResponse
     requestServerSideBacktest(
       input: requestServerSideBacktestInput!
     ): requestOnboardingBacktestResponse
@@ -1255,6 +1256,22 @@ export const BotSchema = /* GraphQL */ `
   input restoreDealInput {
     botId: ID!
     dealId: ID!
+  input splitDealPieceInput {
+    "Share of the held position, 0 to 1; the shares add up to 1"
+    share: Float!
+    avgPrice: Float!
+  }
+  input splitDCADealInput {
+    botId: ID!
+    dealId: ID!
+    pieces: [splitDealPieceInput!]!
+    copyExits: Boolean!
+  }
+  type splitDCADealResponse implements BasicResponse {
+    status: Status
+    reason: String
+    data: [String]
+  }
   }
   input moveGridToTerminalInput {
     gridId: ID!

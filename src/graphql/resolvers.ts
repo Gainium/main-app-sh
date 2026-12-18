@@ -167,6 +167,7 @@ import {
   withTerminalMoveGuard,
 } from './handlers/terminalMove'
 import {
+import { planDealSplit, splitPieceExits } from './handlers/splitDeal'
   fundsExecutionError,
   fundsTriggerError,
   validateOrderExecution,
@@ -5451,6 +5452,185 @@ const resolvers = <
     },
     restoreDeal: async (
       _parents: any,
+    splitDCADeal: async (
+      _parents: any,
+      {
+        input,
+      }: {
+        input: {
+          botId: string
+          dealId: string
+          pieces: { share: number; avgPrice: number }[]
+          copyExits: boolean
+        }
+      },
+      { token, req, paperContext }: InputRequest,
+    ) => {
+      // Spec 447: one open terminal deal becomes several terminal deals that
+      // import its pieces; the quantity and the cost stay whole.
+      const { botId, dealId, pieces, copyExits } = input
+      if (token !== 'demo' && !req.user?.authorized) {
+        return errorAccess()
+      }
+      const user = await findUser(token)
+      if (user.status === StatusEnum.notok) {
+        return user
+      }
+      const userId = `${user.data._id}`
+      const refuse = (reason: string) => ({
+        status: StatusEnum.notok,
+        reason,
+        data: null,
+      })
+      const bot = await dcaBotDb.readData({ userId, _id: botId })
+      if (bot.status === StatusEnum.notok || !bot.data?.result) {
+        return refuse('Bot not found')
+      }
+      const dcaBot = bot.data.result
+      if (dcaBot.settings.type !== DCATypeEnum.terminal) {
+        return refuse('Only terminal deals can be split')
+      }
+      const deal = await dcaDealsDb.readData({ _id: dealId, botId, userId })
+      if (deal.status === StatusEnum.notok || !deal.data?.result) {
+        return refuse('Deal not found')
+      }
+      const dcaDeal = deal.data.result
+      if (dcaDeal.status !== DCADealStatusEnum.open) {
+        return refuse('Only an open deal can be split')
+      }
+      if (
+        (dcaDeal.pendingAddFunds?.length ?? 0) > 0 ||
+        (dcaDeal.pendingReduceFunds?.length ?? 0) > 0
+      ) {
+        return refuse(
+          'This deal has funds being added or reduced. Wait for that to finish, then split it',
+        )
+      }
+      const exchange = dcaBot.exchange
+      if (isCoinm(exchange)) {
+        return refuse('Splitting is not available for coin-margined futures')
+      }
+      const leverage = dcaBot.settings.futures
+        ? dcaBot.settings.marginType !== BotMarginTypeEnum.inherit
+          ? dcaBot.settings.leverage || 1
+          : 1
+        : 1
+      const isLong = dcaBot.settings.strategy === 'LONG'
+      const isSpot = !isFutures(exchange)
+      const heldFraction = terminalImportFraction(dcaDeal)
+      const importSize =
+        Math.abs(
+          isSpot
+            ? isLong
+              ? dcaDeal.usage.current.quote
+              : dcaDeal.usage.current.base
+            : dcaDeal.usage.current.quote / leverage,
+        ) * heldFraction
+      const ref = (isSpot ? (isLong ? 'quote' : 'base') : 'quote') as Currency
+      const pair = await pairDb.readData({
+        pair: dcaDeal.symbol.symbol,
+        exchange,
+      })
+      const pairInfo = pair.data?.result
+      const plan = planDealSplit(
+        {
+          // `size` is the base the deal bought, gross of partial take
+          // profits (spec 401); `usage.current.base` is 0 on a spot long.
+          heldBase:
+            (Math.abs(Number(dcaDeal.size)) ||
+              Math.abs(dcaDeal.usage.current.base)) * heldFraction,
+          avgPrice: dcaDeal.avgPrice,
+          displayAvgPrice: dcaDeal.displayAvg || undefined,
+          importSize,
+          ref,
+          lastPrice: dcaDeal.lastPrice || 0,
+          minBase: pairInfo?.baseAsset?.minAmount ?? 0,
+          stepBase: pairInfo?.baseAsset?.step ?? 0,
+          minQuote: pairInfo?.quoteAsset?.minAmount ?? 0,
+          baseAsset: dcaDeal.symbol.baseAsset,
+          quoteAsset: dcaDeal.symbol.quoteAsset,
+        },
+        pieces,
+      )
+      if (!plan.ok) {
+        return refuse(plan.reason)
+      }
+      const sourceSettings = {
+        ...(dcaBot.settings as unknown as Record<string, unknown>),
+        ...((dcaDeal.settings ?? {}) as unknown as Record<string, unknown>),
+      }
+      const exits = splitPieceExits(sourceSettings, !!copyExits)
+      const sourceName = `${dcaBot.settings.name ?? ''}`.trim()
+      const pieceBots = pieces.map((piece, i) => ({
+        pair: [dcaDeal.symbol.symbol],
+        name: sourceName ? `${sourceName} · ${i + 1}/${pieces.length}` : '',
+        strategy: dcaBot.settings.strategy,
+        profitCurrency: sourceSettings.profitCurrency,
+        baseOrderSize: plan.sizes[i],
+        startOrderType: OrderTypeEnum.limit,
+        startCondition: StartConditionEnum.asap,
+        tpPerc: '1',
+        orderFixedIn: ref,
+        orderSize: plan.sizes[i],
+        step: '1',
+        ordersCount: 5,
+        activeOrdersCount: 1,
+        volumeScale: '1',
+        stepScale: '1',
+        useTp: false,
+        useSl: false,
+        slPerc: '-10',
+        useSmartOrders: false,
+        minOpenDeal: '',
+        maxOpenDeal: '',
+        useDca: false,
+        hodlDay: '7',
+        hodlAt: '15:00:00',
+        hodlNextBuy: new Date().getTime(),
+        maxNumberOfOpenDeals: '',
+        indicators: [],
+        indicatorGroups: [],
+        baseOrderPrice: `${plan.prices[i] ?? piece.avgPrice}`,
+        orderSizeType:
+          ref === 'quote' ? OrderSizeTypeEnum.quote : OrderSizeTypeEnum.base,
+        limitTimeout: '20',
+        useLimitTimeout: false,
+        type: DCATypeEnum.terminal,
+        moveSL: false,
+        moveSLTrigger: '0.5',
+        moveSLValue: '0.2',
+        dealCloseCondition: CloseConditionEnum.tp,
+        dealCloseConditionSL: CloseConditionEnum.tp,
+        terminalDealType: TerminalDealTypeEnum.import,
+        trailingTpPerc: '0.3',
+        useMultiTp: false,
+        multiTp: [],
+        useMultiSl: false,
+        multiSl: [],
+        ...exits,
+        marginType: dcaBot.settings.marginType,
+        leverage,
+        futures: isFutures(exchange),
+        coinm: false,
+        useLimitPrice: true,
+        baseAsset: [dcaDeal.symbol.baseAsset],
+        quoteAsset: [dcaDeal.symbol.quoteAsset],
+        exchange,
+        exchangeUUID: dcaBot.exchangeUUID,
+        importFrom: dealId,
+        skipBalanceCheck: true,
+        vars: { list: [], paths: [] },
+      }))
+      return await withTerminalMoveGuard(userId, `${dealId}`, false, () =>
+        Bot.splitTerminalDeal(
+          userId,
+          `${dcaBot._id}`,
+          dealId,
+          pieceBots as any,
+          paperContext,
+        ),
+      )
+    },
       {
         input,
       }: {
