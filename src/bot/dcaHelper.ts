@@ -13155,7 +13155,12 @@ function createDCABotHelper<
           dealData.levels.complete === 0) ||
         force
       ) {
-        if (await this.profitBase(findDeal?.deal)) {
+        // Spec `448` §1.1.1: on futures, an entry fill handed in on its own
+        // (`!sellNotByOrder`) is an open position the deal never counted, and
+        // is closed whatever currency the profit is kept in. The skip is for
+        // the deal's own remainder, and for spot deals keeping profit in base.
+        const futuresEntryFill = this.futures && !sellNotByOrder
+        if (!futuresEntryFill && (await this.profitBase(findDeal?.deal))) {
           this.handleLog(
             `Sell remainder | Deal ${dealId} is profit in base, skipping`,
           )
@@ -13238,7 +13243,12 @@ function createDCABotHelper<
                 )
           qtyWithoutFee = +qty - totalFee
         }
-        const price = await this.getLatestPrice(symbol)
+        const latestPrice = await this.getLatestPrice(symbol)
+        // Spec `448` §1.1.2: a coin-margined close is sent in contracts,
+        // converted at this price. At the fill's own price that is the fill's
+        // own contract count, whatever the market did since.
+        const coinmEntryFill = futuresEntryFill && this.coinm && !this.isBitget
+        const price = coinmEntryFill ? orderPrice : latestPrice
         // Spec `084` §4.1 (#871). Measure the minimums against the quantity
         // that is actually SENT, not the raw remainder. The send floors
         // `qtyWithoutFee` onto the symbol's base step, so on a coarse-step
@@ -13259,13 +13269,20 @@ function createDCABotHelper<
         if (
           sellQty > 0 &&
           sellQty >= ed.baseAsset.minAmount &&
-          // Spec `162` — see `closeDeal`.
-          sellQty * price >=
-            closeOrderQuoteMinimum(
-              this.data?.exchange,
-              this.hedge,
-              ed.quoteAsset.minAmount,
-            )
+          // Spec `448` §1.1.2: there `quoteAsset.minAmount` is the contract
+          // size, and the minimum is the one contract the send rounds to.
+          (coinmEntryFill
+            ? this.math.round(
+                (sellQty * price) / (ed.quoteAsset.minAmount || 1),
+                0,
+              ) >= 1
+            : // Spec `162` — see `closeDeal`.
+              sellQty * price >=
+              closeOrderQuoteMinimum(
+                this.data?.exchange,
+                this.hedge,
+                ed.quoteAsset.minAmount,
+              ))
         ) {
           let result: Order | string | void
           // Spec `226` §3.2: the sweeps whose later reports are booked onto
@@ -13414,9 +13431,10 @@ function createDCABotHelper<
               typeof sweep === 'object' && sweep.feeBooked
                 ? 0
                 : feeInBaseUnits
-                  ? (qty * _fee.maker * (sellNotByOrder ? 0 : 1) +
-                      srQty * _fee.taker) *
-                    _fee.maker
+                  ? // Spec `448` §1.1.3: amounts in base, as the quote
+                    // branch below is in quote.
+                    qty * _fee.maker * (sellNotByOrder ? 0 : 1) +
+                    srQty * _fee.taker
                   : qty * orderPrice * _fee.maker * (sellNotByOrder ? 0 : 1) +
                     srQty * srPrice * _fee.taker
             // Spec `260` §4.4: `fee` is an amount (in base when profit is
@@ -13443,15 +13461,25 @@ function createDCABotHelper<
             // Spec `368` §1.3: a SHORT's sweep buys back what was sold at
             // `orderPrice`; it gains what it pays below that, the mirror of a
             // LONG's sale.
+            //
+            // Spec `448` §1.1.3: in base, `closeDeal`'s coin-margined profit:
+            // what this moved the base side by, plus the quote side valued at
+            // the fill price. (Reached only by a coin-margined entry fill.)
             const total =
               (!(await this.profitBase(findDeal?.deal))
                 ? (srQty * srPrice -
                     qtyWithoutFee * orderPrice +
                     (qtyWithoutFee - srQty) * orderPrice) *
                   (long ? 1 : -1)
-                : srQty -
-                  qtyWithoutFee +
-                  (srQty * srPrice - qtyWithoutFee * orderPrice) / orderPrice) -
+                : srQty * (result.side === OrderSideEnum.buy ? 1 : -1) +
+                  qtyWithoutFee * (sellNotByOrder ? 0 : long ? 1 : -1) +
+                  (srQty *
+                    srPrice *
+                    (result.side === OrderSideEnum.sell ? 1 : -1) +
+                    qtyWithoutFee *
+                      orderPrice *
+                      (sellNotByOrder ? 0 : long ? -1 : 1)) /
+                    orderPrice) -
               fee
             const rate = await this.getUsdRate(symbol)
             const totalUsd =
