@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.156.1] - 2026-12-19
+
+### Fixed
+
+- Lockfile includes the mail dependency, so a clean install works
+
 ## [1.156.0] - 2026-12-19
 
 ### Added
