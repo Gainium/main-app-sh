@@ -5361,6 +5361,9 @@ class Bot<T extends UserSchema = UserSchema> {
       },
     )
     if (created.status === StatusEnum.ok && created.data) {
+      // The bot id exists now: upgrade the local form to the host's sealed
+      // form at once, rather than leaving it until the secret is first read.
+      await this.ensureSignalSecret(`${created.data._id}`)
       // The owner's create answer carries the secret in clear (for the
       // alert message), never the stored ciphertext.
       ;(created.data as { signalSecret?: string }).signalSecret = secret
@@ -5571,7 +5574,7 @@ class Bot<T extends UserSchema = UserSchema> {
         // Upgrade the stored form in place. Compare-and-swap on the value
         // read, so a concurrent regenerate wins; a failure keeps the old form.
         try {
-          await hedgeDCABotDb.updateData(
+          const res = await hedgeDCABotDb.updateData(
             {
               _id: containerId,
               kind: 'signal',
@@ -5581,6 +5584,7 @@ class Bot<T extends UserSchema = UserSchema> {
               $set: { signalSecret: await sealSignalSecret(current, identity) },
             },
           )
+          if (res.status === StatusEnum.notok) throw new Error(res.reason)
         } catch (e) {
           logger.warn(
             `${loggerPrefix} Signal Bot ${containerId} secret reseal skipped: ${
