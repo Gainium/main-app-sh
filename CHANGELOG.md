@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.155.1] - 2026-12-19
+
+### Fixed
+
+- A combo grid level whose resend is refused because other reduce-only orders already use the position's room is now kept and placed again automatically, with a one-time notice, instead of being dropped until a restart
+
 ## [1.155.0] - 2026-12-19
 
 ### Added
