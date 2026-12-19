@@ -182,6 +182,29 @@ export class RedisWrapper {
       })
     }
   }
+  /** Append to a list, keeping only its newest `max` entries. */
+  public async listPush(key: string, value: string, max: number) {
+    if (this._instance && this._instance.isReady) {
+      await this._instance
+        .multi()
+        .rPush(key, value)
+        .lTrim(key, -max, -1)
+        .exec()
+        .catch((e) => {
+          logger.error(`${prefix} Redis listPush Error: ${e}`)
+        })
+    }
+  }
+  /** Take the oldest entry off a list; null when empty or unavailable. */
+  public async listPop(key: string): Promise<string | null> {
+    if (this._instance && this._instance.isReady) {
+      return await this._instance.lPop(key).catch((e) => {
+        logger.error(`${prefix} Redis listPop Error: ${e}`)
+        return null
+      })
+    }
+    return null
+  }
   /**
    * SET key value NX EX ttlSec. Resolves true when this caller set the key,
    * false when it already existed, undefined when Redis is unavailable.

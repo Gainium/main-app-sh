@@ -265,6 +265,11 @@ import {
   stopFailedMessage,
   stoppingNoticeMessage,
 } from './userNotice'
+import {
+  closedDealProfitPerc,
+  closedExitAverage,
+  reduceFundsTotals,
+} from './dealClosedFacts'
 import type { StartContext, StartOutcome } from './startHooks'
 import { isTimerRunAllowed, shiftToAllowedWeekday } from './timerWeekdays'
 import { dealRefPrice, withoutUnusableAvgPrice } from './dealRefPrice'
@@ -12827,8 +12832,19 @@ function createDCABotHelper<
       }, failed)
     }
 
-    async sendDealOpenedAlert(_deal: ExcludeDoc<Deal>, _order: Order) {
-      return
+    async sendDealOpenedAlert(deal: ExcludeDoc<Deal>, order: Order) {
+      if (!this.alertsOn) {
+        return
+      }
+      this.alertUser('dealStarted', `Deal started: ${deal.symbol.symbol}`, [
+        this.alertFillLine(order),
+      ])
+    }
+
+    /** "Bought 0.5 BTC at 64000" for an alert. */
+    protected alertFillLine(order: Order): string {
+      const verb = order.side === OrderSideEnum.buy ? 'Bought' : 'Sold'
+      return `${verb} ${order.executedQty} ${order.baseAsset} at ${order.price}`
     }
 
     /**
@@ -12837,11 +12853,25 @@ function createDCABotHelper<
      * `levels.complete` minus the base order.
      */
     async sendDcaOrderFilledAlert(
-      _deal: ExcludeDoc<Deal>,
-      _order: Order,
-      _level: number,
+      deal: ExcludeDoc<Deal>,
+      order: Order,
+      level: number,
     ) {
-      return
+      if (!this.alertsOn || level < 1) {
+        return
+      }
+      const settings = await this.getAggregatedSettings(deal)
+      const total = Math.max(level, this.dcaLadderSize(settings))
+      const avg = deal.displayAvg || deal.avgPrice
+      this.alertUser(
+        'dcaOrderFilled',
+        `DCA order filled: ${deal.symbol.symbol}`,
+        [
+          `DCA order ${level} of ${total}`,
+          this.alertFillLine(order),
+          avg ? `Average price: ${avg}` : '',
+        ],
+      )
     }
 
     /**
@@ -12852,12 +12882,27 @@ function createDCABotHelper<
      * deduplicated by {@link reportMaxDealsReached}.
      */
     async sendMaxDealsReachedAlert(
-      _scope: 'bot' | 'pair' | 'entries',
-      _symbol: string,
-      _open: number,
-      _max: number,
+      scope: 'bot' | 'pair' | 'entries',
+      symbol: string,
+      open: number,
+      max: number,
     ) {
-      return
+      const [title, line] =
+        scope === 'bot'
+          ? [
+              'Max open deals reached',
+              `${open} of ${max} deals are open. New deals are skipped until one closes.`,
+            ]
+          : scope === 'entries'
+            ? [
+                `Position full: ${symbol}`,
+                `${open} of ${max} entries are used. Further start signals on ${symbol} are skipped until the position closes.`,
+              ]
+            : [
+                `Max open deals reached: ${symbol}`,
+                `${open} of ${max} deals are open on this pair. New deals on it are skipped until one closes.`,
+              ]
+      this.alertUser('maxDealsReached', title, [line])
     }
 
     /**
@@ -14503,11 +14548,44 @@ function createDCABotHelper<
       5 * 1000,
     )
     async sendDealClosedAlert(
-      _deal: ExcludeDoc<Deal>,
-      _order?: Order,
-      _partial = false,
+      deal: ExcludeDoc<Deal>,
+      order?: Order,
+      partial = false,
     ) {
-      return
+      if (!this.alertsOn) {
+        return
+      }
+      const reduced = reduceFundsTotals(partial ? [] : deal.reduceFunds)
+      const perc = closedDealProfitPerc({
+        profitTotal: deal.profit.total,
+        futures: !!this.futures,
+        coinm: !!this.coinm,
+        combo: !!this.combo,
+        long: !!this.isLong,
+        comboFull: (await this.comboBasedOn(deal)) === ComboTpBase.full,
+        profitBase: !!(await this.profitBase(deal)),
+        usage: deal.usage,
+        reduceFundsBase: reduced.base,
+        reduceFundsQuote: reduced.quote,
+        priceMult: deal.lastPrice || deal.avgPrice,
+      })
+      const exit = closedExitAverage(order ?? null, reduced.base, reduced.quote)
+      const info = exit
+        ? await this.getExchangeInfo(deal.symbol.symbol)
+        : undefined
+      const usd = this.math.round(deal.profit.totalUsd, 2)
+      this.alertUser(
+        partial ? 'dealPartiallyClosedWithPnL' : 'dealClosedWithPnL',
+        `${partial ? 'Deal partially closed' : 'Deal closed'}: ${deal.symbol.symbol}`,
+        [
+          `Profit: ${usd} USD${
+            Number.isFinite(perc) ? ` (${this.math.round(perc, 2)}%)` : ''
+          }`,
+          exit
+            ? `Exit price: ${this.math.round(exit, info?.priceAssetPrecision)}`
+            : '',
+        ],
+      )
     }
     /**
      * Update deal when Regular order is filled

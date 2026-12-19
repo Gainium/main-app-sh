@@ -55,6 +55,7 @@ import {
   StatusEnum,
   TypeOrderEnum,
   DCATypeEnum,
+  TerminalDealTypeEnum,
   getSellBuyCountReturn,
 } from '../../types'
 import {
@@ -280,6 +281,8 @@ import { wantsUserStreamOpen } from './userStreamReopen'
 import { ConditionLatch, STANDING_CONDITION_REARM_MS } from './conditionLatch'
 import { PriceStreamGapTracker } from './priceStreamGap'
 import { awaitPositionFlat } from './opposingPositionSettle'
+import { alertsEnabled, publishAlert } from '../notifications/publisher'
+import type { AlertKind } from '../notifications/events'
 import {
   opposingPositionRefusal,
   settleWindowFor,
@@ -5092,8 +5095,43 @@ class MainBot<T extends IMainBot> {
    * occurrence failed on, when known (a multi-pair bot's error otherwise
    * cannot say which coin); undefined for bot-level conditions.
    */
-  cbEmit(_setError: boolean, _message: string, _symbol?: string) {
-    return
+  cbEmit(setError: boolean, message: string, symbol?: string) {
+    // A reload replays what was already raised, so only a loaded bot alerts.
+    if (!this.finishLoad) {
+      return
+    }
+    this.alertUser(
+      setError ? 'botError' : 'botWarning',
+      `${setError ? 'Bot error' : 'Bot warning'}${symbol ? `: ${symbol}` : ''}`,
+      [message],
+    )
+  }
+
+  /** Would {@link alertUser} send anything? Ask before costly lookups. */
+  protected get alertsOn(): boolean {
+    if (!alertsEnabled() || !this.data || this.data.paperContext) {
+      return false
+    }
+    const settings = this.data.settings as Partial<DCABotSettings>
+    return !(
+      settings.type === DCATypeEnum.terminal &&
+      settings.terminalDealType === TerminalDealTypeEnum.simple
+    )
+  }
+
+  /** Hand an alert to the Telegram / email sender (spec 452). Never waits. */
+  protected alertUser(kind: AlertKind, title: string, lines: string[]): void {
+    if (!this.alertsOn || !this.data) {
+      return
+    }
+    publishAlert({
+      userId: this.userId,
+      kind,
+      botId: this.data.parentBotId || this.botId,
+      title,
+      lines: [...lines, `Bot: ${this.data.settings.name || this.botId}`],
+      time: Date.now(),
+    })
   }
 
   /**

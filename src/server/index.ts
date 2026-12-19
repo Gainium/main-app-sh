@@ -42,6 +42,11 @@ import { orderTimelineExportHandler } from '../orderTimeline'
 import swaggerDoc from './swagger.json'
 import { startAdminConfigSync } from '../utils/adminConfig'
 import { startEncryptKeyBackfill } from '../utils/encryptKeyBackfill'
+import { startAlertDispatcher } from '../notifications/dispatcher'
+import {
+  NotificationsSchema,
+  notificationResolvers,
+} from '../notifications/graphql'
 import { getClientIp, parseTrustProxy } from './clientIp'
 import { brokerCodesHandler } from './brokerCodes'
 
@@ -145,6 +150,7 @@ async function start() {
   // installation has its own ENCRYPT_KEY and values are still under the
   // build's. Boot does not wait for it.
   void startEncryptKeyBackfill()
+  startAlertDispatcher()
   const port = GRAPH_QL_PORT
 
   const app = express()
@@ -667,8 +673,8 @@ async function start() {
   app.use(cookieParser())
 
   const apolloServer = new ApolloServer<ApolloContext>({
-    typeDefs: Schema,
-    resolvers: Resolvers(),
+    typeDefs: [...Schema, NotificationsSchema],
+    resolvers: [Resolvers(), notificationResolvers],
     plugins: [ApolloServerPluginLandingPageDisabled()],
   })
 

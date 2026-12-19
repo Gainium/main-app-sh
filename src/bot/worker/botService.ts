@@ -21,6 +21,13 @@ import { v4 } from 'uuid'
 import createComboBotHelper from '../../bot/comboHelper'
 import createHedgeBotHelper from '../hedgeHelper'
 import createBotHelper from '../../bot/helper'
+import {
+  redisAlertPublisher,
+  setAlertPublisher,
+} from '../../notifications/publisher'
+
+// Telegram and email alerts (spec 452).
+setAlertPublisher(redisAlertPublisher)
 
 const mutex = new IdMutex()
 

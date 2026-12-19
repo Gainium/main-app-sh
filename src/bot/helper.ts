@@ -3896,15 +3896,39 @@ function createBotHelper<
 
     /** A take profit or stop loss level was reached. */
     protected onTpSlTriggered(
-      _result: TpSlReturn.sl | TpSlReturn.tp,
-      _text: string,
+      result: TpSlReturn.sl | TpSlReturn.tp,
+      text: string,
     ): void {
-      return
+      if (!this.alertsOn) {
+        return
+      }
+      this.alertUser(
+        'gridCloseTrigger',
+        `Grid ${result === TpSlReturn.sl ? 'stop loss' : 'take profit'} reached`,
+        [text],
+      )
     }
 
     /** The price has just left the bot's range. */
-    protected async onPriceOutOfRange(_msg: PriceMessage): Promise<void> {
-      return
+    protected async onPriceOutOfRange(msg: PriceMessage): Promise<void> {
+      if (!this.alertsOn || !this.data) {
+        return
+      }
+      const now = Date.now()
+      // Once a day: a price at the edge of the range crosses it all the time.
+      if (
+        now - (this.data.settings.lastPriceRangeAlert ?? 0) <=
+        24 * 60 * 60 * 1000
+      ) {
+        return
+      }
+      const { lowPrice, topPrice } = this.data.settings
+      this.alertUser('priceOutOfRange', `Price out of range: ${msg.symbol}`, [
+        `Price: ${msg.price}`,
+        `Range: ${lowPrice} – ${topPrice}`,
+      ])
+      this.data.settings.lastPriceRangeAlert = now
+      this.updateData({ lastPriceRangeAlert: now } as never)
     }
 
     /** Spec 430: a running move, so ticks never start a second one. */
