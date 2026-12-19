@@ -1541,6 +1541,14 @@ function createDCABotHelper<
     /** Processed deal update list */
     dealUpdateOrders: Map<string, Set<string>> = new Map()
     /**
+     * Spec `449`. `${dealId}${clientOrderId}` → executed quantity of a
+     * PARTIALLY_FILLED DCA order the close booked because its take profit
+     * sold it. A later report of that order sweeps only what it executed
+     * beyond this. Lazily created (`??=`): harnesses build the helper with
+     * `Object.create`.
+     */
+    closeBookedParts?: Map<string, number>
+    /**
      * Spec `417`. Entry fills the last ledger rebuild of a deal
      * (`updateDealBalances`) counted before their `updateDeal` booked them.
      * `updateDeal` must not add them to `currentBalances` a second time.
@@ -5226,6 +5234,53 @@ function createDCABotHelper<
       )
     }
     /**
+     * Spec `449`. A take profit can sell more than the ledger holds when the
+     * venue (or the user there) enlarged it to the whole position, which also
+     * holds the executed part of a DCA order still working. `excess` is that
+     * oversell. The deal's PARTIALLY_FILLED DCA orders whose executed part it
+     * covers are returned, in the same shape as `queuedEntryFills`, so the
+     * close books them as bought instead of closing short of them and then
+     * sweeping them again when the order's cancel answer reports them.
+     * Taken in row order while each fits in what is left of `excess`, with
+     * one lot step (or 0.5% of the part, for a base fee netted on spot) of
+     * slack. Nothing when the take profit did not oversell.
+     */
+    private oversoldPartFills(dealId: string, excess: number, step: number) {
+      const none = { orders: [] as Order[], base: 0, quote: 0 }
+      if (this.combo || !Number.isFinite(excess) || excess <= 0) {
+        return none
+      }
+      const booked = this.dealUpdateOrders.get(dealId)
+      const rows = this.getOrdersByStatusAndDealId({
+        dealId,
+        status: ['PARTIALLY_FILLED'],
+      }).filter(
+        (o) =>
+          o.typeOrder === TypeOrderEnum.dealRegular &&
+          !booked?.has(o.clientOrderId) &&
+          !this.ordersInBetweenUpdates.has(o.clientOrderId) &&
+          !isAddFundsOrder(o) &&
+          // `executedFillQty` falls back to the order size on an unreadable
+          // executed quantity; a part fill must say what it executed.
+          Number.isFinite(+o.executedQty) &&
+          Math.abs(+o.executedQty) > 0,
+      )
+      let left = excess
+      return rows.reduce((acc, o) => {
+        const q = Math.abs(+o.executedQty)
+        if (q > left + Math.max(Number.isFinite(step) ? step : 0, q * 0.005)) {
+          return acc
+        }
+        left -= q
+        const buy = o.side === OrderSideEnum.buy
+        return {
+          orders: [...acc.orders, o],
+          base: acc.base + q * (buy ? 1 : -1),
+          quote: acc.quote + q * +o.price * (buy ? -1 : 1),
+        }
+      }, none)
+    }
+    /**
      * Spec `367`. The reconnect sweep writes a row FILLED as soon as the venue
      * answers and books the fill only once its whole paced loop ends; a
      * process stopped in between leaves a FILLED DCA order the ledger
@@ -5430,19 +5485,37 @@ function createDCABotHelper<
           let missingPosition:
             | { missing: number; venue: number | null }
             | undefined
+          // Spec `449`: part fills the take profit sold, booked at close.
+          let oversold: { orders: Order[]; base: number; quote: number } = {
+            orders: [],
+            base: 0,
+            quote: 0,
+          }
           const preLedger = findDeal.deal.currentBalances
           // Spec `238`: the position includes fills still queued for booking.
           const preQueued = this.queuedEntryFills(dealId)
-          const preBase =
+          const tpBase =
             (preLedger?.base ?? NaN) +
             preQueued.base +
             ledgerQty * (tpOrder.side === OrderSideEnum.buy ? 1 : -1)
-          const preRemainder = this.isLong
-            ? preBase
-            : findDeal.deal.initialBalances.base - preBase
+          const tpRemainder = this.isLong
+            ? tpBase
+            : findDeal.deal.initialBalances.base - tpBase
           const sweepEd = await this.getExchangeInfo(
             findDeal.deal.symbol.symbol,
           )
+          // Spec `449`: a take profit that sold more than the deal held sold
+          // the executed part of a DCA order still working too; that part
+          // counts as bought, here and in the booking at close below.
+          oversold = this.oversoldPartFills(
+            dealId,
+            -tpRemainder,
+            +(sweepEd?.baseAsset.step ?? 0),
+          )
+          const preBase = tpBase + oversold.base
+          const preRemainder = this.isLong
+            ? preBase
+            : findDeal.deal.initialBalances.base - preBase
           const remainderOverBaseMin =
             !profitBase &&
             // A lost ledger is rebuilt below before the remainder is measured;
@@ -5790,21 +5863,52 @@ function createDCABotHelper<
           // every filled row below and needs none of this (§4.3).
           if (!ledgerLost) {
             const queued = this.queuedEntryFills(dealId)
-            if (queued.orders.length) {
+            // Spec `449`: and the part fills the take profit sold, unless a
+            // report booked one meanwhile.
+            const parts = oversold.orders.filter(
+              (o) => !this.dealUpdateOrders.get(dealId)?.has(o.clientOrderId),
+            )
+            const partBase = parts.reduce(
+              (a, o) =>
+                a +
+                Math.abs(+o.executedQty) *
+                  (o.side === OrderSideEnum.buy ? 1 : -1),
+              0,
+            )
+            const partQuote = parts.reduce(
+              (a, o) =>
+                a +
+                Math.abs(+o.executedQty) *
+                  +o.price *
+                  (o.side === OrderSideEnum.buy ? -1 : 1),
+              0,
+            )
+            const closing = [...queued.orders, ...parts]
+            if (closing.length) {
               const booked =
                 this.dealUpdateOrders.get(dealId) ?? new Set<string>()
-              for (const o of queued.orders) {
+              for (const o of closing) {
                 booked.add(o.clientOrderId)
                 this.ordersInBetweenUpdates.delete(o.clientOrderId)
               }
               this.dealUpdateOrders.set(dealId, booked)
+              this.closeBookedParts ??= new Map<string, number>()
+              for (const o of parts) {
+                this.closeBookedParts.set(
+                  `${dealId}${o.clientOrderId}`,
+                  Math.abs(+o.executedQty),
+                )
+              }
               findDeal.deal.currentBalances = {
-                base: ledger.base + queued.base,
-                quote: ledger.quote + queued.quote,
+                base: ledger.base + queued.base + partBase,
+                quote: ledger.quote + queued.quote + partQuote,
               }
               this.handleLog(
-                `Deal ${dealId} closes with ${queued.orders.length} entry fill(s) not booked yet (${queued.orders
-                  .map((o) => o.clientOrderId)
+                `Deal ${dealId} closes with ${closing.length} entry fill(s) not booked yet (${closing
+                  .map(
+                    (o) =>
+                      `${o.clientOrderId}${parts.includes(o) ? ` part ${o.executedQty}, sold by the take profit` : ''}`,
+                  )
                   .join(', ')}), booked at close`,
               )
             }
@@ -14308,6 +14412,38 @@ function createDCABotHelper<
         ? (this.dealUpdateOrders.get(dealId) ?? new Set<string>())
         : new Set<string>()
       if (getSet.has(clientOrderId)) {
+        // Spec `449`: the close booked this order's executed part, sold by
+        // the take profit. Its later report (the close's own cancel answer, or
+        // the venue's last word) may say it executed more after that; only
+        // that extra is left over on the closed deal.
+        const partKey = `${dealId}${clientOrderId}`
+        const partBooked = this.closeBookedParts?.get(partKey)
+        const reported = Math.abs(+order.executedQty)
+        if (
+          dealId &&
+          partBooked !== undefined &&
+          order.botId === this.botId &&
+          Number.isFinite(reported) &&
+          reported > partBooked
+        ) {
+          this.closeBookedParts?.set(partKey, reported)
+          const findDeal = this.getDeal(dealId)
+          if (!findDeal || findDeal.deal.status === DCADealStatusEnum.closed) {
+            this.handleLog(
+              `Order ${clientOrderId} executed ${reported}, ${partBooked} of it booked at close of deal ${dealId}; the rest is left over`,
+            )
+            await this.sellRemainder(
+              dealId,
+              reported - partBooked,
+              +order.price,
+              false,
+              findDeal,
+              undefined,
+              undefined,
+              true,
+            )
+          }
+        }
         this.endMethod(_id)
         return this.handleDebug(
           `Order ${clientOrderId} already processed in update deal`,
