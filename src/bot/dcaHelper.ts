@@ -468,6 +468,10 @@ import {
   carryForwardBenchmark,
 } from './dca/buyAndHoldBenchmark'
 import {
+  addDealToChart,
+  capitalAfterCurrencyChange,
+} from './dca/botStatsReset'
+import {
   closeTriggerForFilledClose,
   dealCloseEventDescription,
   dealLeftOpenSize,
@@ -46466,16 +46470,32 @@ function createDCABotHelper<
               ? 'base'
               : 'quote',
         )
-        const balanceUsd = settings.useMulti
-          ? stats.numerical.general.startBalance.usd + this.data.profit.totalUsd
-          : this.futures ||
-              (this.isLong && !(await this.profitBase())) ||
-              ((await this.profitBase()) && !this.isLong)
-            ? (stats.numerical.general.startBalance.asset +
-                this.data.profit.total) *
-              usdRate
-            : stats.numerical.general.startBalance.usd +
-              this.data.profit.total * usdRate
+        const { startBalance, capitalBasis } = stats.numerical.general
+        const profitBase = !!(await this.profitBase())
+        let balanceUsd: number
+        if (settings.useMulti) {
+          balanceUsd = startBalance.usd + this.data.profit.totalUsd
+        } else if (capitalBasis) {
+          // The profit currency has changed: `profit.total` adds up two
+          // currencies, only the USD total still means something.
+          const capital = this.futures
+            ? startBalance.asset * usdRate
+            : capitalAfterCurrencyChange(
+                stats.numerical,
+                this.isLong,
+                profitBase,
+                await this.getUsdRate(
+                  pairToUse,
+                  this.isLong ? 'quote' : 'base',
+                ),
+              )
+          balanceUsd = capital + this.data.profit.totalUsd
+        } else if (this.futures || this.isLong !== profitBase) {
+          balanceUsd =
+            (startBalance.asset + this.data.profit.total) * usdRate
+        } else {
+          balanceUsd = startBalance.usd + this.data.profit.total * usdRate
+        }
         equity = balanceUsd + equity
         let bnhUsdRate = 1
         let bnhPriced = false
@@ -46622,6 +46642,24 @@ function createDCABotHelper<
       )?.data?.result?.resetStatsAfter as number | undefined
       const { deal } = d
       if (readResetTime && deal.createTime < readResetTime) {
+        // The aggregates restarted after this deal opened; the series did not.
+        const kept = this.data.stats
+        if (
+          kept?.chart?.length &&
+          Number.isFinite(deal.profit.totalUsd) &&
+          deal.profit.totalUsd !== 0
+        ) {
+          kept.chart = addDealToChart(
+            kept.chart,
+            deal.profit.totalUsd,
+            deal.closeTime ?? deal.updateTime,
+          )
+          this.updateData({ stats: kept })
+          this.emit('bot stats update', {
+            stats: kept,
+            symbolStats: this.data.symbolStats,
+          })
+        }
         this.endMethod(_id)
         return
       }
@@ -47171,30 +47209,7 @@ function createDCABotHelper<
           time: +chartTime,
         })
       }
-      const find = stats.chart.find((c) => c.time === +chartTime)
-      if (find) {
-        // `??` lets a NaN through, and NaN + anything is NaN forever after —
-        // same self-healing rule as the equity chart point above.
-        find.realizedProfit =
-          (Number.isFinite(find.realizedProfit) ? find.realizedProfit : 0) +
-          deal.profit.totalUsd
-        find.equity = find.equity + deal.profit.totalUsd
-        stats.chart = stats.chart.filter((c) => c.time !== +chartTime)
-        stats.chart.push(find)
-        if (stats.chart.length > 90) {
-          stats.chart.shift()
-        }
-      } else {
-        const last = stats.chart[stats.chart.length - 1]
-        stats.chart.push({
-          realizedProfit:
-            (last?.realizedProfit ?? stats.numerical.general.startBalance.usd) +
-            deal.profit.totalUsd,
-          buyAndHold: last.buyAndHold,
-          equity: last?.equity + deal.profit.totalUsd,
-          time: +chartTime,
-        })
-      }
+      stats.chart = addDealToChart(stats.chart, deal.profit.totalUsd, end)
       if (settings.useMulti) {
         let findSymbol = symbolStats.find(
           (s) => s.symbol === deal.symbol.symbol,

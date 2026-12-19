@@ -184,7 +184,10 @@ import {
   checkDealEditProtectionNumbers,
   checkComboTpFloor,
 } from './utils'
-import { statsAfterReset } from './dca/botStatsReset'
+import {
+  statsAfterProfitCurrencyChange,
+  statsAfterReset,
+} from './dca/botStatsReset'
 import { dropStaleProfitSplit, profitSplitError } from './dca/profitSplit'
 import { oldStartDcaDealsFilter } from './dca/oldStartDealsFilter'
 import type { MergeDealsOptions } from './dcaHelper'
@@ -6450,6 +6453,22 @@ class Bot<T extends UserSchema = UserSchema> {
     // A running deal is still editable individually via updateDealSettings.
     // Forum #5044.
 
+    // Aggregates restart; `stats.chart`, the daily equity series the bot card
+    // plots, is kept. Written with the settings, not after: the worker is told
+    // to reload below and must not load the new settings with the old stats.
+    if (resetStats || (resetBaseAsset && oldSettings.stats)) {
+      Object.assign(set.$set, {
+        stats: resetStats
+          ? statsAfterProfitCurrencyChange(oldSettings.stats, {
+              to: `${settings.profitCurrency}`,
+              long: oldSettings.settings.strategy !== StrategyEnum.short,
+              futures: !!oldSettings.settings.futures,
+            })
+          : statsAfterReset(oldSettings.stats),
+        symbolStats: null,
+        resetStatsAfter: +new Date(),
+      })
+    }
     const saveBotRequest = await this.dcaBotDb.updateData(
       { _id: id, userId },
       set,
@@ -6543,36 +6562,6 @@ class Bot<T extends UserSchema = UserSchema> {
         ...(trail?.reason ? { reason: trail.reason } : {}),
         paperContext,
       })
-      if (resetStats || (resetBaseAsset && oldSettings.stats)) {
-        await this.dcaBotDb
-          .updateData(
-            { _id: id },
-            {
-              $set: {
-                // A sizing change invalidates the aggregates, which are all
-                // denominated against a starting balance it just moved — but
-                // not `stats.chart`, the daily equity series the bot card
-                // plots. Only a running bot ever rebuilds that series, so
-                // clearing it here left a bot stopped afterwards showing
-                // "No data" for good.
-                stats: statsAfterReset(
-                  oldSettings.stats,
-                  resetStats ? 'all' : 'keepChart',
-                ),
-                symbolStats: null,
-                resetStatsAfter: +new Date(),
-              },
-            },
-          )
-          .then((res) => {
-            if (res.status === StatusEnum.notok) {
-              logger.error(
-                `Bot ${id} Error while resetting dca stats`,
-                res.reason,
-              )
-            }
-          })
-      }
       return await this.getBot(BotType.dca, userId, id, undefined, paperContext)
     }
     return saveBotRequest
@@ -6780,6 +6769,20 @@ class Bot<T extends UserSchema = UserSchema> {
     // opened with and keeps its resting orders. Same rule as changeDCABot.
     // Forum #5044.
 
+    // Same as `changeDCABot`: one write, so the worker never reloads old stats.
+    if (resetStats || (resetBaseAsset && oldSettings.stats)) {
+      Object.assign(set.$set, {
+        stats: resetStats
+          ? statsAfterProfitCurrencyChange(oldSettings.stats, {
+              to: `${settings.profitCurrency}`,
+              long: oldSettings.settings.strategy !== StrategyEnum.short,
+              futures: !!oldSettings.settings.futures,
+            })
+          : statsAfterReset(oldSettings.stats),
+        symbolStats: null,
+        resetStatsAfter: +new Date(),
+      })
+    }
     const saveBotRequest = await this.comboBotDb.updateData(
       { _id: id, userId },
       set,
@@ -6874,33 +6877,6 @@ class Bot<T extends UserSchema = UserSchema> {
         ...(trail?.reason ? { reason: trail.reason } : {}),
         paperContext,
       })
-      if (resetStats || (resetBaseAsset && oldSettings.stats)) {
-        await this.comboBotDb
-          .updateData(
-            { _id: id },
-            {
-              $set: {
-                // Same scoping as `changeDCABot` above: keep the equity series
-                // across an order-sizing change, clear it only when the profit
-                // currency re-denominates the whole document.
-                stats: statsAfterReset(
-                  oldSettings.stats,
-                  resetStats ? 'all' : 'keepChart',
-                ),
-                symbolStats: null,
-                resetStatsAfter: +new Date(),
-              },
-            },
-          )
-          .then((res) => {
-            if (res.status === StatusEnum.notok) {
-              logger.error(
-                `Bot ${id} Error while resetting combo stats`,
-                res.reason,
-              )
-            }
-          })
-      }
       return await this.getBot(
         BotType.combo,
         userId,

@@ -29,7 +29,11 @@ import { describe, it } from 'mocha'
 import { expect } from 'chai'
 import createDCABotHelper from '../dcaHelper'
 import MainBot from '../main'
-import { statsAfterReset } from './botStatsReset'
+import {
+  capitalAfterCurrencyChange,
+  statsAfterProfitCurrencyChange,
+  statsAfterReset,
+} from './botStatsReset'
 import { ExchangeEnum } from '../../../types'
 import type { BotStats } from '../../../types'
 
@@ -93,7 +97,10 @@ const livedInStats = (): BotStats => {
  * One `updateEquityStats` tick over `stats`, with the bot already carrying the
  * NEW sizing's usage — i.e. the first tick after the settings change.
  */
-async function tick(stats: BotStats | null) {
+async function tick(
+  stats: BotStats | null,
+  profit = { total: PROFIT, totalUsd: PROFIT },
+) {
   const Helper: any = createDCABotHelper(MainBot as any)
   const bot: any = Object.create(Helper.prototype)
 
@@ -109,7 +116,7 @@ async function tick(stats: BotStats | null) {
     // The edit tripled the ladder, so the balance a re-seed would measure is
     // three times the one the preserved series is drawn against.
     usage: { max: { quote: NEW_BALANCE, base: 0 } },
-    profit: { total: PROFIT, totalUsd: PROFIT },
+    profit,
     stats,
     symbolStats: [],
     ignoreStats: false,
@@ -159,7 +166,7 @@ async function tick(stats: BotStats | null) {
 
 describe('§1.1.1 the reset keeps the series AND the baseline it is drawn against', () => {
   it('A. with the baseline carried across, the next tick continues the series', async () => {
-    const preserved = statsAfterReset(livedInStats(), 'keepChart')
+    const preserved = statsAfterReset(livedInStats())
     expect(preserved, 'a sizing edit must preserve the series').to.not.be.null
 
     const after = await tick(preserved)
@@ -179,7 +186,7 @@ describe('§1.1.1 the reset keeps the series AND the baseline it is drawn agains
   it('B. carrying the points WITHOUT the baseline steps the equity line', async () => {
     // The trap this spec exists for: the same preserved series, with the
     // baseline left zeroed for the engine to re-measure under the new sizing.
-    const chartOnly = statsAfterReset(livedInStats(), 'keepChart') as BotStats
+    const chartOnly = statsAfterReset(livedInStats()) as BotStats
     chartOnly.numerical.general.startBalance = { usd: 0, asset: 0 }
     chartOnly.numerical.ratios.buyAndHold.startPrice = 0
 
@@ -201,7 +208,70 @@ describe('§1.1.1 the reset keeps the series AND the baseline it is drawn agains
     expect(after.realizedProfitShown).to.be.lessThan(-1000)
   })
 
-  it('C. a profit-currency change still clears the document', async () => {
-    expect(statsAfterReset(livedInStats(), 'all')).to.be.null
+  it('C. after a switch from base to quote the equity line has no step', async () => {
+    // Earned 0.02 ETH (60 USD) while taking profit in base. The total is still
+    // that 0.02, and read as quote it would be worth two cents.
+    const previous = livedInStats()
+    previous.numerical.general.startBalance = { usd: OLD_BALANCE, asset: 0.4 }
+    const after = await tick(
+      statsAfterProfitCurrencyChange(previous, {
+        to: 'quote',
+        long: true,
+        futures: false,
+      }),
+      { total: 0.02, totalUsd: 60 },
+    )
+    expect(after.startBalanceUsd).to.equal(OLD_BALANCE)
+    expect(after.points).to.equal(3)
+    expect(after.appended.equity).to.equal(OLD_BALANCE + 60)
+    expect(after.realizedProfitShown).to.equal(20)
+  })
+
+  it('C2. a short keeps its capital valued in coins, whichever way it switches', async () => {
+    // 0.4 ETH of capital taken at 2500, now at 2000: worth 800, not 1000.
+    const previous = livedInStats()
+    previous.numerical.general.startBalance = { usd: OLD_BALANCE, asset: 0.4 }
+    const short = { long: false, futures: false }
+    const quote = statsAfterProfitCurrencyChange(previous, {
+      to: 'quote',
+      ...short,
+    })
+    const back = statsAfterProfitCurrencyChange(quote, { to: 'base', ...short })
+    expect(
+      capitalAfterCurrencyChange(quote.numerical, false, false, 2000),
+    ).to.be.closeTo(800, 1e-9)
+    expect(
+      capitalAfterCurrencyChange(back.numerical, false, true, 2000),
+    ).to.be.closeTo(800, 1e-9)
+  })
+
+  it('D. a deal opened before the reset still reaches the series', async () => {
+    const Helper: any = createDCABotHelper(MainBot as any)
+    const bot: any = Object.create(Helper.prototype)
+    const writes: any[] = []
+    bot.botId = 'bot-778'
+    bot.data = { settings: {}, stats: statsAfterReset(livedInStats()) }
+    bot.shouldProceed = () => true
+    bot.startMethod = () => 'x'
+    bot.endMethod = () => undefined
+    bot.handleLog = () => undefined
+    bot.isMergedAway = async () => false
+    bot.db = {
+      readData: async () => ({ data: { result: { resetStatsAfter: 2000 } } }),
+    }
+    bot.updateData = (d: any) => writes.push(d)
+    bot.emit = () => undefined
+    await bot.botUpdateStats('bot-778', {
+      deal: {
+        createTime: 1000,
+        closeTime: pointTime() + DAY + 1,
+        profit: { total: 0.002, totalUsd: 5 },
+      },
+    })
+    expect(writes).to.have.length(1)
+    const { chart, numerical } = writes[0].stats
+    expect(chart).to.have.length(3)
+    expect(chart[2].realizedProfit).to.equal(OLD_BALANCE + 25)
+    expect(numerical.deals).to.deep.equal({ profit: 0, loss: 0 })
   })
 })

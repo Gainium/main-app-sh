@@ -4354,7 +4354,7 @@ class MainBot<T extends IMainBot> {
             // Same scope as a sizing edit through the settings API. This path
             // does not reload the bot, so the in-memory copy — what the next
             // deal close folds into and what goes to Redis — is reset too.
-            const stats = statsAfterReset(bot.stats, 'keepChart')
+            const stats = statsAfterReset(bot.stats)
             bot.stats = stats ?? undefined
             bot.symbolStats = undefined
             bot.resetStatsAfter = +new Date()

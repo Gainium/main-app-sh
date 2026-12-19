@@ -3526,6 +3526,12 @@ export type BotStats = {
       avgDailyPerc: number
       annualizedReturn?: number
       startBalance: UsdAssetNumber
+      /**
+       * Set once the profit currency has changed: how the capital was valued in
+       * the equity series before, in the coins it is held in or as a fixed USD
+       * amount. From then on `profit.total` adds up two currencies.
+       */
+      capitalBasis?: 'coin' | 'usd'
       maxDCAOrdersTriggered: number
       avgDCAOrdersTriggered: number
       coveredPriceDeviation: number

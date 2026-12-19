@@ -2149,6 +2149,7 @@ const botStats: Schema<BotStats> = new Schema({
       avgDailyPerc: Number,
       annualizedReturn: Schema.Types.Mixed,
       startBalance: usdAssetNumber,
+      capitalBasis: String,
       maxDCAOrdersTriggered: Number,
       avgDCAOrdersTriggered: Number,
       coveredPriceDeviation: Number,

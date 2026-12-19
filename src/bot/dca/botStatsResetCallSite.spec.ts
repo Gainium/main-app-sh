@@ -6,10 +6,8 @@ process.env.NODE_ENV = 'testing'
  *
  * `botStatsReset.spec.ts` pins the *decision* in isolation. This one pins the
  * *wiring*: that `changeDCABot` actually routes its `stats` write through that
- * decision, with the scope the branch it took implies. The two reset causes
- * share one `if`, so a sizing edit reaching the `'all'` scope — or the write
- * going back to a bare `stats: null` — is invisible to a pure unit test and is
- * exactly the defect reported.
+ * decision. The write going back to a bare `stats: null` is invisible to a pure
+ * unit test and is exactly the defect reported.
  *
  * The real method is driven off the prototype with fake collaborators: no
  * Mongo, no worker threads, no running stack.
@@ -63,8 +61,7 @@ const botDoc = (overrides: Record<string, unknown> = {}) => ({
 /**
  * `changeDCABot` on the prototype, with every collaborator it reaches on the
  * settings-change path replaced by a fake. `writes` collects each
- * `dcaBotDb.updateData` call so the test can read the reset `$set` — the
- * second write, after the settings save itself.
+ * `dcaBotDb.updateData` call so the test can read the reset `$set`.
  */
 const harness = (doc: ReturnType<typeof botDoc>) => {
   const writes: Array<Record<string, unknown>> = []
@@ -154,9 +151,7 @@ describe('§1.2 changeDCABot routes its stats reset through statsAfterReset', ()
     })
   })
 
-  it('a profit-currency change is still a full wipe', async () => {
-    // `resetStats`, the other cause sharing this `if`. It re-denominates the
-    // whole document, series included, so it must keep clearing it.
+  it('a profit currency change keeps the series, in the settings write', async () => {
     const { bot, writes } = harness(doc)
     await bot.changeDCABot(
       { id: BOT_ID, profitCurrency: 'base' },
@@ -165,8 +160,13 @@ describe('§1.2 changeDCABot routes its stats reset through statsAfterReset', ()
     )
 
     const set = resetWrite(writes)
-    expect(set, 'a profit-currency change must still reset').to.exist
-    expect(set!.stats).to.equal(null)
+    const stats = set!.stats as any
+    expect(stats.chart).to.deep.equal(chart())
+    expect(stats.numerical.general.startBalance.asset).to.equal(0.4)
+    expect(stats.numerical.general.capitalBasis).to.equal('coin')
+    // One write: the worker is told to reload right after the settings land.
+    expect(writes).to.have.length(1)
+    expect(writes[0].$set).to.equal(set)
   })
 
   it('a bot with no series yet still writes null', async () => {

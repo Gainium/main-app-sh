@@ -116,24 +116,16 @@ export const emptyBotStats = (): BotStats => {
 }
 
 /**
- * How much of the statistics document a settings change invalidates.
+ * What to write to a bot's `stats` when a settings change resets it: an
+ * order-sizing change (`orderSize`, `baseOrderSize`, `ordersCount`,
+ * `volumeScale`, `orderSizeType`, `useDca`), or a profit currency change through
+ * `statsAfterProfitCurrencyChange` below. `maxNumberOfOpenDeals` does not reset:
+ * it does not size any one deal. Every aggregate accumulated over deals is
+ * incomparable afterwards and restarts. `chart`, the daily equity / realized
+ * profit / benchmark series in USD over the last 90 days, is kept: changing
+ * future orders does not change what already happened.
  *
- * - `all` — a `profitCurrency` change. It re-denominates everything, including
- *   the series, so there is nothing worth carrying.
- * - `keepChart` — an order-sizing change (`orderSize`, `baseOrderSize`,
- *   `ordersCount`, `volumeScale`, `orderSizeType`, `useDca`).
- *   `maxNumberOfOpenDeals` no longer resets: it does not size any one deal. Every aggregate accumulated over deals is incomparable
- *   afterwards and restarts, but `chart` is the bot's daily equity /
- *   realized-profit / benchmark series over the last 90 days — changing the
- *   size of *future* orders does not change what already happened, so the
- *   series is kept, together with the baseline it is denominated against.
- */
-export type StatsResetScope = 'all' | 'keepChart'
-
-/**
- * What to write to a bot's `stats` when a settings change resets it.
- *
- * `null` means "clear the document", which is what both cases used to do. The
+ * `null` means "clear the document". The
  * chart being collateral damage of a sizing edit was invisible until the bot
  * card started rendering `stats.chart` as its P&L sparkline, and it is
  * permanent for a bot that is stopped afterwards: the series is only ever
@@ -159,11 +151,7 @@ export type StatsResetScope = 'all' | 'keepChart'
  */
 export const statsAfterReset = (
   previous: BotStats | null | undefined,
-  scope: StatsResetScope,
 ): BotStats | null => {
-  if (scope === 'all') {
-    return null
-  }
   // Rebuilt as plain objects: `previous` is a mongoose document, and the caller
   // keeps holding it after this returns.
   const chart = (previous?.chart ?? [])
@@ -186,12 +174,21 @@ export const statsAfterReset = (
   // No series, or a series whose baseline is gone: there is nothing that can be
   // carried across coherently, so keep clearing the document — the engine
   // re-seeds from `getEmptyStats()` on its next tick, exactly as it does today.
+  const capitalBasis = previous?.numerical?.general?.capitalBasis
   if (!chart.length || !finite(startBalance?.asset)) {
-    return null
+    if (!capitalBasis) {
+      return null
+    }
+    const empty = emptyBotStats()
+    empty.numerical.general.capitalBasis = capitalBasis
+    return empty
   }
   const buyAndHold = previous?.numerical?.ratios?.buyAndHold
   const next = emptyBotStats()
   next.chart = chart
+  if (capitalBasis) {
+    next.numerical.general.capitalBasis = capitalBasis
+  }
   next.numerical.general.startBalance = {
     usd: finite(startBalance?.usd),
     asset: finite(startBalance?.asset),
@@ -203,4 +200,106 @@ export const statsAfterReset = (
     startPrice: finite(buyAndHold?.startPrice),
   }
   return next
+}
+
+type ProfitCurrencyChange = { to: string; long: boolean; futures: boolean }
+
+/**
+ * The same reset for a `profitCurrency` change.
+ *
+ * The series is in USD, so it survives. What the next equity point is built
+ * from does not, and the line would step without these:
+ *
+ * - `startBalance.asset` is an amount of the profit currency on spot, so it is
+ *   converted at the price the baseline was taken at. On futures it is the
+ *   margin asset and does not move.
+ * - the capital is valued in coins when the profit is taken in the currency the
+ *   deals are opened from (quote for a long, base for a short), and as a fixed
+ *   USD amount otherwise. `capitalBasis` keeps the valuation the series has.
+ * - the bot's `profit.total` now adds up two currencies, so with
+ *   `capitalBasis` set the equity writer reads `profit.totalUsd` instead.
+ */
+export const statsAfterProfitCurrencyChange = (
+  previous: BotStats | null | undefined,
+  { to, long, futures }: ProfitCurrencyChange,
+): BotStats => {
+  const toOwn = to === (long ? 'quote' : 'base')
+  const fresh = () => {
+    const stats = emptyBotStats()
+    stats.numerical.general.capitalBasis = toOwn ? 'coin' : 'usd'
+    return stats
+  }
+  const next = statsAfterReset(previous)
+  if (!next?.chart.length) {
+    return fresh()
+  }
+  const { general, ratios } = next.numerical
+  if (!futures) {
+    const { startPrice } = ratios.buyAndHold
+    const asset =
+      to === 'base'
+        ? general.startBalance.asset / startPrice
+        : general.startBalance.asset * startPrice
+    if (!Number.isFinite(asset) || asset <= 0) {
+      // No price to convert with: a baseline in the wrong currency is worse
+      // than starting the series again.
+      return fresh()
+    }
+    general.startBalance.asset = asset
+  }
+  general.capitalBasis ??= toOwn ? 'usd' : 'coin'
+  return next
+}
+
+/**
+ * USD value of a spot bot's capital once its profit currency has changed.
+ * `ownRate` is the USD rate of the currency its deals are opened from.
+ */
+export const capitalAfterCurrencyChange = (
+  { general, ratios }: BotStats['numerical'],
+  long: boolean,
+  profitBase: boolean,
+  ownRate: number,
+): number => {
+  const { asset, usd } = general.startBalance
+  if (general.capitalBasis !== 'coin') {
+    return usd
+  }
+  const { startPrice } = ratios.buyAndHold
+  if (long) {
+    return (profitBase ? asset * startPrice : asset) * ownRate
+  }
+  return (profitBase ? asset : asset / startPrice) * ownRate
+}
+
+/**
+ * Add a closed deal's profit to the day it closed on. `chart` must not be empty.
+ * Returns the new series.
+ */
+export const addDealToChart = (
+  chart: BotStats['chart'],
+  profitUsd: number,
+  closedAt: number,
+): BotStats['chart'] => {
+  const time = new Date(closedAt)
+  time.setHours(0, 0, 0, 0)
+  const find = chart.find((c) => c.time === +time)
+  if (!find) {
+    const last = chart[chart.length - 1]
+    return [
+      ...chart,
+      {
+        realizedProfit: last.realizedProfit + profitUsd,
+        buyAndHold: last.buyAndHold,
+        equity: last.equity + profitUsd,
+        time: +time,
+      },
+    ]
+  }
+  // `??` lets a NaN through, and NaN + anything is NaN forever after.
+  find.realizedProfit =
+    (Number.isFinite(find.realizedProfit) ? find.realizedProfit : 0) + profitUsd
+  find.equity = find.equity + profitUsd
+  const next = [...chart.filter((c) => c.time !== +time), find]
+  return next.length > 90 ? next.slice(1) : next
 }
