@@ -10247,8 +10247,20 @@ function createDCABotHelper<
       step?: string,
       setError = true,
       sendError = true,
+      // Forwarded: an override that stops short drops it silently and a
+      // refusal held for retry falls back to a bot event per refusal. Keep
+      // this list in step with MainBot's `handleOrderErrors`.
+      setEvent = true,
     ): Promise<void> {
-      await super.handleOrderErrors(e, order, method, step, setError, sendError)
+      await super.handleOrderErrors(
+        e,
+        order,
+        method,
+        step,
+        setError,
+        sendError,
+        setEvent,
+      )
       if (!this.spotShortfallTriggered(e, order)) {
         return
       }
