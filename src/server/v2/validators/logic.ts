@@ -24,6 +24,7 @@ import { CreateDCABotInputRaw } from '../api'
 import { DCA_FORM_DEFAULTS } from '../botDefaults'
 import { Types } from 'mongoose'
 import { findPairBySymbol } from '../../../bot/utils'
+import { profitSplitError } from '../../../bot/dca/profitSplit'
 import { singlePositionSettingsError } from '../../../bot/dca/singlePosition'
 import { billableIndicators } from '../../../bot/billableIndicators'
 import { smoothingSettingsGaps } from '../../../indicators/conditions/smoothing'
@@ -503,6 +504,10 @@ export const validateCreateDCABotInputLogic = async <
   }
   response.errors.push(...indicatorConsistencyErrors(input))
 
+  const splitError = profitSplitError(input)
+  if (splitError) {
+    response.errors.push(['profitSplitBase', splitError])
+  }
   if (input.useMultiTp && !input.multiTp?.length) {
     response.errors.push([
       'multiTp',

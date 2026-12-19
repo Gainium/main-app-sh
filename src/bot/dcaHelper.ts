@@ -169,6 +169,12 @@ import MainBot, {
   QUANT_RULES_RETRY_BUDGET_ASAP,
 } from './main'
 import { underfilledTpQty } from './dca/partialTp'
+import {
+  activeProfitSplit,
+  parseProfitSplit,
+  profitSplitKeep,
+  reinvestableProfit,
+} from './dca/profitSplit'
 import { NewDealMarginClaims } from './dca/newDealMarginClaims'
 import {
   looksLikeQtyFromPrice,
@@ -758,6 +764,8 @@ const tpOnlyDealKeys = new Set([
   // A take profit set as a fixed price (spec 191).
   'useFixedTPPrices',
   'fixedTpPrice',
+  // Share of the profit kept in base (main-app spec 575).
+  'profitSplitBase',
 ])
 
 /**
@@ -3339,6 +3347,73 @@ function createDCABotHelper<
       return result
     }
 
+    /**
+     * Main-app spec 575. Percent of the net profit this deal keeps in base, or
+     * undefined when it does not split. A deal answers from its own settings
+     * only: one opened before the bot turned the split on keeps closing the
+     * way it was opened.
+     */
+    async profitSplit(deal?: ExcludeDoc<Deal>): Promise<number | undefined> {
+      const own = deal
+        ? deal.settings?.profitSplitBase
+        : this.data?.settings.profitSplitBase
+      if (
+        parseProfitSplit(own) === undefined ||
+        this.futures ||
+        this.combo ||
+        this.botType !== BotType.dca
+      ) {
+        return
+      }
+      return activeProfitSplit({
+        ...(await this.getAggregatedSettings(deal)),
+        profitSplitBase: own,
+        strategy: this.isLong ? StrategyEnum.long : StrategyEnum.short,
+      })
+    }
+
+    /**
+     * Main-app spec 575. The coins a closing spot LONG kept on purpose, out of
+     * the `remainder` its ledger still holds: everything above it is a
+     * remainder to sell, as on any deal. Same formula that sized the close, at
+     * the price the close got. A short keeps its share as profit in base,
+     * which is never swept.
+     */
+    private async profitSplitKeptAtClose(
+      deal: ExcludeDoc<Deal>,
+      remainder: number,
+      closed: { qty: number; price: number },
+      price: number,
+    ): Promise<number> {
+      const share = this.isLong ? await this.profitSplit(deal) : undefined
+      if (!share || !(remainder > 0)) {
+        return 0
+      }
+      const symbol = deal.symbol.symbol
+      const ed = await this.getExchangeInfo(symbol)
+      if (!ed) {
+        return 0
+      }
+      const reduced = (deal.reduceFunds ?? []).map((f) => ({
+        qty: +f.qty,
+        price: +f.price,
+      }))
+      return Math.min(
+        remainder,
+        profitSplitKeep({
+          long: true,
+          share,
+          entryQty:
+            remainder + closed.qty + reduced.reduce((a, f) => a + f.qty, 0),
+          avgPrice: deal.avgPrice,
+          closes: [closed, ...reduced],
+          price,
+          fee: worstFee(await this.getUserFee(symbol)),
+          step: +ed.baseAsset.step,
+        }),
+      )
+    }
+
     async getAggregatedSettings(deal?: ExcludeDoc<Deal>) {
       const botSettings = await this.replaceBotSettings(
         (this.data?.settings ?? {}) as Schema['settings'],
@@ -5513,8 +5588,16 @@ function createDCABotHelper<
             +(sweepEd?.baseAsset.step ?? 0),
           )
           const preBase = tpBase + oversold.base
+          // Main-app spec 575: profit the deal keeps in base is not a
+          // remainder. Left out here, so nothing below sells or reports it.
+          let splitKept = await this.profitSplitKeptAtClose(
+            findDeal.deal,
+            preLedger?.base === 0 && preLedger?.quote === 0 ? 0 : preBase,
+            { qty, price },
+            orderPrice,
+          )
           const preRemainder = this.isLong
-            ? preBase
+            ? preBase - splitKept
             : findDeal.deal.initialBalances.base - preBase
           const remainderOverBaseMin =
             !profitBase &&
@@ -5981,6 +6064,15 @@ function createDCABotHelper<
             sweptOrder && this.isLong
               ? findDeal.deal.avgPrice
               : findDeal.deal.lastPrice
+          // A lost ledger was rebuilt above; measure the kept share from it.
+          if (preLedger?.base === 0 && preLedger?.quote === 0) {
+            splitKept = await this.profitSplitKeptAtClose(
+              findDeal.deal,
+              findDeal.deal.currentBalances.base,
+              { qty, price },
+              orderPrice,
+            )
+          }
           // A DCA deal's commission covers the same orders as `feePaid`
           // below: `total` is measured from balances that include a
           // part-filled, then cancelled order's fill, so its fee is charged
@@ -6130,7 +6222,10 @@ function createDCABotHelper<
                   (this.combo ? findDeal.deal.profit.total : 0)) +
                 (findDeal.deal.currentBalances.base -
                   findDeal.deal.initialBalances.base) *
-                  heldBaseMark
+                  heldBaseMark +
+                // Spec 575: kept coins are worth the close price, also when
+                // a sweep values the rest at cost.
+                splitKept * (findDeal.deal.lastPrice - heldBaseMark)
               : findDeal.deal.currentBalances.base -
                 (findDeal.deal.initialBalances.base +
                   (this.combo ? findDeal.deal.profit.total : 0)) +
@@ -6348,7 +6443,8 @@ function createDCABotHelper<
               ? findDeal.deal.currentBalances.base
               : findDeal.deal.initialBalances.base -
                 findDeal.deal.currentBalances.base) -
-            (profitBase ? findDeal.deal.profit.total : 0)
+            (profitBase ? findDeal.deal.profit.total : 0) -
+            splitKept
           // Spec `361` §3.4. The sweep sent above was sized from the ledger
           // before the close committed; an entry fill booked since (its
           // `updateDeal` found the deal still open, or §4.2 of spec `238`
@@ -19595,7 +19691,27 @@ function createDCABotHelper<
             ? pendingReduce.quote / contractSize
             : pendingReduce.base,
         })
-        const verdict = reconcileTpCoverage(probe, tracked, {
+        // Main-app spec 575: the take profit leaves the base share out (long)
+        // or buys it on top (short), on purpose.
+        const share = await this.profitSplit(deal)
+        const restingTp = confirmed[0]
+        const splitKeep =
+          share && restingTp
+            ? profitSplitKeep({
+                long: this.isLong,
+                share,
+                entryQty:
+                  Math.abs(deal.size ?? 0) +
+                  (deal.reduceFunds ?? []).reduce((a, f) => a + +f.qty, 0),
+                avgPrice: deal.avgPrice,
+                closes: [...(deal.tpHistory ?? []), ...(deal.reduceFunds ?? [])],
+                price: +restingTp.price || +restingTp.origPrice,
+                fee: worstFee(await this.getUserFee(symbol)),
+                step: +ed.baseAsset.step,
+              })
+            : 0
+        const expected = tracked + (this.isLong ? -splitKeep : splitKeep)
+        const verdict = reconcileTpCoverage(probe, expected, {
           baseMinAmount: ed.baseAsset.minAmount,
           quoteMinAmount: ed.quoteAsset.minAmount,
           // In contract space the price of one unit is the contract size, so
@@ -22695,7 +22811,11 @@ function createDCABotHelper<
       let additionalValue = 0
       if (this.useCompountReduce) {
         const profit =
-          (this.data?.profit.total ?? 0) /
+          reinvestableProfit(
+            this.data?.profit,
+            this.isLong,
+            !!(await this.profitSplit()),
+          ) /
           (settings.profitCurrency === 'base' ? 1 : +base.price)
         if (profit < 0 && settings.useRiskReduction) {
           additionalValue =
@@ -23304,7 +23424,11 @@ function createDCABotHelper<
 
       const settings = await this.getAggregatedSettings()
 
-      const profit = this.data?.profit.total ?? 0
+      const profit = reinvestableProfit(
+        this.data?.profit,
+        this.isLong,
+        !!(await this.profitSplit()),
+      )
 
       if (
         (profit > 0 && !settings.useReinvest) ||
@@ -27463,7 +27587,67 @@ function createDCABotHelper<
           }
         }
         let qtyBase = tpOrder.qty
-        if ((await this.profitBase(deal)) && this.botType !== BotType.combo) {
+        const splitShare = await this.profitSplit(deal)
+        if (splitShare) {
+          // Main-app spec 575. One order takes the profit in both currencies:
+          // a long sells less by the coins it keeps, a short buys them on top
+          // of what it owes. Zero on a losing close, so a stop loss closes in
+          // full.
+          const closedBefore = [
+            ...(deal?.tpHistory ?? []).filter(
+              (h) => !filledCloseOrders.some((o) => o.clientOrderId === h.id),
+            ),
+            ...filledCloseOrders.map((o) => ({
+              qty: parseFloat(`${o.executedQty}`) || 0,
+              price: +o.price,
+            })),
+            ...(findDeal?.deal.reduceFunds ?? []),
+            ...(pendingReduceFunds.base > 0
+              ? [
+                  {
+                    qty: pendingReduceFunds.base,
+                    price: pendingReduceFunds.quote / pendingReduceFunds.base,
+                  },
+                ]
+              : []),
+          ]
+          // A ladder of one target rests at the target's own price.
+          const target =
+            !sl && !aggregate && settings.useMultiTp
+              ? settings.multiTp?.[0]
+              : undefined
+          const splitPrice = !target
+            ? tpOrder.price
+            : target.fixed && settings.useFixedTPPrices
+              ? +target.fixed
+              : avgPrice *
+                (1 + (long ? 1 : -1) * (+target.target / 100)) *
+                (settings.useFixedTPPrices ? 1 : priceDisplacement)
+          const keep = profitSplitKeep({
+            long,
+            share: splitShare,
+            entryQty: _qty,
+            avgPrice,
+            closes: closedBefore,
+            price: splitPrice,
+            fee: maxFee,
+            step: +symbol.baseAsset.step,
+          })
+          if (keep > 0) {
+            const split = this.math.round(
+              long ? tpOrder.qty - keep : tpOrder.qty + keep / (1 - maxFee),
+              precision,
+              long ? false : true,
+            )
+            if (split > 0) {
+              tpOrder.qty = split
+              qtyBase = split
+            }
+          }
+        } else if (
+          (await this.profitBase(deal)) &&
+          this.botType !== BotType.combo
+        ) {
           const hasNewRevTp = deal?.tags?.includes('TPrev150925')
           let qtyNew = this.math.round(
             (((long && !this.futures && hasNewRevTp ? _qty + add : origQty) *
@@ -30008,7 +30192,26 @@ function createDCABotHelper<
           type: TypeOrderEnum.dealTP,
           dealId,
         }
-        if (await this.profitBase(deal)) {
+        const splitShare = await this.profitSplit(deal)
+        if (splitShare) {
+          // Main-app spec 575: the same size the close gets once filled.
+          const fee = worstFee(await this.getUserFee(_symbol))
+          const keep = profitSplitKeep({
+            long: this.isLong,
+            share: splitShare,
+            entryQty: baseQty,
+            avgPrice: latestPrice,
+            price: tpOrder.price,
+            fee,
+            step: +symbol.baseAsset.step,
+          })
+          if (keep > 0) {
+            tpOrder.qty = this.math.round(
+              this.isLong ? baseQty - keep : baseQty + keep / (1 - fee),
+              precision,
+            )
+          }
+        } else if (await this.profitBase(deal)) {
           const qty = this.math.round(
             (baseQtyOrig * latestPrice) / tpOrder.price,
             precision,
@@ -42625,6 +42828,7 @@ function createDCABotHelper<
               profitCurrency: this.combo
                 ? findDeal.deal.settings.profitCurrency
                 : dealSettings.profitCurrency,
+              profitSplitBase: dealSettings.profitSplitBase,
               closeOrderType: dealSettings.closeOrderType,
             },
             true,
@@ -44506,6 +44710,7 @@ function createDCABotHelper<
               ordersCount: dcaOrders,
               tpPerc: this.data.settings.tpPerc,
               profitCurrency: this.data.settings.profitCurrency,
+              profitSplitBase: this.data.settings.profitSplitBase,
               avgPrice: avgPrice,
               baseOrderSize: `${initialQuote}`,
               orderSize: followDca ? botSettings.orderSize : `${initialQuote}`,

@@ -493,6 +493,12 @@ const fieldMetadata: Record<
     example: '10',
   },
 
+  profitSplitBase: {
+    description:
+      'Percent of the net profit kept in base, the rest in quote (1-99, 0 = off). Spot DCA bots; needs profitCurrency quote on a long bot and base on a short bot.',
+    example: '0',
+  },
+
   // Reinvest
   useReinvest: { description: 'Enable profit reinvestment', example: false },
   reinvestValue: {

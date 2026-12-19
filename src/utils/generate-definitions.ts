@@ -366,6 +366,7 @@ const DCA_SECTIONS: SectionLayout[] = [
       'orderFixedIn',
       'startOrderType',
       'profitCurrency',
+      'profitSplitBase',
       'notUseLimitReposition',
       'useLimitTimeout',
       'limitTimeout',

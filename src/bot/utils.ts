@@ -373,6 +373,8 @@ const botSettingsKeyToPropertyName = (
       return 'DCA orders count'
     case 'profitCurrency':
       return 'Profit currency'
+    case 'profitSplitBase':
+      return 'Profit kept in base (%)'
     case 'slPerc':
       return 'SL percent'
     case 'startCondition':
@@ -1014,6 +1016,7 @@ const allowedSettingsKeys = [
   'tpPerc',
   'slPerc',
   'profitCurrency',
+  'profitSplitBase',
   'avgPrice',
   'orderSize',
   'useTp',
@@ -1047,6 +1050,7 @@ const allowedSettingsKeys = [
   'step',
 ]
 const onlyDcaSettingsKeys = [
+  'profitSplitBase',
   'orderSize',
   'dealCloseConditionSL',
   'useMultiSl',
@@ -1327,6 +1331,7 @@ export const checkDCADealSettings = (
     checkNumber(settings.ordersCount, true) &&
     checkStringAsNumber(settings.tpPerc, true) &&
     checkStringAsEnum(settings.profitCurrency, ['quote', 'base']) &&
+    checkStringAsNumber(settings.profitSplitBase) &&
     checkStringAsNumber(settings.baseOrderSize, true) &&
     checkStringAsNumber(settings.orderSize, true) &&
     checkBoolean(settings.useTp) &&

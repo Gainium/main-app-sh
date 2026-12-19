@@ -185,6 +185,7 @@ import {
   checkComboTpFloor,
 } from './utils'
 import { statsAfterReset } from './dca/botStatsReset'
+import { dropStaleProfitSplit, profitSplitError } from './dca/profitSplit'
 import { oldStartDcaDealsFilter } from './dca/oldStartDealsFilter'
 import type { MergeDealsOptions } from './dcaHelper'
 import {
@@ -4368,6 +4369,14 @@ class Bot<T extends UserSchema = UserSchema> {
     if (numbersRefusal) {
       return numbersRefusal
     }
+    const splitError = profitSplitError(preparedBot.data.settings)
+    if (splitError) {
+      return {
+        status: StatusEnum.notok as const,
+        reason: splitError,
+        data: null,
+      }
+    }
     const saveBotRequest = await this.dcaBotDb.createData(preparedBot.data)
     if (saveBotRequest.status === StatusEnum.ok) {
       if (cb) {
@@ -6256,6 +6265,18 @@ class Bot<T extends UserSchema = UserSchema> {
     )
     if (numbersRefusal) {
       return numbersRefusal
+    }
+    dropStaleProfitSplit(oldSettings.settings, settings)
+    const splitError = profitSplitError({
+      ...oldSettings.settings,
+      ...settings,
+    })
+    if (splitError) {
+      return {
+        status: StatusEnum.notok as const,
+        reason: splitError,
+        data: null,
+      }
     }
     const set: { $set: Partial<DCABotSchema> } = {
       $set: { vars, ...(pairSource !== undefined ? { pairSource } : {}) },
@@ -12954,6 +12975,19 @@ class Bot<T extends UserSchema = UserSchema> {
     )
     if (numbersCheck.status === StatusEnum.notok) {
       return { ...numbersCheck, data: null }
+    }
+    dropStaleProfitSplit(findDeal.data.result.settings, settings)
+    const splitError = profitSplitError({
+      ...findDeal.data.result.settings,
+      ...settings,
+      strategy: findDeal.data.result.strategy,
+    })
+    if (splitError) {
+      return {
+        status: StatusEnum.notok as const,
+        reason: splitError,
+        data: null,
+      }
     }
     const botId = findDeal.data.result.botId
     const findLocal = this.dcaBots.find(

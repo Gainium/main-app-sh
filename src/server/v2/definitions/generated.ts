@@ -4442,6 +4442,20 @@ export const dcaBotSchemaDefinition: BotSchemaDefinition = {
           example: 'quote',
         },
         {
+          name: 'profitSplitBase',
+          type: 'numberInString',
+          required: false,
+          validators: [
+            'mustBeString',
+            'mustBeValidNumber',
+            'mustBeNonNegative',
+          ],
+          min: 0,
+          max: 99,
+          default: '0',
+          example: '0',
+        },
+        {
           name: 'notUseLimitReposition',
           type: 'boolean',
           required: false,

@@ -105,6 +105,7 @@ class DCAUtils {
       startOrderType: settings.startOrderType,
       tpPerc: settings.tpPerc,
       profitCurrency: settings.profitCurrency,
+      profitSplitBase: settings.profitSplitBase,
       avgPrice: 0,
       baseOrderSize: settings.baseOrderSize,
       orderSize: settings.orderSize,

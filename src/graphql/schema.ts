@@ -4017,6 +4017,8 @@ export const BotSchema = /* GraphQL */ `
     name: String
     strategy: StrategyEnum
     profitCurrency: CurrencyEnum
+    "Percent of the net profit kept in base, 1-99; 0 = off. Spot DCA bots."
+    profitSplitBase: String
     dcaCondition: DCAConditionEnum
     dcaVolumeBaseOn: String
     dcaVolumeRequiredChange: String
@@ -4847,6 +4849,8 @@ export const BotSchema = /* GraphQL */ `
     tpPerc: String
     slPerc: String
     profitCurrency: CurrencyEnum
+    "Percent of the net profit kept in base, 1-99; 0 = off. Spot DCA bots."
+    profitSplitBase: String
     avgPrice: Float
     dcaCondition: DCAConditionEnum
     dcaVolumeBaseOn: String
@@ -4997,6 +5001,8 @@ export const BotSchema = /* GraphQL */ `
     tpPerc: String
     slPerc: String
     profitCurrency: CurrencyEnum
+    "Percent of the net profit kept in base, 1-99; 0 = off. Spot DCA bots."
+    profitSplitBase: String
     dcaCondition: DCAConditionEnum
     dcaVolumeBaseOn: String
     dcaVolumeRequiredChange: String
@@ -6108,6 +6114,8 @@ export const BotSchema = /* GraphQL */ `
     name: String
     strategy: StrategyEnum!
     profitCurrency: CurrencyEnum!
+    "Percent of the net profit kept in base, 1-99; 0 = off. Spot DCA bots."
+    profitSplitBase: String
     dcaCondition: DCAConditionEnum
     dcaVolumeBaseOn: String
     dcaVolumeRequiredChange: String
@@ -6560,6 +6568,8 @@ export const BotSchema = /* GraphQL */ `
     pair: [String]
     strategy: StrategyEnum
     profitCurrency: CurrencyEnum
+    "Percent of the net profit kept in base, 1-99; 0 = off. Spot DCA bots."
+    profitSplitBase: String
     dcaCondition: DCAConditionEnum
     dcaVolumeBaseOn: String
     dcaVolumeRequiredChange: String

@@ -2261,6 +2261,10 @@ components:
               type: string
               description: Risk reduction percentage
               example: "10"
+            profitSplitBase:
+              type: string
+              description: Percent of the net profit kept in base, the rest in quote (1-99, 0 = off). Spot DCA bots with one take profit target
+              example: "0"
             useReinvest:
               type: boolean
               description: Enable profit reinvestment
@@ -5332,6 +5336,10 @@ components:
             - base
             - quote
           description: Profit currency
+        profitSplitBase:
+          type: string
+          description: "Percent of the net profit kept in base, the rest in quote (1-99, 0 = off). Spot only, with one take profit target. Needs profitCurrency quote on a long bot and base on a short bot"
+          example: "50"
         orderSize:
           type: string
           description: DCA order qty of the deal.
@@ -5614,6 +5622,10 @@ components:
             - base
             - quote
           description: Profit currency
+        profitSplitBase:
+          type: string
+          description: "Percent of the net profit kept in base, the rest in quote (1-99, 0 = off). Spot only, with one take profit target. Needs profitCurrency quote on a long bot and base on a short bot"
+          example: "50"
         avgPrice:
           type: number
           description: Average price of the deal

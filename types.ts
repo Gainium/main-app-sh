@@ -1348,6 +1348,11 @@ export interface DCABotSettings extends BaseSettings {
   baseSlOn?: BaseSlOnEnum
   dcaCustom?: DCACustom[]
   strategy: StrategyEnum
+  /**
+   * Percent of the net profit kept in base, the rest in quote (main-app spec
+   * 575). '0', null or unset: all of it in `profitCurrency`. Spot DCA only.
+   */
+  profitSplitBase?: string | null
   baseOrderSize: string
   baseOrderPrice?: string
   useLimitPrice?: boolean
@@ -1787,6 +1792,7 @@ export type DCADealsSettings = Pick<
   | 'startOrderType'
   | 'tpPerc'
   | 'profitCurrency'
+  | 'profitSplitBase'
   | 'baseOrderSize'
   | 'orderSize'
   | 'useTp'

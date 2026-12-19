@@ -1650,6 +1650,16 @@ export const dcaBotSchemaConfig: Record<
     validators: [ValidatorsEnum.shouldBeValidEnumValue],
     enum: ['base', 'quote'],
   },
+  // Percent of the net profit kept in base; 0 = off (main-app spec 575).
+  profitSplitBase: {
+    validators: [
+      ValidatorsEnum.shouldBeString,
+      ValidatorsEnum.shouldBeValidNumber,
+      ValidatorsEnum.shouldBeNonNegative,
+    ],
+    min: 0,
+    max: 99,
+  },
   baseOrderSize: {
     validators: [
       ValidatorsEnum.shouldBeString,
@@ -2561,12 +2571,14 @@ export const COMBO_EXCLUDED_FIELDS: (keyof typeof COMBO_FORM_DEFAULTS)[] = [
   'baseSlOn',
   'singlePosition',
   'maxPositionEntries',
+  'profitSplitBase',
 ]
 
 export const TERMINAL_DEAL_EXCLUDED_FIELDS: (keyof typeof DCA_FORM_DEFAULTS)[] =
   [
     'gridLevel',
     'baseFunding',
+    'profitSplitBase',
     'comboSmartGridsCount',
     'type',
     'comboUseSmartGrids',

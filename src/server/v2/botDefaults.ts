@@ -87,6 +87,7 @@ export const DCA_FORM_DEFAULTS: DCABotSettings = {
   name: 'New Bot',
   strategy: StrategyEnum.long,
   profitCurrency: 'quote',
+  profitSplitBase: '0',
   baseOrderSize: '10',
   startOrderType: OrderTypeEnum.limit,
   startCondition: StartConditionEnum.asap,
