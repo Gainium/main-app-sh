@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.156.3] - 2026-12-19
+
+### Fixed
+
+- Futures combo deals closed by their grid sells keep their average entry price instead of saving it as 0
+
 ## [1.156.2] - 2026-12-19
 
 ### Fixed
