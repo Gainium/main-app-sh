@@ -3030,6 +3030,8 @@ export type ChangeTrailAction =
   | 'stop_bot'
   /** a bot reload (the dashboard's Restart) */
   | 'restart_bot'
+  /** a terminal deal split into several deals (spec 447) */
+  | 'split_deal'
 
 /**
  * Per-call overrides for the change-trail entry an API-layer entry point

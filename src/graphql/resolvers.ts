@@ -5628,6 +5628,7 @@ const resolvers = <
           dealId,
           pieceBots as any,
           paperContext,
+          !!copyExits,
         ),
       )
     },

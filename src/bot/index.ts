@@ -4441,6 +4441,7 @@ class Bot<T extends UserSchema = UserSchema> {
     dealId: string,
     pieces: CreateDCABotInput[],
     paperContext: boolean,
+    copyExits = false,
   ) {
     for (const [i, piece] of pieces.entries()) {
       const prepared = await this.prepareDCABot(userId, piece, paperContext)
@@ -4494,9 +4495,34 @@ class Bot<T extends UserSchema = UserSchema> {
       await utils.sleep(500)
     }
     const created: string[] = []
+    // The split request on the source deal: which deals took its place and
+    // whether they were asked to copy its TP/SL. Its close is recorded apart.
+    const recordSplit = () =>
+      this.recordChangeTrail({
+        userId,
+        botId: sourceBotId,
+        botType: BotType.dca,
+        dealId,
+        scope: 'deal',
+        action: 'split_deal',
+        actor: resolveChangeTrailActor(null),
+        changes: [
+          {
+            path: 'split',
+            before: null,
+            after: {
+              requested: pieces.length,
+              created: [...created],
+              copyExits,
+            },
+          },
+        ],
+        paperContext,
+      })
     for (const [i, piece] of pieces.entries()) {
       const result = await this.createDCABot(userId, piece, paperContext)
       if (result.status === StatusEnum.notok || !result.data) {
+        recordSplit()
         this.handleWarn(
           `${loggerPrefix} Split of deal ${dealId} stopped at piece ${i + 1}/${pieces.length}: ${result.reason}. Created: ${created.join(', ')}`,
         )
@@ -4508,6 +4534,7 @@ class Bot<T extends UserSchema = UserSchema> {
       }
       created.push(`${result.data._id}`)
     }
+    recordSplit()
     return { status: StatusEnum.ok as const, reason: null, data: created }
   }
 
