@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.156.2] - 2026-12-19
+
+### Fixed
+
+- Lockfile keeps the pinned indicator and backtest libraries
+
 ## [1.156.1] - 2026-12-19
 
 ### Fixed
