@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.154.6] - 2026-12-19
+
+### Added
+
+- Splitting a terminal deal is recorded in the deal's change history, with the new deals and whether TP/SL were copied
+
 ## [1.154.5] - 2026-12-19
 
 ### Fixed
