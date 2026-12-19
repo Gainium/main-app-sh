@@ -195,6 +195,7 @@ async function makeBot(
   bot.getUserFee = async () => ({ maker: 0.001, taker: 0.001 })
   bot.getUsdRate = async () => 1
   bot.getLatestPrice = async () => 50000
+  bot.getFreshPrice = bot.getLatestPrice
   bot.profitBase = async () => false
   bot.checkAssets = async () => new Map()
 
