@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.154.3] - 2026-12-19
+
+### Fixed
+
+- Coin-margined futures: an entry order that fills after its deal closed is now closed at market and booked to that deal, instead of being left open on the account
+
 ## [1.154.2] - 2026-12-18
 
 ### Added
