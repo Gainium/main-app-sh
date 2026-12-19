@@ -184,6 +184,19 @@ export const marketClosedNotice = (symbol: string): string =>
 export const isVenuePostOnlyRefusal = (reason: unknown): boolean =>
   `${reason ?? ''}`.trim() === 'marketIsPostOnly'
 
+/**
+ * The venue refused a reduce-only order because the position has no
+ * reduce-only room left: other reduce-only orders resting on the same
+ * position already cover it (Bybit truncates the order to the room left, and
+ * refuses it when that is zero). The position is not flat. Spec 450.
+ */
+export const isReduceOnlyRoomRefusal = (reason: unknown): boolean =>
+  `${reason ?? ''}`.toLowerCase().includes('orderqty will be truncated to zero')
+
+/** What the user is told, once per pair per spell. Spec 450. */
+export const reduceOnlyRoomRefusalNotice = (symbol: string): string =>
+  `The exchange refused a grid order on ${symbol} because the position has no room left for another reduce-only order: other orders on the same position already use it. The bot keeps the level and will place it again automatically once there is room; there is nothing you need to do.`
+
 /** What the user is told, once per pair per post-only spell. Spec 407. */
 export const postOnlyRefusalNotice = (symbol: string): string =>
   `The exchange is accepting only post-only orders on ${symbol} right now, so the bot's orders for it could not be placed. The bot will place them again automatically once the exchange accepts regular orders; there is nothing you need to do.`

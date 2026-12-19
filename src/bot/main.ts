@@ -147,6 +147,8 @@ import {
   marketClosedNotice,
   isVenuePostOnlyRefusal,
   postOnlyRefusalNotice,
+  isReduceOnlyRoomRefusal,
+  reduceOnlyRoomRefusalNotice,
   marketClosedRetryDelay,
   takeDueLevels,
 } from './marketClosedRetry'
@@ -2925,6 +2927,31 @@ class MainBot<T extends IMainBot> {
       postOnlyRefusalNotice(order.symbol),
       order.symbol,
       orderProcessing,
+    )
+    return true
+  }
+
+  /**
+   * The venue refused a reduce-only combo grid level because the position has
+   * no reduce-only room left (other orders on it already use the room). The
+   * position is not flat, so the level is kept and placed again on the
+   * closed-market back-off once room comes back; the user is told once per
+   * pair per spell. Spec 450.
+   */
+  protected noteReduceOnlyRoomRefusal(order: Order): boolean {
+    if (
+      !this.holdRefusedForRetry(
+        order,
+        `no reduce-only room left on the ${order.symbol} position`,
+      )
+    ) {
+      return false
+    }
+    this.noticeOncePerSpell(
+      `reduceOnly|${order.symbol}`,
+      reduceOnlyRoomRefusalNotice(order.symbol),
+      order.symbol,
+      futuresPosition,
     )
     return true
   }
@@ -13465,6 +13492,15 @@ class MainBot<T extends IMainBot> {
                 // The venue takes post-only orders only for a while: not
                 // about this order, so it is held and sent again. Spec 407.
                 refusalHeldForRetry = this.notePostOnlyRefusal(order)
+              } else if (
+                order.typeOrder === TypeOrderEnum.dealGrid &&
+                order.reduceOnly &&
+                isReduceOnlyRoomRefusal(request.reason) &&
+                !isPositionAlreadyClosedReason(`${request.reason ?? ''}`)
+              ) {
+                // Other reduce-only orders on the position use its room: not
+                // flat, so the grid level is held and sent again. Spec 450.
+                refusalHeldForRetry = this.noteReduceOnlyRoomRefusal(order)
               } else if (
                 refusalSubType === orderPrice ||
                 isPriceBandRefusal(request.reason, false)
