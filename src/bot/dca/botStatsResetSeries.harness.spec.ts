@@ -100,6 +100,7 @@ const livedInStats = (): BotStats => {
 async function tick(
   stats: BotStats | null,
   profit = { total: PROFIT, totalUsd: PROFIT },
+  { base = false, long = true, resetAt = 0 } = {},
 ) {
   const Helper: any = createDCABotHelper(MainBot as any)
   const bot: any = Object.create(Helper.prototype)
@@ -125,7 +126,7 @@ async function tick(
   for (const [k, v] of [
     ['futures', false],
     ['coinm', false],
-    ['isLong', true],
+    ['isLong', long],
   ] as const) {
     Object.defineProperty(bot, k, { value: v, configurable: true })
   }
@@ -139,9 +140,13 @@ async function tick(
   bot.emit = () => undefined
   bot.getAggregatedSettings = async () => bot.data.settings
   bot.getOpenDeals = () => []
-  bot.profitBase = async () => false
+  bot.profitBase = async () => base
   bot.getLeverageMultipler = async () => 1
-  bot.getUsdRate = async () => 1
+  bot.getUsdRate = async (_: string, asset = 'quote') =>
+    asset === 'base' ? 3000 : 1
+  bot.db = {
+    readData: async () => ({ data: { result: { resetStatsAfter: resetAt } } }),
+  }
   bot.getExchangeInfo = async (s: string) => ({
     pair: s,
     priceAssetPrecision: 4,
@@ -157,6 +162,8 @@ async function tick(
     startBalanceUsd: written.numerical.general.startBalance.usd,
     points: written.chart.length,
     appended,
+    chart: written.chart,
+    benchmark: written.numerical.ratios.buyAndHold,
     // What the dashboard drawer plots as "Realized Profit": the stored series
     // minus the offset it reads off the SAME stats object.
     realizedProfitShown:
@@ -243,6 +250,57 @@ describe('§1.1.1 the reset keeps the series AND the baseline it is drawn agains
     expect(
       capitalAfterCurrencyChange(back.numerical, false, true, 2000),
     ).to.be.closeTo(800, 1e-9)
+  })
+
+  // 0.4 ETH taken at 2500 (1000 USD). At 2700 it was worth 1080, which counting
+  // the price twice wrote as 1166.4. Now 3000: 1200, not 1440.
+  const tookProfitInBase = () => {
+    const stats = livedInStats()
+    stats.numerical.general.startBalance = { usd: OLD_BALANCE, asset: 0.4 }
+    stats.chart[1].buyAndHold = 1166.4
+    return stats
+  }
+
+  it('E. buy & hold of a bot taking profit in base counts the price once', async () => {
+    const after = await tick(tookProfitInBase(), undefined, { base: true })
+    expect(after.appended.buyAndHold).to.be.closeTo(1200, 1e-6)
+    expect(after.benchmark.result).to.be.closeTo(200, 1e-6)
+    expect(after.benchmark.perc).to.be.closeTo(0.2, 1e-9)
+    expect(after.chart[0].buyAndHold).to.be.closeTo(1000, 1e-6)
+    expect(after.chart[1].buyAndHold).to.be.closeTo(1080, 1e-6)
+  })
+
+  it('F. the points already there are corrected once', async () => {
+    const stats = tookProfitInBase()
+    await tick(stats, undefined, { base: true })
+    const again = await tick(stats, undefined, { base: true })
+    expect(again.chart[1].buyAndHold).to.be.closeTo(1080, 1e-6)
+    expect(
+      statsAfterReset(stats)?.numerical.ratios.buyAndHold.corrected,
+      'a later settings edit must not correct them again',
+    ).to.equal(true)
+  })
+
+  it('G. a series from before a switch to quote is corrected too', async () => {
+    for (const long of [true, false]) {
+      const switched = statsAfterProfitCurrencyChange(tookProfitInBase(), {
+        to: 'quote',
+        long,
+        futures: false,
+      })
+      const after = await tick(switched, undefined, {
+        long,
+        resetAt: Date.now(),
+      })
+      expect(after.chart[1].buyAndHold).to.be.closeTo(1080, 1e-6)
+      expect(after.appended.buyAndHold).to.be.closeTo(1200, 1e-6)
+    }
+  })
+
+  it('H. a bot taking profit in quote keeps its points', async () => {
+    const after = await tick(livedInStats())
+    expect(after.chart[1].buyAndHold).to.equal(OLD_BALANCE + 10)
+    expect(after.appended.buyAndHold).to.be.closeTo(1200, 1e-6)
   })
 
   it('D. a deal opened before the reset still reaches the series', async () => {

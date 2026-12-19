@@ -3548,6 +3548,8 @@ export type BotStats = {
         startPrice: number
         result: number
         perc: number
+        /** The series no longer holds points that count the price twice. */
+        corrected?: boolean
       }
     }
     usage: {

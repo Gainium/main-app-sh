@@ -13,15 +13,20 @@ process.env.NODE_ENV = 'testing'
  */
 import { describe, it } from 'mocha'
 import { expect } from 'chai'
-import { isBenchmarkRate, buyAndHoldOutcome } from './buyAndHoldBenchmark'
+import {
+  isBenchmarkRate,
+  buyAndHoldOutcome,
+  correctBenchmarkSeries,
+} from './buyAndHoldBenchmark'
 
-// The bot's stats, as recorded in production on 2026-09-04. `usdRate` is 1:
+// The bot's stats, as recorded in production on 2026-09-04. `quoteUsdRate` is 1:
 // the recorded `result` is exactly `-startBalanceAsset`, which pins it.
 const recorded = {
   startBalanceAsset: 114330.73529999999,
   startBalanceUsd: 114278.14316176198,
   startPrice: 0.89, // XIONUSDT, when the reference was pinned
-  usdRate: 1,
+  quoteUsdRate: 1,
+  profitBase: false,
 }
 // What production actually holds for this bot.
 const RECORDED_RESULT = -114330.73529999999
@@ -59,9 +64,10 @@ describe('buyAndHoldBenchmark', () => {
     it('the zero rate is what produced the recorded numbers — diagnosis check', () => {
       // The old, unguarded arithmetic, applied to a 0 rate, reproduces exactly
       // what production holds. This is what pins the root cause to `rate === 0`
-      // rather than to a stale `startPrice` or a bad `usdRate`.
+      // rather than to a stale `startPrice` or a bad `quoteUsdRate`.
       const asset = (recorded.startBalanceAsset / recorded.startPrice) * 0
-      const result = (asset - recorded.startBalanceAsset) * recorded.usdRate
+      const result =
+        (asset - recorded.startBalanceAsset) * recorded.quoteUsdRate
       expect(result).to.equal(RECORDED_RESULT)
       expect(result / recorded.startBalanceUsd).to.equal(RECORDED_PERC)
     })
@@ -71,7 +77,7 @@ describe('buyAndHoldBenchmark', () => {
       // that reading is real and belongs on the bot.
       const out = buyAndHoldOutcome({ ...recorded, rate: 1e-9 })
       expect(out).to.not.equal(null)
-      expect(out!.asset).to.be.greaterThan(0)
+      expect(out!.valueUsd).to.be.greaterThan(0)
     })
 
     it('a live reference still computes the benchmark', () => {
@@ -81,10 +87,11 @@ describe('buyAndHoldBenchmark', () => {
         startBalanceUsd: 100,
         startPrice: 2,
         rate: 1,
-        usdRate: 1,
+        quoteUsdRate: 1,
+        profitBase: false,
       })
       expect(out).to.not.equal(null)
-      expect(out!.asset).to.equal(50)
+      expect(out!.valueUsd).to.equal(50)
       expect(out!.result).to.equal(-50)
       expect(out!.perc).to.equal(-0.5)
     })
@@ -95,7 +102,8 @@ describe('buyAndHoldBenchmark', () => {
         startBalanceUsd: 200,
         startPrice: 2,
         rate: 1,
-        usdRate: 2,
+        quoteUsdRate: 2,
+        profitBase: false,
       })
       expect(out!.result).to.equal(-100)
       expect(out!.perc).to.equal(-0.5)
@@ -113,6 +121,100 @@ describe('buyAndHoldBenchmark', () => {
       expect(
         buyAndHoldOutcome({ ...recorded, startBalanceUsd: 0, rate: 0.89 }),
       ).to.equal(null)
+    })
+  })
+
+  describe('profit in base — the price move is counted once', () => {
+    // 0.5 coins taken at 80000, now at 60000: worth 30000, down a quarter.
+    const coins = {
+      startBalanceAsset: 0.5,
+      startBalanceUsd: 40000,
+      startPrice: 80000,
+      rate: 60000,
+      quoteUsdRate: 1,
+      profitBase: true,
+    }
+    it('is worth the coins at the current price', () => {
+      const out = buyAndHoldOutcome(coins)!
+      expect(out.valueUsd).to.be.closeTo(30000, 1e-6)
+      expect(out.result).to.be.closeTo(-10000, 1e-6)
+      expect(out.perc).to.be.closeTo(-0.25, 1e-9)
+    })
+    it('answers the same as a bot taking the same capital in quote', () => {
+      const quote = { ...coins, startBalanceAsset: 40000, profitBase: false }
+      expect(buyAndHoldOutcome(quote)!.valueUsd).to.be.closeTo(
+        buyAndHoldOutcome(coins)!.valueUsd,
+        1e-6,
+      )
+    })
+    it('has no answer without a USD rate', () => {
+      expect(buyAndHoldOutcome({ ...coins, quoteUsdRate: 0 })).to.equal(null)
+    })
+  })
+
+  describe('correctBenchmarkSeries — points that counted the price twice', () => {
+    const DAY = 24 * 60 * 60 * 1000
+    // Prices 80000, 60000, 100000 against a 40000 start at 80000.
+    const right = [40000, 30000, 50000]
+    const point = (buyAndHold: number, i: number) => ({
+      time: i * DAY,
+      equity: 1,
+      realizedProfit: 2,
+      buyAndHold,
+    })
+    const twice = right.map((v, i) => point((v * v) / 40000, i))
+    const base = {
+      startBalanceAsset: 0.5,
+      startPrice: 80000,
+      quoteUsdRate: 1,
+      profitBase: true,
+      profitBaseBefore: true,
+      switchedAt: 0,
+    }
+    const values = (args: typeof base, chart = twice) =>
+      correctBenchmarkSeries(chart, args).map((p) => Math.round(p.buyAndHold))
+
+    it('recovers every point and nothing else', () => {
+      expect(values(base)).to.eql(right)
+      expect(correctBenchmarkSeries(twice, base)[1]).to.include({
+        time: DAY,
+        equity: 1,
+        realizedProfit: 2,
+      })
+    })
+    it('leaves a bot that takes profit in quote alone', () => {
+      const chart = right.map(point)
+      expect(
+        correctBenchmarkSeries(chart, {
+          ...base,
+          startBalanceAsset: 40000,
+          profitBase: false,
+          profitBaseBefore: false,
+        }),
+      ).to.eql(chart)
+    })
+    it('after a switch to quote corrects only the points from before it', () => {
+      const chart = [twice[0], twice[1], point(50000, 2)]
+      expect(
+        values(
+          {
+            ...base,
+            startBalanceAsset: 40000,
+            profitBase: false,
+            switchedAt: 2.5 * DAY,
+          },
+          chart,
+        ),
+      ).to.eql(right)
+    })
+    it('after a switch to base corrects only the points from after it', () => {
+      const chart = [point(40000, 0), point(30000, 1), twice[2]]
+      expect(
+        values(
+          { ...base, profitBaseBefore: false, switchedAt: 2.5 * DAY },
+          chart,
+        ),
+      ).to.eql(right)
     })
   })
 

@@ -199,6 +199,9 @@ export const statsAfterReset = (
     symbol: buyAndHold?.symbol ?? '',
     startPrice: finite(buyAndHold?.startPrice),
   }
+  if (buyAndHold?.corrected) {
+    next.numerical.ratios.buyAndHold.corrected = true
+  }
   return next
 }
 

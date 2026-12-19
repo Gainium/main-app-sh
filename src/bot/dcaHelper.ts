@@ -465,6 +465,8 @@ import {
 } from './dca/tpFees'
 import {
   buyAndHoldOutcome,
+  correctBenchmarkSeries,
+  isBenchmarkRate,
   carryForwardBenchmark,
 } from './dca/buyAndHoldBenchmark'
 import {
@@ -46330,6 +46332,15 @@ function createDCABotHelper<
       return await this.getLatestPrice(pair)
     }
 
+    /** When a settings change last restarted this bot's stats; 0 if never. */
+    private async statsResetTime(): Promise<number> {
+      const read = await this.db?.readData<{ resetStatsAfter?: number }>(
+        { _id: this.botId },
+        { resetStatsAfter: 1 },
+      )
+      return (read?.data?.result?.resetStatsAfter as number | undefined) ?? 0
+    }
+
     @IdMute(mutex, (botId: string) => `${botId}updateBotStats`)
     @IdMute(mutexConcurrently, () => 'updateEquityStats')
     async updateEquityStats(_botId: string) {
@@ -46417,7 +46428,6 @@ function createDCABotHelper<
         const rates: Map<string, number> = new Map()
         const prices: Map<string, number> = new Map()
         let equity = 0
-        let bnh = 0
         for (const d of this.getOpenDeals(true)) {
           const symbol = d.deal.symbol.symbol
           const baseName = d.deal.symbol.baseAsset
@@ -46497,29 +46507,37 @@ function createDCABotHelper<
           balanceUsd = startBalance.usd + this.data.profit.total * usdRate
         }
         equity = balanceUsd + equity
-        let bnhUsdRate = 1
-        let bnhPriced = false
-        if (
-          stats.numerical.ratios.buyAndHold.startPrice &&
-          stats.numerical.general.startBalance.usd
-        ) {
-          const bnhRate = await this.benchmarkRate(pairToUse)
-          bnhUsdRate = await this.getUsdRate(
-            pairToUse,
-            (await this.profitBase()) ? 'base' : 'quote',
-          )
+        let benchmarkUsd: number | undefined
+        const { buyAndHold } = stats.numerical.ratios
+        if (buyAndHold.startPrice && startBalance.usd) {
+          const quoteUsdRate = await this.getUsdRate(pairToUse, 'quote')
+          if (!buyAndHold.corrected && isBenchmarkRate(quoteUsdRate)) {
+            // A futures bot's balance is its margin, whatever it switches to.
+            const switched = !!capitalBasis && !this.futures
+            stats.chart = correctBenchmarkSeries(stats.chart, {
+              startBalanceAsset: startBalance.asset,
+              startPrice: buyAndHold.startPrice,
+              quoteUsdRate,
+              profitBase,
+              profitBaseBefore: switched
+                ? (capitalBasis === 'usd') === this.isLong
+                : profitBase,
+              switchedAt: switched ? await this.statsResetTime() : 0,
+            })
+            buyAndHold.corrected = true
+          }
           const outcome = buyAndHoldOutcome({
-            startBalanceAsset: stats.numerical.general.startBalance.asset,
-            startBalanceUsd: stats.numerical.general.startBalance.usd,
-            startPrice: stats.numerical.ratios.buyAndHold.startPrice,
-            rate: bnhRate,
-            usdRate: bnhUsdRate,
+            startBalanceAsset: startBalance.asset,
+            startBalanceUsd: startBalance.usd,
+            startPrice: buyAndHold.startPrice,
+            rate: await this.benchmarkRate(pairToUse),
+            quoteUsdRate,
+            profitBase,
           })
           if (outcome) {
-            bnhPriced = true
-            bnh = outcome.asset
-            stats.numerical.ratios.buyAndHold.result = outcome.result
-            stats.numerical.ratios.buyAndHold.perc = outcome.perc
+            benchmarkUsd = outcome.valueUsd
+            buyAndHold.result = outcome.result
+            buyAndHold.perc = outcome.perc
           }
         }
         const current = stats.chart.find((c) => c.time === +time)
@@ -46531,13 +46549,13 @@ function createDCABotHelper<
           // is what flattened the buy & hold line to zero for the whole 90-day
           // window while equity moved normally — carry the last point forward
           // instead, same rule as `realizedProfit` below.
-          buyAndHold: bnhPriced
-            ? bnh * bnhUsdRate
-            : carryForwardBenchmark(
-                current?.buyAndHold,
-                prev?.buyAndHold,
-                stats.numerical.general.startBalance.usd,
-              ),
+          buyAndHold:
+            benchmarkUsd ??
+            carryForwardBenchmark(
+              current?.buyAndHold,
+              prev?.buyAndHold,
+              stats.numerical.general.startBalance.usd,
+            ),
           // `??` only skips null/undefined, so a point that was once written
           // with a NaN realized profit carried that NaN forward on every later
           // tick and blocked the whole stats write for good. `equity` above is
@@ -46634,12 +46652,7 @@ function createDCABotHelper<
         this.endMethod(_id)
         return
       }
-      const readResetTime = (
-        await this.db?.readData<{ resetStatsAfter?: number }>(
-          { _id: this.botId },
-          { resetStatsAfter: 1 },
-        )
-      )?.data?.result?.resetStatsAfter as number | undefined
+      const readResetTime = await this.statsResetTime()
       const { deal } = d
       if (readResetTime && deal.createTime < readResetTime) {
         // The aggregates restarted after this deal opened; the series did not.
@@ -47175,10 +47188,6 @@ function createDCABotHelper<
         stats.numerical.ratios.buyAndHold.startPrice = deal.initialPrice
       }
       if (stats.numerical.ratios.buyAndHold.startPrice > 0) {
-        const bnhUsdRate =
-          deal.symbol.symbol === stats.numerical.ratios.buyAndHold.symbol
-            ? _usdRate
-            : await this.getUsdRate(stats.numerical.ratios.buyAndHold.symbol)
         const bnhRate =
           deal.symbol.symbol === stats.numerical.ratios.buyAndHold.symbol
             ? deal.lastPrice
@@ -47192,7 +47201,12 @@ function createDCABotHelper<
           startBalanceUsd: stats.numerical.general.startBalance.usd,
           startPrice: stats.numerical.ratios.buyAndHold.startPrice,
           rate: bnhRate,
-          usdRate: bnhUsdRate,
+          quoteUsdRate: await this.getUsdRate(
+            stats.numerical.ratios.buyAndHold.symbol,
+            'quote',
+          ),
+          // The start balance is the bot's, so its currency is too.
+          profitBase: !!(await this.profitBase()),
         })
         if (outcome) {
           stats.numerical.ratios.buyAndHold.result = outcome.result

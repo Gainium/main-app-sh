@@ -2176,6 +2176,7 @@ const botStats: Schema<BotStats> = new Schema({
         perc: Number,
         symbol: String,
         startPrice: Number,
+        corrected: Boolean,
       },
     },
     usage: {
