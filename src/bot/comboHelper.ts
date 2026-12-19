@@ -2232,6 +2232,13 @@ function createComboBotHelper<
             pos,
           )
         }
+        // Spec 453: a flat replay (grid sells closed the whole position)
+        // has no entry price — `calculateAbstractPosition` reports 0 there.
+        // NaN is the "no average" every caller already keeps the stored
+        // value on, as the spot branch's 0 / 0 does.
+        if (!(pos.qty > 0)) {
+          return { real: NaN, display: NaN }
+        }
         return {
           real: pos.price,
           display: pos.price,
