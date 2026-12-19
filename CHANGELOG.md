@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.154.5] - 2026-12-19
+
+### Fixed
+
+- A new Signal Bot's webhook secret is sealed by the host's credential sealer as soon as the bot is created, not only when it is first read
+
 ## [1.154.4] - 2026-12-19
 
 ### Fixed
