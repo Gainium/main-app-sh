@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.155.3] - 2026-12-19
+
+### Fixed
+
+- Bot performance chart: profit from deals that were already open when the order size or profit currency was changed is now included when they close
+- Changing a bot's profit currency no longer clears its equity and realized profit history. Win rate and the other averages still restart
+
 ## [1.155.2] - 2026-12-19
 
 ### Fixed
