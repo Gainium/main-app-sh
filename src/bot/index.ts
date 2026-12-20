@@ -1,3 +1,5 @@
+import { withImportedFillHistory } from './importedFillHistory'
+import type { Order as ImportedFillOrder } from '../../types'
 import { gridTrailingRefusal } from './gridTrailingGate'
 import { coerceBaseFundingSetting } from './baseFundingGate'
 import {
@@ -13883,6 +13885,58 @@ class Bot<T extends UserSchema = UserSchema> {
     return bot
   }
 
+  /**
+   * Show a terminal import's synthetic fill as the real fills of the deal it
+   * came from (see `importedFillHistory`). Read-only; never fails the read.
+   */
+  private async withImportedFillHistory<T extends ImportedFillOrder>(
+    userId: string,
+    botId: string,
+    dealId: string,
+    orders: T[],
+  ): Promise<T[]> {
+    try {
+      return await withImportedFillHistory(
+        orders,
+        {
+          readDeal: async (sourceId) => {
+            const dca = await this.dcaDealsDb.readData(
+              { _id: sourceId, userId } as any,
+              { type: 1 },
+            )
+            if (dca.status === StatusEnum.ok && dca.data?.result) {
+              return dca.data.result
+            }
+            const combo = await this.comboDealsDb.readData(
+              { _id: sourceId, userId } as any,
+              { type: 1 },
+            )
+            return combo.status === StatusEnum.ok
+              ? (combo.data?.result ?? null)
+              : null
+          },
+          readFilledOrders: async (sourceId) => {
+            const read = await this.orderDb.readData(
+              {
+                dealId: sourceId,
+                userId,
+                status: 'FILLED',
+                typeOrder: { $ne: TypeOrderEnum.br },
+              },
+              undefined,
+              undefined,
+              true,
+            )
+            return read.status === StatusEnum.ok ? read.data.result : []
+          },
+        },
+        { dealId, botId },
+      )
+    } catch {
+      return orders
+    }
+  }
+
   public async getDealOrders(
     userId: string,
     id: string,
@@ -13912,7 +13966,15 @@ class Bot<T extends UserSchema = UserSchema> {
           typeOrderNotIn: [TypeOrderEnum.br],
         })
         if (cold) {
-          return { status: StatusEnum.ok, data: cold.result }
+          return {
+            status: StatusEnum.ok,
+            data: await this.withImportedFillHistory(
+              userId,
+              id,
+              dealId,
+              cold.result as unknown as ImportedFillOrder[],
+            ),
+          }
         }
         // cold read failed → fall through to Mongo (graceful fallback)
       }
@@ -13933,7 +13995,12 @@ class Bot<T extends UserSchema = UserSchema> {
       if (findOrderRequest.status === StatusEnum.ok) {
         return {
           status: StatusEnum.ok,
-          data: findOrderRequest.data.result,
+          data: await this.withImportedFillHistory(
+            userId,
+            id,
+            dealId,
+            findOrderRequest.data.result,
+          ),
         }
       }
       return findOrderRequest
@@ -13970,7 +14037,15 @@ class Bot<T extends UserSchema = UserSchema> {
           typeOrderNotIn: [TypeOrderEnum.br],
         })
         if (cold) {
-          return { status: StatusEnum.ok, data: cold.result }
+          return {
+            status: StatusEnum.ok,
+            data: await this.withImportedFillHistory(
+              userId,
+              id,
+              dealId,
+              cold.result as unknown as ImportedFillOrder[],
+            ),
+          }
         }
         // cold read failed → fall through to Mongo (graceful fallback)
       }
@@ -13991,7 +14066,12 @@ class Bot<T extends UserSchema = UserSchema> {
       if (findOrderRequest.status === StatusEnum.ok) {
         return {
           status: StatusEnum.ok,
-          data: findOrderRequest.data.result,
+          data: await this.withImportedFillHistory(
+            userId,
+            id,
+            dealId,
+            findOrderRequest.data.result,
+          ),
         }
       }
       return findOrderRequest

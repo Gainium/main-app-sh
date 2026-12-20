@@ -1101,6 +1101,8 @@ const orderSchema: Schema<OrderSchema> = new Schema({
   feeAsset: String,
   /** High-water mark for the per-trade fee accumulation — see `Order`. */
   feeTradeId: Number,
+  /** Source deal of a terminal import's synthetic fill — see `Order`. */
+  importedFromDealId: String,
   feeBreakdown: [
     {
       asset: String,

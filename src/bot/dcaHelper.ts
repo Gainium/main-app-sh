@@ -17460,6 +17460,11 @@ function createDCABotHelper<
               fills: [],
               baseAsset: ed.baseAsset.name,
               quoteAsset: ed.quoteAsset.name,
+              // Order reads show the source deal's real fills in place of
+              // this one, through every later merge or adoption.
+              ...(settings.importFrom
+                ? { importedFromDealId: `${settings.importFrom}` }
+                : {}),
             }
             return order
           }

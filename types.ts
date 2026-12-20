@@ -4822,6 +4822,13 @@ export type Order = CommonOrder & {
    * by its owner in `boterrorsubtypes`.
    */
   refusal?: OrderRefusal
+  /**
+   * On the one synthetic fill a terminal import books (`orderId: '-1'`): the
+   * deal the position was imported from. Order reads show that deal's real
+   * fills in its place, so moving a deal to the terminal and on to another
+   * bot keeps its fill history. Never read by any position math.
+   */
+  importedFromDealId?: string
   botId: string
   userId: string
   dealId?: string
