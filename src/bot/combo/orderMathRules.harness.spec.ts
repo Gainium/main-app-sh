@@ -43,6 +43,10 @@ type ComboCase = {
   stepScale: number
   volumeScale: number
   gridLevel: number
+  /** value of one contract on a coin-margined pair; `value` counts contracts */
+  contract?: number
+  /** Bitget sizes in coins, with `contract` as the least value of an order */
+  bitget?: boolean
 }
 
 const draw = (r: Random): ComboCase => {
@@ -120,10 +124,10 @@ const buildTestBot = () => {
       return current.c.futures
     }
     get coinm() {
-      return false
+      return !!current.c.contract
     }
     get isBitget() {
-      return false
+      return !!current.c.bitget
     }
     generateBasicGrids(a: any) {
       return main.generateBasicGrids.call(this, a)
@@ -150,7 +154,10 @@ const buildTestBot = () => {
       return current.settings
     }
     async getExchangeInfo() {
-      return exchangeInfo(current.c.market)
+      const { market, contract } = current.c
+      return exchangeInfo(
+        contract ? { ...market, minNotional: contract } : market,
+      )
     }
     async getUserFee() {
       return { maker: current.c.fee, taker: current.c.fee }
@@ -346,6 +353,136 @@ const problems = async (c: ComboCase) => {
   return out
 }
 
+/** Coin-margined pairs trade whole contracts of a fixed quote value. */
+const COINM_PAIRS = [
+  { price: 101234.5, tickDecimals: 1, contract: 100, step: 1e-8 },
+  { price: 101234.5, tickDecimals: 1, contract: 1, step: 1e-8 },
+  { price: 3456.78, tickDecimals: 2, contract: 10, step: 0.0001 },
+  { price: 2.3456, tickDecimals: 4, contract: 10, step: 0.0001 },
+  { price: 0.18765, tickDecimals: 5, contract: 1, step: 1e-8 },
+] as const
+
+const drawCoinm = (r: Random): ComboCase => {
+  const { contract, ...pair } = r.pick(COINM_PAIRS)
+  const c = draw(r)
+  return {
+    ...c,
+    market: { ...pair, minQty: 0, minNotional: 0 },
+    contract,
+    bitget: r.bool(0.2),
+    futures: true,
+    profitCurrency: 'base',
+    sizeType: 'quote',
+    fee: r.pick([0, 0.0002, 0.00055]),
+    value: c.gridLevel * r.pick([r.int(1, 5), r.int(5, 400)]),
+  }
+}
+
+/** An order opens whole contracts: exactly those its mini-grid unwinds. */
+const coinmProblems = async (c: ComboCase): Promise<string[]> => {
+  const { market: m } = c
+  const contract = c.contract as number
+  const settings = {
+    useDca: true,
+    futures: true,
+    coinm: true,
+    profitCurrency: c.profitCurrency,
+    orderSizeType: c.sizeType,
+    orderSize: `${c.value}`,
+    baseOrderSize: `${c.value}`,
+    ordersCount: c.count,
+    step: `${c.step}`,
+    baseStep: `${c.step}`,
+    stepScale: `${c.stepScale}`,
+    volumeScale: `${c.volumeScale}`,
+    gridLevel: `${c.gridLevel}`,
+    baseGridLevels: `${c.gridLevel}`,
+    strategy: c.long ? 'LONG' : 'SHORT',
+  }
+  const out: string[] = []
+  const whole = (o: { qty: number; price: number }, label: string) => {
+    const contracts = (o.qty * o.price) / contract
+    const near = Math.round(contracts)
+    // One coin lot is all the rounding may cost.
+    const lot = (m.step * 1.5 * o.price) / contract + 1e-6
+    if (near < 1 || Math.abs(contracts - near) > lot) {
+      out.push(`${label}: ${contracts} is not whole contracts`)
+    }
+    return near
+  }
+  const check = (
+    o: { qty: number; price: number },
+    grid: any[],
+    want: number,
+    /** the order's grid height as a share of its price */
+    width: number,
+    label: string,
+  ) => {
+    if (grid.length !== c.gridLevel) {
+      out.push(`${label}: ${grid.length} grid orders, want ${c.gridLevel}`)
+    }
+    if (c.bitget) {
+      const sum = +grid.reduce((acc, g) => acc.plus(g.qty), new Big(0))
+      if (Math.abs(o.qty - sum) > m.step * 1.001) {
+        out.push(`${label}: opens ${o.qty}, its grid closes ${sum}`)
+      }
+      return
+    }
+    const opens = whole(o, label)
+    const closes = grid.reduce(
+      (acc, g, i) => acc + whole(g, `${label} grid order ${i + 1}`),
+      0,
+    )
+    if (opens !== closes) {
+      out.push(`${label}: opens ${opens} contracts, its grid closes ${closes}`)
+    }
+    // Each grid order is rounded to a whole contract on its own.
+    if (
+      Math.abs(opens - want) >
+      grid.length * 0.51 + 1 + want * ((1 + width * 1.05) * (1 + c.fee * 2) - 1)
+    ) {
+      out.push(`${label}: opens ${opens} contracts, ${want} asked for`)
+    }
+  }
+  const base = makeBot(c, settings)
+  if (await base.bot.refuseDealBelowMinimumBudget('AAA-USD')) {
+    return []
+  }
+  const order = await base.bot.getBaseOrder('AAA-USD', DEAL_ID)
+  if (!order) {
+    return ['no base order']
+  }
+  check(
+    { qty: +order.origQty, price: m.price },
+    base.grids.get(gridKey(order.minigridBudget, m.price)) ?? [],
+    c.value,
+    c.step / 100,
+    'base order',
+  )
+  const ladder = makeBot(c, settings)
+  const levels: any[] = await ladder.bot.createInitialDealOrders(
+    'AAA-USD',
+    m.price,
+    DEAL_ID,
+    ladder.deal,
+  )
+  levels.forEach((o, i) =>
+    check(
+      o,
+      ladder.grids.get(gridKey(o.minigridBudget, o.price)) ?? [],
+      c.value * c.volumeScale ** i,
+      (m.price * (c.step / 100) * c.stepScale ** i) / o.price,
+      `DCA order ${i + 1}`,
+    ),
+  )
+  out.push(
+    ...[...base.bot.errors, ...ladder.bot.errors].map(
+      (e: string) => `error raised: ${e}`,
+    ),
+  )
+  return out
+}
+
 describe('combo order math rules over generated cases', () => {
   before(function () {
     // One ts-node compile of the combo mixin over the bot base.
@@ -396,5 +533,22 @@ describe('combo order math rules over generated cases', () => {
   it('futures orders near the minimum are whole lots and worth enough', async function () {
     this.timeout(0)
     await checkRules({ ...run, draw: drawCoarse })
+  })
+
+  it('coin-margined orders open the whole contracts their grid closes', async function () {
+    this.timeout(0)
+    await checkRules<ComboCase>({
+      draw: drawCoinm,
+      problems: coinmProblems,
+      cases: 10000,
+      simpler: {
+        long: [true],
+        fee: [0],
+        count: [1, 2],
+        step: [1],
+        stepScale: [1],
+        volumeScale: [1],
+      },
+    })
   })
 })

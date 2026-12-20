@@ -274,6 +274,8 @@ type CloseCase = {
   tp: number
   /** take-profit ladder shares in percent; empty for a single target */
   targets: number[]
+  /** the targets are stop losses instead */
+  sl?: boolean
 }
 
 const drawClose = (r: Random): CloseCase => {
@@ -374,7 +376,15 @@ const closeOrders = async (
     baseOrderSize: '10',
     tpPerc: `${c.tp}`,
     futures: c.futures,
-    useMultiTp: c.targets.length > 0,
+    useMultiTp: !c.sl && c.targets.length > 0,
+    useSl: !!c.sl,
+    useMultiSl: !!c.sl,
+    slPerc: `${-c.tp}`,
+    multiSl: c.targets.map((amount, i) => ({
+      uuid: `tp-${i}`,
+      target: `${-(c.tp * (i + 1)).toFixed(2)}`,
+      amount: `${amount}`,
+    })),
     multiTp: c.targets.map((amount, i) => ({
       uuid: `tp-${i}`,
       target: `${+(c.tp * (i + 1)).toFixed(2)}`,
@@ -398,6 +408,8 @@ const closeOrders = async (
       m.price,
       DEAL_ID,
       deal,
+      false,
+      !!c.sl,
     )) ?? []
   // Asked the way `processFilledOrder` asks it, about the last fill.
   const filled = deal.tpSlTargetFilled.length
@@ -457,7 +469,8 @@ const closeProblems = async (
         : []
     }
     // The worst price the deal may close at decides what the venue accepts.
-    const last = 1 + ((c.long ? 1 : -1) * c.tp * (c.targets.length || 1)) / 100
+    const up = c.long !== !!c.sl
+    const last = 1 + ((up ? 1 : -1) * c.tp * (c.targets.length || 1)) / 100
     const closable =
       held >= m.minQty + m.step &&
       (c.futures ||
@@ -500,8 +513,15 @@ const closeProblems = async (
       const label = `${at} close ${i + 1}`
       // A reduce-only futures close may rest under the value minimum.
       out.push(...orderProblems(o, m, label, { minNotional: !c.futures }))
-      if (c.long ? o.price <= m.price : o.price >= m.price) {
-        out.push(`${label}: price ${o.price} is not in profit from ${m.price}`)
+      // A stop's percentage is net of fees, so a tight one may sit a round trip
+      // of fees on the other side of the entry.
+      const edge =
+        m.price * (1 + (c.sl ? (up ? -1 : 1) * (c.fee * 2.02) : 0)) +
+        (c.sl ? (up ? -1 : 1) * tickOf(m) : 0)
+      if (up ? o.price <= edge : o.price >= edge) {
+        out.push(
+          `${label}: price ${o.price} is on the wrong side of ${m.price}`,
+        )
       }
     })
     if (out.length) {
@@ -613,6 +633,29 @@ describe('DCA order math rules over generated cases', () => {
   it('take profit: valid orders that close the position and no more', async function () {
     this.timeout(0)
     await checkRules(closeRun('orders'))
+  })
+
+  /** The same rules on a stop loss split over several levels. */
+  const slRun = (rule: Parameters<typeof closeProblems>[1]) => ({
+    ...closeRun(rule),
+    draw: (r: Random) => {
+      let c = drawClose(r)
+      while (!c.targets.length || (c.tp + 1) * c.targets.length > 60) {
+        c = drawClose(r)
+      }
+      return { ...c, sl: true }
+    },
+    cases: 3000,
+  })
+
+  it('stop loss: split levels are valid and close the position, no more', async function () {
+    this.timeout(0)
+    await checkRules(slRun('orders'))
+  })
+
+  it('stop loss: split levels cover the whole futures position', async function () {
+    this.timeout(0)
+    await checkRules(slRun('cover'))
   })
 
   // Rounding each target down to a lot must not leave a lot without an order.

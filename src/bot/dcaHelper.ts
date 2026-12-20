@@ -399,7 +399,11 @@ import {
   isUnattributedUnfilledTpCancel,
 } from './dca/canceledTpRestore'
 import { foldUnderMinimumTpOrders } from './dca/multiTpMinValueFold'
-import { settleTargetSlice, targetsCloseAll } from './dca/multiTargetSlice'
+import {
+  settleTargetSlice,
+  splitInContracts,
+  targetsCloseAll,
+} from './dca/multiTargetSlice'
 import {
   dealsClosedByLiquidation,
   liquidationCopyClientOrderId,
@@ -27802,10 +27806,11 @@ function createDCABotHelper<
                     )
                     .reduce((acc, d) => acc + d.qty * d.price, 0) -
                   filledCloseOrders.reduce(
-                    (acc, v) => acc + +v.executedQty * +v.origQty,
+                    (acc, v) => acc + +v.executedQty * +v.price,
                     0,
                   ) -
-                  pendingReduceFunds.base * pendingReduceFunds.quote -
+                  // Already a value, not a price.
+                  pendingReduceFunds.quote -
                   (
                     findDeal?.deal.reduceFunds ??
                     ([] as unknown as NonNullable<Deal['reduceFunds']>)
@@ -28194,6 +28199,36 @@ function createDCABotHelper<
         if (aggregate) {
           return tpOrders
         }
+        // On coin-M the venue trades whole contracts, so the targets split
+        // contracts, not coins.
+        const inWholeContracts = (slices: Grid[]) => {
+          const contract = symbol.quoteAsset.minAmount
+          if (!this.coinm || this.isBitget || !(contract > 0)) {
+            return slices
+          }
+          const contracts = splitInContracts({
+            qtys: slices.map((o) => o.qty),
+            whole: tpOrder.qty,
+            total: Math.max(
+              1,
+              this.math.round((tpOrder.qty * tpOrder.price) / contract, 0),
+            ),
+          })
+          return slices.flatMap((o, i) =>
+            contracts[i] > 0
+              ? [
+                  {
+                    ...o,
+                    qty: this.math.round(
+                      (contracts[i] * contract) / o.price,
+                      precision,
+                      true,
+                    ),
+                  },
+                ]
+              : [],
+          )
+        }
         if (!sl && settings.useMultiTp) {
           let restQty = tpOrder.qty
           let end = false
@@ -28369,6 +28404,7 @@ function createDCABotHelper<
             )
             return []
           }
+          tpOrders = inWholeContracts(tpOrders)
           // Spec `381`: the quantity raise above is spot-only, so on a
           // futures venue that holds closes to the value minimum a slice under
           // it would be refused. Fold it into a neighbour instead. Venues with
@@ -28435,7 +28471,7 @@ function createDCABotHelper<
               if (price === avgPrice) {
                 price = this.math.round(
                   avgPrice +
-                    (this.isLong ? 1 : -1) *
+                    (this.isLong ? -1 : 1) *
                       Number(`${1}e-${symbol.priceAssetPrecision}`),
                   symbol.priceAssetPrecision,
                 )
@@ -28546,6 +28582,7 @@ function createDCABotHelper<
             )
             return []
           }
+          tpOrders = inWholeContracts(tpOrders)
         }
         // Spec `037` §4.3 (#731). The single-order deviation check above runs
         // before either ladder is built, so until now no ladder level had ever
@@ -38954,6 +38991,9 @@ function createDCABotHelper<
         }
         if (!d.deal.trailingMode && trailingSl && !skipSl) {
           d.deal.trailingMode = TrailingModeEnum.tsl
+          // As for the take profit below: an extreme from before this stop
+          // was on would hold the level still until price beats it.
+          d.deal.bestPrice = last
           this.handleDebug(
             `Trailing: Set TSL trailing mode, deal: ${d.deal._id}, price: ${last} `,
           )

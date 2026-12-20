@@ -60,3 +60,33 @@ export const settleTargetSlice = ({
 export const targetsCloseAll = (targets: { amount: string | number }[]) =>
   // 99: three targets of 33.33 % are meant to close everything.
   targets.reduce((acc, t) => acc + (+t.amount || 0), 0) >= 99
+
+/**
+ * A coin-margined venue trades whole contracts of a fixed quote value, so a
+ * split close is cut in contracts and turned back into coins at each target's
+ * own price. `qtys` are the slices cut in coins; the ones that end up without
+ * a contract get 0. Adds up to `total` when the slices covered all of `whole`.
+ */
+export const splitInContracts = ({
+  qtys,
+  whole,
+  total,
+}: {
+  qtys: number[]
+  whole: number
+  total: number
+}): number[] => {
+  const coversAll = qtys.reduce((a, b) => a + b, 0) >= whole * (1 - 1e-4)
+  let cut = 0
+  let taken = 0
+  return qtys.map((qty, i) => {
+    cut += qty
+    const upTo =
+      coversAll && i === qtys.length - 1
+        ? total
+        : Math.max(taken + 1, Math.round((cut / whole) * total))
+    const contracts = Math.max(0, Math.min(upTo, total) - taken)
+    taken += contracts
+    return contracts
+  })
+}

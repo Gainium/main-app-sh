@@ -8077,7 +8077,9 @@ function createComboBotHelper<
                 : deal?.settings.updatedComboAdjustments
                   ? long && settings.profitCurrency === 'base'
                   : long && settings.profitCurrency === 'quote'
-            if (this.coinm) {
+            // Bitget trades $1 contracts: its orders take the grid's coins, as
+            // the base order does.
+            if (this.coinm && !this.isBitget) {
               const qtyByGrids = this.math.round(
                 (grids.reduce(
                   (acc, v) =>
@@ -8086,7 +8088,6 @@ function createComboBotHelper<
                       this.math.round(
                         (v.qty * v.price) / symbol.quoteAsset.minAmount,
                         0,
-                        true,
                       ),
                       0,
                     ),
@@ -9052,7 +9053,6 @@ function createComboBotHelper<
                   this.math.round(
                     (v.qty * v.price) / (ed?.quoteAsset.minAmount ?? 1),
                     0,
-                    true,
                   ),
                   0,
                 ),
