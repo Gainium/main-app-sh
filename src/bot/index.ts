@@ -5,6 +5,7 @@ import {
   trailingFundsRefusal,
   trailingSettingsRefusal,
 } from './trailingExecutionGate'
+import { fundsExecutionError } from './dca/orderExecution'
 import {
   dealHoldsPosition,
   RESTORE_NEVER_OPENED_REASON,
@@ -311,6 +312,7 @@ import { filterIndicatorIntervalsByExchange } from '../indicators'
 import {
   parseSignalFundsPrice,
   signalFundsPriceNeedsSymbolReason,
+  fundsOrderTypeComboReason,
 } from './signalFundsPrice'
 
 const PER_PAGE = 20
@@ -12534,6 +12536,17 @@ class Bot<T extends UserSchema = UserSchema> {
     }
   }
 
+  /**
+   * Spec 456 §3.6: the bots-service entry for an add funds that carries an
+   * execution. Same as `addDealFundsFromPublicApi`; the separate name is what
+   * keeps an older bots service from placing it at market.
+   */
+  public async addDealFundsWithExecutionFromPublicApi(
+    ...args: Parameters<Bot['addDealFundsFromPublicApi']>
+  ) {
+    return this.addDealFundsFromPublicApi(...args)
+  }
+
   public async addDealFundsFromPublicApi(
     userId: string,
     botId: string | undefined,
@@ -12547,13 +12560,23 @@ class Bot<T extends UserSchema = UserSchema> {
     price?: string,
     /** Main-app spec 047: the target is a Combo deal / bot; resolved when omitted. */
     combo?: boolean,
+    /**
+     * Spec 456: a chasing limit or split, as the add funds dialog sends it
+     * (`parseFundsOrderType`). Omitted = market, or limit at `price`.
+     */
+    execution?: OrderExecution,
   ) {
     const isCombo =
       combo ?? (await this.fundsDealIsCombo(userId, dealId, botId))
     if (!this.useBots) {
-      return await this.callExternalBotService<BaseReturn<string>>(
+      // Spec 456 §3.6: an execution goes under its own method name. A bots
+      // service still on the old code has no such method and places nothing;
+      // under the old name it would drop the extra arg and fill at market.
+      const result = await this.callExternalBotService<BaseReturn<string>>(
         isCombo ? BotType.combo : BotType.dca,
-        'addDealFundsFromPublicApi',
+        execution
+          ? 'addDealFundsWithExecutionFromPublicApi'
+          : 'addDealFundsFromPublicApi',
         false,
         userId,
         botId,
@@ -12565,13 +12588,39 @@ class Bot<T extends UserSchema = UserSchema> {
         actor,
         price,
         isCombo,
+        execution,
       )
+      if (execution && !result) {
+        return {
+          status: StatusEnum.notok as const,
+          reason:
+            'The bot service did not answer this chasing limit / split order. Check the deal before sending it again.',
+          data: null,
+        }
+      }
+      return result
     }
     if (isCombo && price !== undefined && price !== null && `${price}` !== '') {
       return {
         status: StatusEnum.notok as const,
         reason:
           'A limit price is not supported for Combo deals. Send it without a price to use a market order',
+        data: null,
+      }
+    }
+    if (isCombo && execution) {
+      return {
+        status: StatusEnum.notok as const,
+        reason: fundsOrderTypeComboReason,
+        data: null,
+      }
+    }
+    // The same check the dashboard's add funds mutation runs.
+    const executionError = fundsExecutionError(execution, isCombo)
+    if (executionError) {
+      return {
+        status: StatusEnum.notok as const,
+        reason: executionError,
         data: null,
       }
     }
@@ -12650,6 +12699,7 @@ class Bot<T extends UserSchema = UserSchema> {
           funds.price,
           undefined,
           dealId,
+          execution,
         ],
       })
 
@@ -12672,6 +12722,7 @@ class Bot<T extends UserSchema = UserSchema> {
                 symbol,
                 type,
                 ...(funds.price ? { price: funds.price } : {}),
+                ...(execution ? { execution } : {}),
               },
             },
           ],

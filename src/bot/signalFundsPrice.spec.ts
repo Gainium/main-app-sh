@@ -9,6 +9,7 @@ process.env.NODE_ENV = 'testing'
 import { describe, it } from 'mocha'
 import { expect } from 'chai'
 import {
+  parseFundsOrderType,
   parseSignalFundsPrice,
   unsupportedFundsOrderField,
 } from './signalFundsPrice'
@@ -55,16 +56,18 @@ describe('parseSignalFundsPrice', () => {
 // would otherwise ignore (and fill at market).
 describe('unsupportedFundsOrderField', () => {
   it('§2.1 refuses the order-type / limit fields a caller sends meaning a limit', () => {
+    // Spec 456 §2.1: `orderType` and `splitCount`, spelled exactly so, are
+    // now read by `parseFundsOrderType`; every other spelling is still refused.
     for (const key of [
-      'orderType',
       'startOrderType',
       'useLimitPrice',
       'baseOrderPrice',
       'limitPrice',
       'order_type',
+      'OrderType',
       'LIMIT-PRICE',
       'chasingLimit',
-      'splitCount',
+      'split_count',
     ]) {
       const r = unsupportedFundsOrderField({ qty: '10', [key]: 'LIMIT' })
       expect(r, key).to.be.a('string')
@@ -91,5 +94,109 @@ describe('unsupportedFundsOrderField', () => {
     expect(
       unsupportedFundsOrderField({ qty: '10', dealId: 'x', note: 'hi' }),
     ).to.equal(null)
+  })
+})
+
+// Spec 456 — `orderType` on the public add / reduce funds endpoints.
+describe('parseFundsOrderType', () => {
+  const add = (b: Record<string, unknown>) => parseFundsOrderType(b, 'add')
+  const reduce = (b: Record<string, unknown>) => parseFundsOrderType(b, 'reduce')
+
+  it('§2.1 the exact keys pass the phase-1 refusal', () => {
+    expect(
+      unsupportedFundsOrderField({
+        qty: '10',
+        orderType: 'split',
+        splitCount: 3,
+        pace: 'twap',
+        sliceIntervalSec: 30,
+        sliceMode: 'chase',
+        repriceSec: 10,
+        maxChasePerc: 1,
+        timeoutSec: 60,
+      }),
+    ).to.equal(null)
+  })
+
+  it('§2.2 no orderType: no execution, exactly as before (market, or limit at price)', () => {
+    expect(add({ qty: '10' })).to.deep.equal({})
+    expect(add({ qty: '10', price: '100' })).to.deep.equal({})
+    expect(reduce({ qty: '10', price: '100' })).to.deep.equal({})
+    expect(parseFundsOrderType(undefined, 'add')).to.deep.equal({})
+  })
+
+  it('§2.2 without orderType: splitCount is still refused, the rest still ignored', () => {
+    expect(add({ splitCount: 3 }).error).to.match(/"splitCount" needs "orderType": "split"/)
+    // Never refused before spec 456, so a call without orderType is unchanged.
+    expect(add({ repriceSec: 10, timeoutSec: 5, pace: 'twap' })).to.deep.equal({})
+  })
+
+  it('§2.3 market and limit carry no execution; limit needs a price, market refuses one', () => {
+    expect(add({ orderType: 'market' })).to.deep.equal({})
+    expect(add({ orderType: 'MARKET' })).to.deep.equal({})
+    expect(add({ orderType: 'limit', price: '100' })).to.deep.equal({})
+    expect(reduce({ orderType: 'limit', price: '100' })).to.deep.equal({})
+    expect(add({ orderType: 'limit' }).error).to.match(/needs a "price"/)
+    expect(add({ orderType: 'market', price: '100' }).error).to.match(/"price" is only used by "orderType": "limit"/)
+  })
+
+  it('§2.4 chasingLimit builds a chase execution, numbers coerced', () => {
+    expect(add({ orderType: 'chasingLimit' })).to.deep.equal({
+      execution: { mode: 'chase' },
+    })
+    expect(
+      add({ orderType: 'chasinglimit', repriceSec: '15', maxChasePerc: 0.5, timeoutSec: 120 }),
+    ).to.deep.equal({
+      execution: { mode: 'chase', repriceSec: 15, maxChasePerc: 0.5, timeoutSec: 120 },
+    })
+  })
+
+  it('§2.5 split maps splitCount to slices and keeps pace / interval / slice mode', () => {
+    expect(
+      add({
+        orderType: 'split',
+        splitCount: 4,
+        pace: 'twap',
+        sliceIntervalSec: 30,
+        sliceMode: 'market',
+      }),
+    ).to.deep.equal({
+      execution: {
+        mode: 'split',
+        slices: 4,
+        pace: 'twap',
+        sliceIntervalSec: 30,
+        sliceMode: 'market',
+      },
+    })
+  })
+
+  it('§2.6 out-of-range and wrong-type values are refused with the API name', () => {
+    expect(add({ orderType: 'split', splitCount: 1 }).error).to.equal(
+      'Add funds splitCount must be a number between 2 and 50',
+    )
+    expect(add({ orderType: 'split', splitCount: 2.5 }).error).to.equal(
+      'Add funds splitCount must be an integer',
+    )
+    expect(add({ orderType: 'chasingLimit', repriceSec: 1 }).error).to.match(/repriceSec must be a number between 5 and 600/)
+    expect(add({ orderType: 'chasingLimit', repriceSec: 'abc' }).error).to.match(/^Invalid "repriceSec"/)
+    expect(add({ orderType: 'split', pace: 'fast' }).error).to.match(/pace must be one of/)
+    expect(add({ orderType: 'split', sliceMode: 'limit' }).error).to.match(/"sliceMode" for add funds is "chase" or "market"/)
+    expect(add({ orderType: 'teleport' }).error).to.match(/^Invalid "orderType"/)
+    expect(add({ orderType: 7 }).error).to.match(/^Invalid "orderType"/)
+  })
+
+  it('§2.7 a parameter for another order type, or a price, is refused', () => {
+    expect(add({ orderType: 'chasingLimit', splitCount: 3 }).error).to.match(/"splitCount" is not used by "orderType": "chasingLimit"/)
+    expect(add({ orderType: 'limit', price: '1', repriceSec: 10 }).error).to.match(/"repriceSec" is not used by "orderType": "limit"/)
+    expect(add({ orderType: 'chasingLimit', price: '100' }).error).to.match(/"price" is only used by "orderType": "limit"/)
+    expect(add({ orderType: 'split', price: '100' }).error).to.match(/"price" is only used/)
+  })
+
+  it('§2.8 reduce funds takes market or limit only, as in the dashboard', () => {
+    for (const orderType of ['chasingLimit', 'split']) {
+      expect(reduce({ orderType }).error, orderType).to.match(/^Reduce funds is placed at market or as a limit order/)
+    }
+    expect(reduce({ orderType: 'market' })).to.deep.equal({})
   })
 })

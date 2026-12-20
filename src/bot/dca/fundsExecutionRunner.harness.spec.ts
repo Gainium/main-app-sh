@@ -262,6 +262,84 @@ describe('add funds — chase / split run', () => {
       expect(pending[0]).to.not.have.property('execution')
     })
 
+    // Spec 456 §4 — the public API's orderType, through the worker method
+    // `addDealFundsFromPublicApi` posts to.
+    describe('from the public API (addFundsForAllDeals)', () => {
+      const viaApi = (qty: string, execution: any) => {
+        const r = real()
+        r.bot.convertSymbol = async (s: any) => s
+        r.bot.getOpenDeals = () => [r.bot.getDeal()]
+        // The run's slices are placed by its timer (covered above); here
+        // only what the API call itself sends counts.
+        r.bot.placeEntrySlice = async () => undefined
+        return r.bot
+          .addFundsForAllDeals(
+            qty,
+            OrderSizeTypeEnum.quote,
+            undefined,
+            AddFundsTypeEnum.fixed,
+            false,
+            undefined,
+            undefined,
+            'd1',
+            execution,
+          )
+          .then(async () => {
+            await new Promise((res) => setImmediate(res))
+            return r
+          })
+      }
+
+      it('chasingLimit: one chasing run for the whole amount, no market order', async () => {
+        const { bot, sent } = await viaApi('100', { mode: 'chase', repriceSec: 15 })
+        expect(sent).to.have.length(0)
+        const st = bot.entrySplits.get('d1')
+        expect(st).to.include({ funds: true, remaining: 1 })
+        expect(st.execution).to.include({ mode: 'chase', repriceSec: 15 })
+        expect(st.sizes.slice(1)).to.deep.equal([1])
+      })
+
+      it('split: N slices that add up to the amount', async () => {
+        const { bot, sent } = await viaApi('100', {
+          mode: 'split',
+          slices: 4,
+          sliceMode: 'market',
+          sliceIntervalSec: 5,
+        })
+        expect(sent).to.have.length(0)
+        const st = bot.entrySplits.get('d1')
+        const slices = st.sizes.slice(1)
+        expect(slices).to.have.length(4)
+        expect(slices.reduce((a: number, b: number) => a + b, 0)).to.be.closeTo(1, 1e-9)
+      })
+
+      it('split below the venue minimum: one order instead of slices under the minimum', async () => {
+        // 8 USDT at 100 = 0.08 BTC; three slices would be 2.67 USDT each,
+        // under the 5 USDT minimum.
+        const { bot, sent } = await viaApi('8', { mode: 'split', slices: 3 })
+        expect(sent).to.have.length(0)
+        const st = bot.entrySplits.get('d1')
+        expect(st.sizes.slice(1)).to.deep.equal([0.08])
+        expect(st.execution.mode).to.equal('chase')
+      })
+
+      it('the run ends with the deal: the close clears it and its timer', async () => {
+        const { bot } = await viaApi('100', { mode: 'chase' })
+        expect(bot.entrySplits.get('d1').timer).to.not.equal(undefined)
+        bot.persistExecutionState = () => undefined
+        // What closeDeal runs for the deal (dcaHelper closeDeal).
+        bot.clearEntrySplit('d1')
+        expect(bot.entrySplits.has('d1')).to.equal(false)
+      })
+
+      it('no execution: the plain market order, as before', async () => {
+        const { bot, sent } = await viaApi('100', undefined)
+        expect(sent).to.have.length(1)
+        expect(sent[0].type).to.equal('MARKET')
+        expect(bot.entrySplits?.has('d1') ?? false).to.equal(false)
+      })
+    })
+
     it('refused while a run is still adding, and for an invalid execution', async () => {
       const { bot, calls, sent } = real()
       await bot.addDealFunds('b1', 'd1', req(chase))

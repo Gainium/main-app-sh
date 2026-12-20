@@ -45267,6 +45267,8 @@ function createDCABotHelper<
       limitPrice?: string,
       convert = true,
       dealId?: string,
+      /** Spec 456: a public API chasing limit / split (add funds dialog's `execution`). */
+      execution?: OrderExecution,
     ) {
       const symbol = convert ? await this.convertSymbol(_symbol, true) : _symbol
       if (_symbol && !symbol) {
@@ -45285,6 +45287,7 @@ function createDCABotHelper<
             useLimitPrice: !!limitPrice,
             limitPrice,
             type,
+            ...(execution ? { execution } : {}),
           },
           fromWebhook,
         )

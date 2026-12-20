@@ -18,6 +18,7 @@ import { openSyncStream, syncStreamMode } from './syncStream'
 import {
   parseSignalFundsPrice,
   unsupportedFundsOrderField,
+  parseFundsOrderType,
 } from '../../bot/signalFundsPrice'
 import { Types, isValidObjectId } from 'mongoose'
 import {
@@ -2743,7 +2744,9 @@ const v2API = <R extends UserSchema = UserSchema>(
    *
    * Add funds to a terminal deal
    *
-   * Body: { qty: string, asset?: OrderSizeTypeEnum, symbol?: string, type?: AddFundsTypeEnum }
+   * Body: { qty: string, asset?: OrderSizeTypeEnum, symbol?: string, type?: AddFundsTypeEnum, price?: string,
+   *   orderType?: 'market' | 'limit' | 'chasingLimit' | 'split', repriceSec?, maxChasePerc?, timeoutSec?,
+   *   splitCount?, pace?: 'iceberg' | 'twap', sliceIntervalSec?, sliceMode?: 'chase' | 'market' } (spec 456; Combo: market / no orderType)
    *
    * Response:
    * - 200: Funds added successfully
@@ -2812,6 +2815,15 @@ const v2API = <R extends UserSchema = UserSchema>(
         })
       }
 
+      // Spec 456: chasing limit / split, as in the add / reduce funds dialog.
+      const orderType = parseFundsOrderType(req.body, 'add')
+      if (orderType.error) {
+        return res.status(400).json({
+          status: StatusEnum.notok,
+          reason: orderType.error,
+        })
+      }
+
       try {
         // Fetch the terminal deal to get botId
         const deal = await dcaDealsDb.readData({
@@ -2850,6 +2862,8 @@ const v2API = <R extends UserSchema = UserSchema>(
           dealId,
           apiActor,
           funds.price,
+          undefined,
+          orderType.execution,
         )
 
         return res.status(200).json(result)
@@ -2871,7 +2885,8 @@ const v2API = <R extends UserSchema = UserSchema>(
    *
    * Reduce funds from a terminal deal
    *
-   * Body: { qty: string, asset?: OrderSizeTypeEnum, symbol?: string, type?: AddFundsTypeEnum }
+   * Body: { qty: string, asset?: OrderSizeTypeEnum, symbol?: string, type?: AddFundsTypeEnum, price?: string,
+   *   orderType?: 'market' | 'limit' } (spec 456: chasingLimit / split are add-funds only)
    *
    * Response:
    * - 200: Funds reduced successfully
@@ -2937,6 +2952,15 @@ const v2API = <R extends UserSchema = UserSchema>(
         return res.status(400).json({
           status: StatusEnum.notok,
           reason: funds.error,
+        })
+      }
+
+      // Spec 456: chasing limit / split, as in the add / reduce funds dialog.
+      const orderType = parseFundsOrderType(req.body, 'reduce')
+      if (orderType.error) {
+        return res.status(400).json({
+          status: StatusEnum.notok,
+          reason: orderType.error,
         })
       }
 
@@ -4195,7 +4219,9 @@ const v2API = <R extends UserSchema = UserSchema>(
    * Add funds to a deal (works for all deal types)
    *
    *
-   * Body: { qty: string, asset?: OrderSizeTypeEnum, symbol?: string, type?: AddFundsTypeEnum, }
+   * Body: { qty: string, asset?: OrderSizeTypeEnum, symbol?: string, type?: AddFundsTypeEnum, price?: string,
+   *   orderType?: 'market' | 'limit' | 'chasingLimit' | 'split', repriceSec?, maxChasePerc?, timeoutSec?,
+   *   splitCount?, pace?: 'iceberg' | 'twap', sliceIntervalSec?, sliceMode?: 'chase' | 'market' } (spec 456; Combo: market / no orderType)
    *
    * Response:
    * - 200: Funds added successfully
@@ -4267,6 +4293,15 @@ const v2API = <R extends UserSchema = UserSchema>(
         })
       }
 
+      // Spec 456: chasing limit / split, as in the add / reduce funds dialog.
+      const orderType = parseFundsOrderType(req.body, 'add')
+      if (orderType.error) {
+        return res.status(400).json({
+          status: StatusEnum.notok,
+          reason: orderType.error,
+        })
+      }
+
       try {
         const result = await Bot.addDealFundsFromPublicApi(
           user.id,
@@ -4278,6 +4313,8 @@ const v2API = <R extends UserSchema = UserSchema>(
           dealId,
           apiActor,
           funds.price,
+          undefined,
+          orderType.execution,
         )
 
         return res.status(200).json(result)
@@ -4363,7 +4400,8 @@ const v2API = <R extends UserSchema = UserSchema>(
    *
    * Reduce funds from a deal (works for all deal types)
    *
-   * Body: { qty: string, asset?: OrderSizeTypeEnum, symbol?: string, type?: AddFundsTypeEnum }
+   * Body: { qty: string, asset?: OrderSizeTypeEnum, symbol?: string, type?: AddFundsTypeEnum, price?: string,
+   *   orderType?: 'market' | 'limit' } (spec 456: chasingLimit / split are add-funds only)
    *
    * Response:
    * - 200: Funds reduced successfully
@@ -4432,6 +4470,15 @@ const v2API = <R extends UserSchema = UserSchema>(
         return res.status(400).json({
           status: StatusEnum.notok,
           reason: funds.error,
+        })
+      }
+
+      // Spec 456: chasing limit / split, as in the add / reduce funds dialog.
+      const orderType = parseFundsOrderType(req.body, 'reduce')
+      if (orderType.error) {
+        return res.status(400).json({
+          status: StatusEnum.notok,
+          reason: orderType.error,
         })
       }
 

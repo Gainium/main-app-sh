@@ -1,3 +1,6 @@
+import type { OrderExecution } from '../../types'
+import { fundsExecutionError } from './dca/orderExecution'
+
 /**
  * Optional `price` on an `addFunds` / `reduceFunds` webhook.
  *
@@ -87,9 +90,156 @@ export function unsupportedFundsOrderField(
 ): string | null {
   if (!body || typeof body !== 'object') return null
   for (const key of Object.keys(body)) {
+    // Spec 456: read by `parseFundsOrderType`, spelled exactly like this.
+    // Any other spelling (`order_type`, `split_count`) is still refused.
+    if (SUPPORTED_FUNDS_ORDER_KEYS.has(key)) continue
     if (UNSUPPORTED_FUNDS_ORDER_FIELDS.has(key.toLowerCase().replace(/[_-]/g, ''))) {
       return `"${key}" is not supported on add / reduce funds, so nothing was placed. Send "price" for a limit order, or leave it out for a market order.`
     }
   }
   return null
 }
+
+/**
+ * Spec 456 — `orderType` on the public add / reduce funds endpoints: the
+ * same choices as the dashboard's add / reduce funds dialog.
+ */
+export const FUNDS_ORDER_TYPES = [
+  'market',
+  'limit',
+  'chasingLimit',
+  'split',
+] as const
+export type FundsOrderType = (typeof FUNDS_ORDER_TYPES)[number]
+
+/** Chasing limit fields, also the per-slice chase of a split. */
+const CHASE_PARAMS = ['repriceSec', 'maxChasePerc', 'timeoutSec'] as const
+/** Split-only fields. `splitCount` is the execution's `slices`. */
+const SPLIT_PARAMS = [
+  'splitCount',
+  'pace',
+  'sliceIntervalSec',
+  'sliceMode',
+] as const
+
+const SUPPORTED_FUNDS_ORDER_KEYS = new Set<string>([
+  'orderType',
+  ...CHASE_PARAMS,
+  ...SPLIT_PARAMS,
+])
+
+type FundsOrderTypeResult =
+  | { execution?: OrderExecution; error?: undefined }
+  | { execution?: undefined; error: string }
+
+const present = (v: unknown) => v !== undefined && v !== null
+
+/**
+ * Read `orderType` and its parameters from an add / reduce funds body into the
+ * `execution` the dashboard's dialog sends, checked by the same
+ * `fundsExecutionError` the GraphQL mutation uses.
+ *
+ * No `orderType` (or `market` / `limit`): no execution — the call places a
+ * market order, or a limit at `price`, exactly as before. `limit` needs
+ * `price`; `market`, `chasingLimit` and `split` refuse one (a chase follows
+ * the book, a market order has no price). A parameter for a type that was not
+ * asked for is refused rather than ignored. Reduce funds is placed at market
+ * or as a limit, as in the dashboard, so `chasingLimit` / `split` are refused
+ * there. Combo deals are refused by the caller, which knows the deal.
+ */
+export function parseFundsOrderType(
+  body: Record<string, unknown> | undefined,
+  kind: 'add' | 'reduce',
+): FundsOrderTypeResult {
+  const b = body ?? {}
+  const raw = b.orderType
+  const hasPrice = present(b.price)
+  const chaseKeys = CHASE_PARAMS.filter((k) => present(b[k]))
+  const splitKeys = SPLIT_PARAMS.filter((k) => present(b[k]))
+  if (!present(raw)) {
+    // Unchanged from before spec 456: `splitCount` was already refused; the
+    // other parameters were ignored and still are, so a call that sends no
+    // order type places exactly the order it placed before.
+    if (splitKeys.includes('splitCount')) {
+      return {
+        error: '"splitCount" needs "orderType": "split", so nothing was placed.',
+      }
+    }
+    return {}
+  }
+  const type = FUNDS_ORDER_TYPES.find(
+    (t) => typeof raw === 'string' && t.toLowerCase() === raw.trim().toLowerCase(),
+  )
+  if (!type) {
+    return {
+      error: `Invalid "orderType": ${JSON.stringify(raw)}. Expected one of ${FUNDS_ORDER_TYPES.join(', ')}.`,
+    }
+  }
+  const extra =
+    type === 'split'
+      ? []
+      : type === 'chasingLimit'
+        ? splitKeys
+        : [...chaseKeys, ...splitKeys]
+  if (extra.length) {
+    return {
+      error: `"${extra[0]}" is not used by "orderType": "${type}", so nothing was placed.`,
+    }
+  }
+  if (type === 'limit') {
+    return hasPrice
+      ? {}
+      : { error: '"orderType": "limit" needs a "price".' }
+  }
+  if (hasPrice) {
+    return {
+      error: `"price" is only used by "orderType": "limit"; a ${type === 'market' ? 'market order fills at the current price' : `${type} order follows the order book`}. Nothing was placed.`,
+    }
+  }
+  if (type === 'market') {
+    return {}
+  }
+  if (kind === 'reduce') {
+    return {
+      error:
+        'Reduce funds is placed at market or as a limit order; "chasingLimit" and "split" are for add funds.',
+    }
+  }
+  const execution: Record<string, unknown> = {
+    mode: type === 'split' ? 'split' : 'chase',
+  }
+  for (const k of [...chaseKeys, ...splitKeys]) {
+    const v = b[k]
+    const key = k === 'splitCount' ? 'slices' : k
+    if (k === 'pace' || k === 'sliceMode') {
+      execution[key] = v
+      continue
+    }
+    const n = typeof v === 'number' ? v : typeof v === 'string' && v.trim() !== '' ? Number(v) : NaN
+    if (!Number.isFinite(n)) {
+      return {
+        error: `Invalid "${k}": ${JSON.stringify(v)}. Expected a number.`,
+      }
+    }
+    execution[key] = n
+  }
+  // The slice runner chases or goes at market for a manual add; it has no
+  // price level to rest a `limit` slice at.
+  if (execution.sliceMode === 'limit') {
+    return {
+      error: '"sliceMode" for add funds is "chase" or "market".',
+    }
+  }
+  const invalid = fundsExecutionError(execution, false)
+  if (invalid) {
+    return {
+      error: invalid
+        .replace(/\bslices\b/g, 'splitCount')
+        .replace(/^Add funds execution /, 'Add funds '),
+    }
+  }
+  return { execution: execution as unknown as OrderExecution }
+}
+
+export const fundsOrderTypeComboReason =
+  'Chasing limit and split orders are not supported for Combo deals. Send it without "orderType" to use a market order'
