@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.157.1] - 2026-12-20
+
+### Fixed
+
+- Futures combo orders meet the exchange's minimum value at their own price, and grid orders raised to the minimum are whole lots
+- Split take profits and stop losses on futures close the whole position: the last target takes the lot that rounding used to leave open
+- Spot split targets never try to sell more than the deal still holds when the rest is under the exchange minimum
+
 ## [1.157.0] - 2026-12-20
 
 ### Changed
