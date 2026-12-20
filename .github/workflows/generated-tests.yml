@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       seed:
-        description: Seed (default: the date)
+        description: 'Seed (default: the date)'
         required: false
       cases:
         description: Cases per generated test
