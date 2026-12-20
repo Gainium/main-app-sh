@@ -8,7 +8,10 @@ process.env.NODE_ENV = 'testing'
  */
 import { describe, it } from 'mocha'
 import { expect } from 'chai'
-import { parseSignalFundsPrice } from './signalFundsPrice'
+import {
+  parseSignalFundsPrice,
+  unsupportedFundsOrderField,
+} from './signalFundsPrice'
 
 describe('parseSignalFundsPrice', () => {
   it('no price → market order, no symbol needed', () => {
@@ -45,5 +48,48 @@ describe('parseSignalFundsPrice', () => {
       expect(r.error, JSON.stringify(price)).to.match(/^Invalid "price"/)
       expect(r.price).to.equal(undefined)
     }
+  })
+})
+
+// Spec 455 — public API add / reduce funds refuse order-intent fields they
+// would otherwise ignore (and fill at market).
+describe('unsupportedFundsOrderField', () => {
+  it('§2.1 refuses the order-type / limit fields a caller sends meaning a limit', () => {
+    for (const key of [
+      'orderType',
+      'startOrderType',
+      'useLimitPrice',
+      'baseOrderPrice',
+      'limitPrice',
+      'order_type',
+      'LIMIT-PRICE',
+      'chasingLimit',
+      'splitCount',
+    ]) {
+      const r = unsupportedFundsOrderField({ qty: '10', [key]: 'LIMIT' })
+      expect(r, key).to.be.a('string')
+      expect(r).to.contain(`"${key}"`)
+      expect(r).to.contain('nothing was placed')
+    }
+  })
+
+  it('§2.2 accepts the supported body, with or without price', () => {
+    expect(
+      unsupportedFundsOrderField({
+        qty: '10',
+        type: 'fixed',
+        asset: 'quote',
+        symbol: 'BTC_USDT',
+        price: '60000',
+      }),
+    ).to.equal(null)
+    expect(unsupportedFundsOrderField({ qty: '10' })).to.equal(null)
+    expect(unsupportedFundsOrderField(undefined)).to.equal(null)
+  })
+
+  it('§2.3 keeps ignoring harmless extra keys (no breaking change)', () => {
+    expect(
+      unsupportedFundsOrderField({ qty: '10', dealId: 'x', note: 'hi' }),
+    ).to.equal(null)
   })
 })

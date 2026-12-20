@@ -15,7 +15,10 @@ import type { Request, Response } from 'express'
 import type { ChangeTrailActor } from '../../../types'
 import { fillProfitToday } from '../../bot/profitToday'
 import { openSyncStream, syncStreamMode } from './syncStream'
-import { parseSignalFundsPrice } from '../../bot/signalFundsPrice'
+import {
+  parseSignalFundsPrice,
+  unsupportedFundsOrderField,
+} from '../../bot/signalFundsPrice'
 import { Types, isValidObjectId } from 'mongoose'
 import {
   StatusEnum,
@@ -2793,6 +2796,14 @@ const v2API = <R extends UserSchema = UserSchema>(
         })
       }
 
+      const unsupportedField = unsupportedFundsOrderField(req.body)
+      if (unsupportedField) {
+        return res.status(400).json({
+          status: StatusEnum.notok,
+          reason: unsupportedField,
+        })
+      }
+
       const funds = parseSignalFundsPrice({ price })
       if (funds.error) {
         return res.status(400).json({
@@ -2910,6 +2921,14 @@ const v2API = <R extends UserSchema = UserSchema>(
         return res.status(400).json({
           status: StatusEnum.notok,
           reason: 'Invalid parameters',
+        })
+      }
+
+      const unsupportedField = unsupportedFundsOrderField(req.body)
+      if (unsupportedField) {
+        return res.status(400).json({
+          status: StatusEnum.notok,
+          reason: unsupportedField,
         })
       }
 
@@ -4232,6 +4251,14 @@ const v2API = <R extends UserSchema = UserSchema>(
         })
       }
 
+      const unsupportedField = unsupportedFundsOrderField(req.body)
+      if (unsupportedField) {
+        return res.status(400).json({
+          status: StatusEnum.notok,
+          reason: unsupportedField,
+        })
+      }
+
       const funds = parseSignalFundsPrice({ price })
       if (funds.error) {
         return res.status(400).json({
@@ -4389,6 +4416,14 @@ const v2API = <R extends UserSchema = UserSchema>(
         return res.status(400).json({
           status: StatusEnum.notok,
           reason: 'Invalid parameters',
+        })
+      }
+
+      const unsupportedField = unsupportedFundsOrderField(req.body)
+      if (unsupportedField) {
+        return res.status(400).json({
+          status: StatusEnum.notok,
+          reason: unsupportedField,
         })
       }
 

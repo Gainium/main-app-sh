@@ -46,3 +46,50 @@ export function parseSignalFundsPrice(
 
 export const signalFundsPriceNeedsSymbolReason =
   'A "price" on a bot with more than one pair needs a "symbol" to say which pair it is for.'
+
+/**
+ * Body fields that say "place this as a limit / chase / split order" in some
+ * other API's words (or the create-deal API's), which add / reduce funds does
+ * not read. Ignoring them fills at MARKET — the exact opposite of what the
+ * caller meant — so the public add / reduce funds endpoints refuse them
+ * instead. Compared after lower-casing and dropping `_` / `-`, so
+ * `limit_price` and `order-type` are caught too.
+ *
+ * Only order-intent fields are refused: any other extra key keeps being
+ * ignored as before, so integrations that send harmless extras do not break.
+ */
+const UNSUPPORTED_FUNDS_ORDER_FIELDS = new Set([
+  'ordertype',
+  'startordertype',
+  'uselimitprice',
+  'uselimit',
+  'limit',
+  'limitprice',
+  'baseorderprice',
+  'triggerprice',
+  'stopprice',
+  'chasing',
+  'chasinglimit',
+  'usechasing',
+  'split',
+  'splitcount',
+  'splitorders',
+  'pricefrom',
+  'priceto',
+])
+
+/**
+ * The refusal reason for the first order-intent field in an add / reduce
+ * funds body, or `null` when there is none.
+ */
+export function unsupportedFundsOrderField(
+  body: Record<string, unknown> | undefined,
+): string | null {
+  if (!body || typeof body !== 'object') return null
+  for (const key of Object.keys(body)) {
+    if (UNSUPPORTED_FUNDS_ORDER_FIELDS.has(key.toLowerCase().replace(/[_-]/g, ''))) {
+      return `"${key}" is not supported on add / reduce funds, so nothing was placed. Send "price" for a limit order, or leave it out for a market order.`
+    }
+  }
+  return null
+}
