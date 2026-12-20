@@ -418,7 +418,7 @@ const closeOrders = async (
  * Close a deal the way the engine does: build the orders, fill the nearest
  * one, rebuild the rest, until nothing is left to place.
  *
- * `rule` picks what is judged, so a known gap can be pinned on its own:
+ * `rule` picks what is judged:
  * - `orders`: every close order is valid and the ladder closes what it should;
  * - `tiny`: a spot position too small to close never trades more than it has;
  * - `cover`: the orders first placed cover a whole futures position.
@@ -437,6 +437,18 @@ const closeProblems = async (
   for (let round = 0; ; round++) {
     const at = `round ${round + 1}`
     const { orders, entry, held, goesOn, errors } = await closeOrders(c, closes)
+    if (
+      rule === 'tiny' &&
+      goesOn &&
+      round > 0 &&
+      c.long &&
+      !c.futures &&
+      held - entry * c.fee < m.step * (1 - 1e-9)
+    ) {
+      // Less than a lot once the entry fee is paid: nothing can be sold, so
+      // the deal is finished and must not wait for its next target.
+      return [`${at}: ${held} held cannot be sold, yet the deal stays open`]
+    }
     if (!goesOn) {
       // The engine closes the deal here and sells what is left over, as long
       // as that is more than the venue's minimum quantity.
@@ -463,9 +475,11 @@ const closeProblems = async (
     if (!closable) {
       // Too small to close normally. It may be refused or wait for a better
       // price, but must still not trade more than the deal has.
+      // A short also owes the base its buys lose to the fee.
+      const owed = entry / (1 - c.fee) - (entry - held) + m.step
       return rule === 'tiny' &&
         !c.futures &&
-        sum.gt((c.long ? held : funded) * (1 + 1e-9))
+        sum.gt((c.long ? held : Math.max(funded, owed)) * (1 + 1e-9))
         ? [`${at}: too small to close, yet closes ${sum} of ${held}`]
         : []
     }
@@ -601,19 +615,14 @@ describe('DCA order math rules over generated cases', () => {
     await checkRules(closeRun('orders'))
   })
 
-  // Known gaps. Skipped so they do not block a release; drop the `.skip` with
-  // the change that closes each one.
-
-  // Each target's share is rounded down to a lot and the last target does not
-  // take what is left, so one lot can stay open when the deal ends.
-  it.skip('take profit: split targets cover the whole futures position', async function () {
+  // Rounding each target down to a lot must not leave a lot without an order.
+  it('take profit: split targets cover the whole futures position', async function () {
     this.timeout(0)
     await checkRules(closeRun('cover'))
   })
 
-  // A target under the venue's minimum value is raised to it without looking at
-  // what the deal still holds.
-  it.skip('take profit: a spot remainder under the minimum is never oversold', async function () {
+  // Raising an order to the venue's minimum stops at what the deal still holds.
+  it('take profit: a spot remainder under the minimum is never oversold', async function () {
     this.timeout(0)
     await checkRules(closeRun('tiny'))
   })

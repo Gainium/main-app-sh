@@ -291,6 +291,7 @@ import {
 import { paperExchanges } from '../exchange/paper/utils'
 import type { InitialGrid } from './helper'
 import { gridLevelMinimum, type GridSizingReport } from './gridBudgetGuard'
+import { ceilToStep } from './combo/gridVenueMinimum'
 import { updateUserSteps } from '../utils/user'
 import { QueryFilter, Types } from 'mongoose'
 import { removePaperFormExchangeName } from '../exchange/helpers'
@@ -15829,11 +15830,10 @@ class MainBot<T extends IMainBot> {
               newClientOrderId: this.getOrderId(`GRID-RO`),
             }
             if (grid.qty * grid.price < symbol.quoteAsset.minAmount) {
-              grid.qty = this.math.round(
+              // Whole lots, not the lot's decimals: a lot can be 10 or 100.
+              grid.qty = ceilToStep(
                 symbol.quoteAsset.minAmount / grid.price,
-                await this.baseAssetPrecision(pair),
-                false,
-                true,
+                symbol.baseAsset.step,
               )
             }
             if (grid.qty < symbol.baseAsset.minAmount) {
@@ -16015,11 +16015,10 @@ class MainBot<T extends IMainBot> {
               newClientOrderId: this.getOrderId(`GRID-RO`),
             }
             if (grid.qty * grid.price < symbol.quoteAsset.minAmount) {
-              grid.qty = this.math.round(
+              // Whole lots, not the lot's decimals: a lot can be 10 or 100.
+              grid.qty = ceilToStep(
                 symbol.quoteAsset.minAmount / grid.price,
-                await this.baseAssetPrecision(pair),
-                false,
-                true,
+                symbol.baseAsset.step,
               )
             }
             if (grid.qty < symbol.baseAsset.minAmount) {

@@ -157,6 +157,7 @@ import type { NettedFeeRow } from './combo/gridFeeNetted'
 import {
   dealFreeFunds,
   fitLevelsToVenueMinimum,
+  venueMinimumQty,
   venueMinimumRefusalMessage,
 } from './combo/gridVenueMinimum'
 import { RetryBackoff } from './retryBackoff'
@@ -7996,7 +7997,7 @@ function createComboBotHelper<
                 gridType: 'arithmetic',
                 levels,
               })) ?? []
-            const minigridBudget =
+            let minigridBudget =
               (this.coinm ? qty : qty * price) *
               (settings.futures ? 1 : !long ? 2 - feeFactor : 1)
             const isActiveMinigrid =
@@ -8005,7 +8006,7 @@ function createComboBotHelper<
                 typeof comboActiveMinigrids !== 'undefined' &&
                 i <= +comboActiveMinigrids
               ) && !(deal?.ignoreLevels ?? []).includes(i + 1)
-            const grids =
+            const buildGrids = async () =>
               (await this.generateGridsOnPrice(
                 {
                   pair,
@@ -8042,10 +8043,34 @@ function createComboBotHelper<
                       : ('quote' as const),
                 },
                 !this.isLong,
-                this.data.settings.newBalance,
+                this.data?.settings.newBalance,
                 this.feeOrder,
                 deal?.tags?.includes('newSell'),
               )) ?? []
+            let grids = await buildGrids()
+            // On futures the order takes the size of its grid, and the venue
+            // minimum was met at the grid's prices. The order itself rests
+            // further out, where the same size can be worth less than the
+            // minimum: pay for the lots that clear it there too.
+            if (this.futures && !this.coinm) {
+              const needed = venueMinimumQty(price, {
+                minQty: symbol.baseAsset.minAmount,
+                minNotional: symbol.quoteAsset.minAmount,
+                step: +symbol.baseAsset.step,
+              })
+              const held = () => grids.reduce((acc, g) => acc + g.qty, 0)
+              // The budget rounds down to whole lots, so it can take one more.
+              for (let lots = 0; lots < 3 && grids.length; lots++) {
+                if (held() >= needed * (1 - 1e-9)) {
+                  break
+                }
+                const gridPrice =
+                  grids.reduce((acc, g) => acc + g.price, 0) / grids.length
+                minigridBudget =
+                  (needed + lots * +symbol.baseAsset.step) * gridPrice
+                grids = await buildGrids()
+              }
+            }
             const useBase =
               (!deal && this.data.settings.newBalance) || deal?.newBalance
                 ? long

@@ -422,7 +422,8 @@ describe('getTPOrder ladder zero-price refusal (spec 037, issue #731 re-fix)', (
     expect(tps).to.have.length(2)
     expect(tps[0].qty).to.equal(25514)
     expect(tps[0].price).to.equal(0.002599)
-    expect(tps[1].qty).to.equal(25514)
+    // The last target takes the lot that halving an odd size leaves over.
+    expect(tps[1].qty).to.equal(25515)
     expect(tps[1].price).to.equal(0.002638)
     expect(errors).to.have.length(0)
   })
@@ -440,7 +441,8 @@ describe('getTPOrder ladder zero-price refusal (spec 037, issue #731 re-fix)', (
     expect(tps).to.have.length(2)
     expect(tps[0].qty).to.equal(25514)
     expect(tps[0].price).to.equal(0.002484)
-    expect(tps[1].qty).to.equal(25514)
+    // The last target takes the lot that halving an odd size leaves over.
+    expect(tps[1].qty).to.equal(25515)
     expect(tps[1].price).to.equal(0.002407)
     expect(errors).to.have.length(0)
   })

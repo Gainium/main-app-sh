@@ -399,6 +399,7 @@ import {
   isUnattributedUnfilledTpCancel,
 } from './dca/canceledTpRestore'
 import { foldUnderMinimumTpOrders } from './dca/multiTpMinValueFold'
+import { settleTargetSlice, targetsCloseAll } from './dca/multiTargetSlice'
 import {
   dealsClosedByLiquidation,
   liquidationCopyClientOrderId,
@@ -27070,6 +27071,9 @@ function createDCABotHelper<
       // `prepareTpOrder` sets it; a resting take profit and a close by limit
       // never do.
       marketClose = false,
+      // The size the deal's books leave to close, before any venue minimum
+      // raises it. Only `remainingCloseQty` asks for it; nothing sends it.
+      sizeOnly = false,
     ) {
       if (this.data) {
         const ed = await this.getExchangeInfo(_symbol)
@@ -27870,14 +27874,22 @@ function createDCABotHelper<
             dcaCarryInOrder = Math.min(shortCloseCarry, added * (1 - maxFee))
           }
         }
-        if (tpOrder.qty < symbol.baseAsset.minAmount && !this.futures) {
+        if (sizeOnly) {
+          // `remainingCloseQty` asks what the deal's own books leave to close.
+          // Raised to a venue minimum below, that answer would say a fully
+          // closed deal still has something to sell.
+          return [tpOrder]
+        }
+        const raisedToMinQty =
+          tpOrder.qty < symbol.baseAsset.minAmount && !this.futures
+        if (raisedToMinQty) {
           tpOrder.qty = symbol.baseAsset.minAmount
         }
-        if (
+        const underMinQuote =
           tpOrder.price * tpOrder.qty < symbol.quoteAsset.minAmount &&
           !this.futures &&
           !settings.useFixedTPPrices
-        ) {
+        if (underMinQuote || raisedToMinQty) {
           // Spec `035` §4.3 (#731). Both sides meet the venue's notional floor
           // by moving QUANTITY first. The long branch used to move PRICE
           // instead — `ceil(minAmount / qty)` — which is the wrong free
@@ -27978,7 +27990,7 @@ function createDCABotHelper<
             // the signed value — they are correct either way — but a holding
             // cannot be negative, so only the reading is clamped.
             const line =
-              `Close order is below the exchange minimum. Deal ${dealId || '(new)'} qty ${Math.max(heldQty, 0)} at price ${tpOrder.price} is under ${symbol.quoteAsset.minAmount} ${symbol.quoteAsset.name ?? ''}`.trim()
+              `Close order is below the exchange minimum. Deal ${dealId || '(new)'} qty ${Math.max(heldQty, 0)} at price ${tpOrder.price} is under ${underMinQuote ? `${symbol.quoteAsset.minAmount} ${symbol.quoteAsset.name ?? ''}` : `${symbol.baseAsset.minAmount} ${symbol.baseAsset.name ?? ''}`}`.trim()
             if (!dealId) {
               this.handleDebug(line)
               return [] as Grid[]
@@ -28028,10 +28040,32 @@ function createDCABotHelper<
             this.handleErrors(line, 'getTPOrder', '', false, true, true)
             return [] as Grid[]
           }
-          if (!Number.isFinite(qtyForFloor) || qtyForFloor <= 0) {
+          // Spec `309` §4.2, `043` §4.2: the most this deal can close out of its
+          // own position, or out of what its own sells raised.
+          const fundedQty = this.isLong
+            ? 0
+            : this.math.round(
+                (Math.max(heldQty, 0) * avgPrice * (1 - maxFee)) /
+                  tpOrder.price,
+                precision,
+                true,
+              )
+          const closeCap = Math.max(
+            heldQty,
+            Number.isFinite(fundedQty) ? fundedQty : 0,
+          )
+          if (raisedToMinQty && dealId && tpOrder.qty > closeCap) {
             return await refuseBelowMinimum()
           }
-          if (this.isLong && qtyForFloor > heldQty) {
+          if (
+            underMinQuote &&
+            (!Number.isFinite(qtyForFloor) || qtyForFloor <= 0)
+          ) {
+            return await refuseBelowMinimum()
+          }
+          if (!underMinQuote) {
+            // Only the minimum quantity raised it, and the deal holds that much.
+          } else if (this.isLong && qtyForFloor > heldQty) {
             // Spec `043` §4.2 (#755). The held quantity cannot reach the floor
             // at this price, so the only remaining free variable is price —
             // and `minAmount / heldQty` is not an invented number, it is the
@@ -28084,20 +28118,8 @@ function createDCABotHelper<
             // the worst fee, as `qtyNew` above sizes them — buy at this price.
             // Past it no close within the deal's own funds clears the venue
             // minimum, so it is refused and reported like the long side's.
-            if (!this.isLong) {
-              const fundedQty = this.math.round(
-                (Math.max(heldQty, 0) * avgPrice * (1 - maxFee)) /
-                  tpOrder.price,
-                precision,
-                true,
-              )
-              const shortCap = Math.max(
-                heldQty,
-                Number.isFinite(fundedQty) ? fundedQty : 0,
-              )
-              if (qtyForFloor > shortCap) {
-                return await refuseBelowMinimum()
-              }
+            if (!this.isLong && qtyForFloor > closeCap) {
+              return await refuseBelowMinimum()
             }
             tpOrder.qty = qtyForFloor
           }
@@ -28175,6 +28197,8 @@ function createDCABotHelper<
         if (!sl && settings.useMultiTp) {
           let restQty = tpOrder.qty
           let end = false
+          let previous: Grid | undefined
+          const closesAll = targetsCloseAll(settings.multiTp ?? [])
           // Spec `037` §4.1 (#731). Set when any level's price cannot be
           // derived; the whole ladder is then refused below. Refusing the call
           // rather than dropping the level is deliberate — a ladder missing a
@@ -28192,7 +28216,7 @@ function createDCABotHelper<
                 !((deal?.tpSlTargetFilled ?? []) as string[]).includes(tp.uuid),
             )
             .sort((a, b) => +a.target - +b.target)
-            .map((tp) => {
+            .map((tp, index, pending) => {
               if (end || deal?.tpSlTargetFilled?.includes(tp.uuid)) {
                 return null
               }
@@ -28291,25 +28315,42 @@ function createDCABotHelper<
                   false,
                 )
               }
-              restQty -= qty
-              if (
-                restQty < symbol.baseAsset.minAmount ||
-                restQty * price < symbol.quoteAsset.minAmount ||
-                restQty < 0
-              ) {
-                end = true
-                qty =
-                  restQty > 0 && restQty > symbol.baseAsset.step
-                    ? this.math.round(qty + restQty, precision, true)
-                    : qty
+              const slice = settleTargetSlice({
+                qty,
+                restQty,
+                price,
+                minQty: symbol.baseAsset.minAmount,
+                minQuote: symbol.quoteAsset.minAmount,
+                step: +symbol.baseAsset.step,
+                last: closesAll && index === pending.length - 1,
+              })
+              restQty = slice.restQty
+              end = slice.end
+              // A futures close is reduce-only: the venue cuts it to the
+              // position, so a raised one is left to it.
+              if (slice.fits || previous || !this.futures) {
+                qty = this.math.round(slice.qty, precision)
               }
-              return {
+              if (!slice.fits) {
+                // The minimum asks for more than is left: the target before
+                // takes the rest. With none before, the position cannot be split and
+                // closes whole, at a price its value is accepted at.
+                if (previous) {
+                  previous.qty = this.math.round(previous.qty + qty, precision)
+                  return null
+                }
+                if (!this.futures) {
+                  price = Math.max(price, tpOrder.price)
+                }
+              }
+              previous = {
                 ...tpOrder,
                 qty,
                 price,
                 newClientOrderId: this.getOrderId(`D-MTP`),
                 tpSlTarget: tp.uuid,
               }
+              return previous
             })
             .forEach((o) => {
               if (o) {
@@ -28341,7 +28382,9 @@ function createDCABotHelper<
                 this.hedge,
                 symbol.quoteAsset.minAmount,
               ),
-              (qty) => this.math.round(qty, precision, true),
+              // Whole lots already; rounding down would turn the float noise
+              // of a sum into a lost lot.
+              (qty) => this.math.round(qty, precision),
             )
           }
         }
@@ -28352,6 +28395,8 @@ function createDCABotHelper<
         ) {
           let restQty = tpOrder.qty
           let end = false
+          let previous: Grid | undefined
+          const closesAll = targetsCloseAll(settings.multiSl ?? [])
           // Spec `037` §4.1 (#731) — see the take-profit ladder above.
           let ladderPriceUnusable = false
           tpOrders = []
@@ -28366,7 +28411,7 @@ function createDCABotHelper<
                 !((deal?.tpSlTargetFilled ?? []) as string[]).includes(tp.uuid),
             )
             .sort((a, b) => +b.target - +a.target)
-            .map((tp) => {
+            .map((tp, index, pending) => {
               if (end || deal?.tpSlTargetFilled?.includes(tp.uuid)) {
                 return null
               }
@@ -28450,20 +28495,31 @@ function createDCABotHelper<
                   false,
                 )
               }
-              restQty -= qty
-              if (
-                restQty < symbol.baseAsset.minAmount ||
-                restQty * price < symbol.quoteAsset.minAmount ||
-                restQty < 0
-              ) {
-                end = true
-                qty =
-                  restQty > 0 && restQty > symbol.baseAsset.step
-                    ? this.math.round(qty + restQty, precision, true)
-                    : qty
+              const slice = settleTargetSlice({
+                qty,
+                restQty,
+                price,
+                minQty: symbol.baseAsset.minAmount,
+                minQuote: symbol.quoteAsset.minAmount,
+                step: +symbol.baseAsset.step,
+                last: closesAll && index === pending.length - 1,
+              })
+              restQty = slice.restQty
+              end = slice.end
+              // A futures close is reduce-only: the venue cuts it to the
+              // position, so a raised one is left to it.
+              if (slice.fits || previous || !this.futures) {
+                qty = this.math.round(slice.qty, precision)
               }
-
-              return {
+              if (!slice.fits) {
+                // The minimum asks for more than is left: the target before
+                // takes the rest.
+                if (previous) {
+                  previous.qty = this.math.round(previous.qty + qty, precision)
+                  return null
+                }
+              }
+              previous = {
                 ...tpOrder,
                 qty,
                 price,
@@ -28471,6 +28527,7 @@ function createDCABotHelper<
                 tpSlTarget: tp.uuid,
                 sl,
               }
+              return previous
             })
             .forEach((o) => {
               if (o) {
@@ -31463,6 +31520,12 @@ function createDCABotHelper<
         deal.deal.initialPrice,
         dealId,
         deal.deal,
+        true,
+        false,
+        undefined,
+        false,
+        undefined,
+        false,
         true,
       )
       const qty = aggregate?.[0]?.qty

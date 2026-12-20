@@ -27,6 +27,7 @@ import {
 } from '../orderMathRules.harness'
 
 let Combo: any
+let TestBot: any
 
 type ComboCase = {
   market: Market
@@ -80,16 +81,18 @@ const SIMPLE_MARKET: Market = {
 
 const DEAL_ID = 'order-math-rules-deal'
 
-const makeBot = (c: ComboCase, settings: any) => {
-  const grids: any[][] = []
-  // A deal as the engine creates it today.
-  const deal: any = {
-    _id: DEAL_ID,
-    flags: [DCADealFlags.futuresPrecision, DCADealFlags.feeByAsset],
-    tags: ['newSell'],
-    newBalance: true,
-    settings: { ...settings, updatedComboAdjustments: true },
-  }
+const gridKey = (budget: number, price: number) => `${budget} at ${price}`
+
+/** What the bot under test reads. One case runs at a time. */
+let current: {
+  c: ComboCase
+  settings: any
+  grids: Map<string, any[]>
+  deal: any
+}
+
+// Built once: a class per case would never be freed.
+const buildTestBot = () => {
   const main = MainBot.prototype as any
   class TestBot extends Combo {
     math = new MathHelper()
@@ -105,16 +108,16 @@ const makeBot = (c: ComboCase, settings: any) => {
     data: any = {
       _id: '000000000000000000000001',
       userId: '000000000000000000000002',
-      exchange: c.futures
+      exchange: current.c.futures
         ? ExchangeEnum.paperBinanceUsdm
         : ExchangeEnum.paperBinance,
       paperContext: true,
       created: new Date('2026-06-01'),
       flags: [],
-      settings: { ...settings, newBalance: true },
+      settings: { ...current.settings, newBalance: true },
     }
     get futures() {
-      return c.futures
+      return current.c.futures
     }
     get coinm() {
       return false
@@ -127,7 +130,11 @@ const makeBot = (c: ComboCase, settings: any) => {
     }
     async generateGridsOnPrice(...a: any[]) {
       const built = await main.generateGridsOnPrice.apply(this, a)
-      grids.push(built ?? [])
+      const { _budget, lowPrice, topPrice } = a[0]
+      current.grids.set(
+        gridKey(_budget, current.c.long ? lowPrice : topPrice),
+        built ?? [],
+      )
       return built
     }
     getSellBuyCount(...a: any[]) {
@@ -140,22 +147,22 @@ const makeBot = (c: ComboCase, settings: any) => {
       return main.baseAssetPrecision.call(this, s)
     }
     async getAggregatedSettings() {
-      return settings
+      return current.settings
     }
     async getExchangeInfo() {
-      return exchangeInfo(c.market)
+      return exchangeInfo(current.c.market)
     }
     async getUserFee() {
-      return { maker: c.fee, taker: c.fee }
+      return { maker: current.c.fee, taker: current.c.fee }
     }
     async getLatestPrice() {
-      return c.market.price
+      return current.c.market.price
     }
     async getUsdRate() {
       return 1
     }
     getDeal(id?: string) {
-      return id === DEAL_ID ? { deal } : undefined
+      return id === DEAL_ID ? { deal: current.deal } : undefined
     }
     getOrderId(prefix: string) {
       return prefix
@@ -171,16 +178,25 @@ const makeBot = (c: ComboCase, settings: any) => {
     }
     endMethod() {}
   }
-  const bot: any = new (TestBot as any)()
+  return TestBot as any
+}
+
+const makeBot = (c: ComboCase, settings: any) => {
+  /** by budget and price: a level's grid can be built more than once */
+  const grids = new Map<string, any[]>()
+  // A deal as the engine creates it today.
+  const deal: any = {
+    _id: DEAL_ID,
+    flags: [DCADealFlags.futuresPrecision, DCADealFlags.feeByAsset],
+    tags: ['newSell'],
+    newBalance: true,
+    settings: { ...settings, updatedComboAdjustments: true },
+  }
+  current = { c, settings, grids, deal }
+  const bot: any = new TestBot()
   bot.isLong = c.long
   return { bot, grids, deal }
 }
-
-/** Known gaps in futures combo sizing, each pinned by its own skipped test. */
-const isLotGap = (c: ComboCase, p: string) =>
-  c.futures && c.market.step > 1 && p.includes(' is off the ')
-const isValueGap = (c: ComboCase, p: string) =>
-  c.futures && /^DCA order \d+: value .* minimum$/.test(p)
 
 const problems = async (c: ComboCase) => {
   const { market: m } = c
@@ -271,7 +287,7 @@ const problems = async (c: ComboCase) => {
   if (!order) {
     return [...out, 'no base order']
   }
-  const baseGrid = base.grids[base.grids.length - 1] ?? []
+  const baseGrid = base.grids.get(gridKey(order.minigridBudget, m.price)) ?? []
   out.push(
     ...orderProblems({ qty: +order.origQty, price: m.price }, m, 'base order'),
   )
@@ -311,11 +327,11 @@ const problems = async (c: ComboCase) => {
     }
     const divisor =
       c.sizeType === 'base' ? 1 : c.sizeType === 'usd' ? m.price : o.price
-    checkGrid(ladder.grids[i] ?? [], label)
+    checkGrid(ladder.grids.get(gridKey(o.minigridBudget, o.price)) ?? [], label)
     checkSize(
       o.qty,
       (size * c.volumeScale ** i) / divisor,
-      ladder.grids[i] ?? [],
+      ladder.grids.get(gridKey(o.minigridBudget, o.price)) ?? [],
       (m.price * (c.step / 100) * c.stepScale ** i) / o.price,
       +(o.minigridBudget ?? 0),
       label,
@@ -335,12 +351,12 @@ describe('combo order math rules over generated cases', () => {
     // One ts-node compile of the combo mixin over the bot base.
     this.timeout(240000)
     Combo = createRequire(__filename)('../comboHelper').default()
+    TestBot = buildTestBot()
   })
 
-  const run = (only: (c: ComboCase, problem: string) => boolean) => ({
+  const run = {
     draw,
-    problems: async (c: ComboCase) =>
-      (await problems(c)).filter((p) => only(c, p)),
+    problems,
     cases: 2000,
     simpler: {
       market: [SIMPLE_MARKET],
@@ -356,19 +372,14 @@ describe('combo order math rules over generated cases', () => {
       volumeScale: [1],
       gridLevel: [1, 2, 5],
     } as Simpler<ComboCase>,
-  })
+  }
 
   it('base order, DCA orders and mini-grids are valid and the size asked for', async function () {
     this.timeout(0)
-    await checkRules(run((c, p) => !isLotGap(c, p) && !isValueGap(c, p)))
+    await checkRules(run)
   })
 
-  // Known gaps. Skipped so they do not block a release; drop the `.skip` with
-  // the change that closes each one.
-
-  // A grid order raised to the venue's minimum value is rounded to the lot's
-  // decimals, not to the lot: with a lot of 10 or 100 it lands between lots.
-  /** Where both gaps live: a lot over 1 and grid orders near the minimum. */
+  /** A lot over 1 and grid orders near the venue minimum: rare in the draw. */
   const drawCoarse = (r: Random) => {
     let c = draw(r)
     while (
@@ -382,15 +393,8 @@ describe('combo order math rules over generated cases', () => {
     return c
   }
 
-  it.skip('futures mini-grid orders are whole lots when the lot is over 1', async function () {
+  it('futures orders near the minimum are whole lots and worth enough', async function () {
     this.timeout(0)
-    await checkRules({ ...run(isLotGap), draw: drawCoarse })
-  })
-
-  // The order takes the size of its grid, whose minimum value is checked at the
-  // grid's prices; the order itself sits further out and can be worth less.
-  it.skip('futures DCA orders meet the minimum value at their own price', async function () {
-    this.timeout(0)
-    await checkRules({ ...run(isValueGap), draw: drawCoarse })
+    await checkRules({ ...run, draw: drawCoarse })
   })
 })
