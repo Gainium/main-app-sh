@@ -379,7 +379,7 @@ describe('an unfilled take-profit cancelled off the venue is put back (spec 095)
       expect(bot.placed).to.have.length(0)
     })
 
-    it('§4.2 a cancel carrying fills keeps the partial-TP path only', async () => {
+    it('a cancel carrying fills books them and gives the rest its exit back', async () => {
       const bot = buildBot()
       await bot.processCanceledOrder(
         canceledTp({ executedQty: '100' }),
@@ -387,7 +387,8 @@ describe('an unfilled take-profit cancelled off the venue is put back (spec 095)
         false,
       )
       expect(bot.tpRecorded).to.have.length(1)
-      expect(bot.canceledTpRestoreTimers?.has(DEAL_ID) ?? false).to.equal(false)
+      expect(bot.canceledTpRestoreTimers?.has(DEAL_ID) ?? false).to.equal(true)
+      clearTimeout(bot.canceledTpRestoreTimers.get(DEAL_ID))
     })
 
     it('§4.4 places nothing while any TP is resting for the deal', async () => {

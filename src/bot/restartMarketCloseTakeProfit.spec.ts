@@ -171,6 +171,9 @@ describe('a restart asks the venue about a market-close take-profit (spec 234)',
       async adoptExchangeOrderId() {
         return false
       }
+      async placeOrdersHoldingDealLock(b: string, s: string, d: string, o: any) {
+        return (this as any).placeOrders(b, s, d, o)
+      }
       async placeOrders(_b: string, _s: string, _d: string, orders: any) {
         placed.push(...orders.new)
       }

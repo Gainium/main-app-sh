@@ -1,0 +1,386 @@
+process.env.NODE_ENV = 'testing'
+
+/**
+ * Whole DCA deals played out over time through the real engine: partial
+ * fills, cancels on the exchange, restarts, a user's stop and start, added and
+ * reduced funds and settings edits, on spot and futures, long and short,
+ * terminal deals and hedge pairs. After every event the deal must hold what
+ * its fills say, rest close orders for no more than it holds and, once a
+ * closing order can be placed, for all of it, and a closed deal must leave
+ * nothing behind. The rules and the simulated exchange:
+ * `./wholeDeal.harness.ts` and `../dealSim.harness.ts`.
+ *
+ * Replay a nightly run: ORDER_MATH_SEED=<seed> ORDER_MATH_CASES=<n>. Replay
+ * one case: DEAL_CASE='<case json>' (DEAL_HEDGE=1 for a hedge pair) with
+ * `-g 'one case'`; `DEAL_LOG=1` prints the engine's log.
+ */
+import { describe, it } from 'mocha'
+import { checkRules } from '../orderMathRules.harness'
+import {
+  DealCase,
+  drawDeal,
+  playDeal,
+  simplerDeal,
+  smallerDeals,
+} from './wholeDeal.harness'
+
+const market = {
+  tickDecimals: 2,
+  step: 0.001,
+  minQty: 0.001,
+  minNotional: 5,
+  price: 100,
+}
+const base: DealCase = {
+  market,
+  futures: false,
+  long: true,
+  fee: 0.001,
+  value: 100,
+  count: 3,
+  step: 2,
+  tp: 1,
+  targets: [],
+  sl: 0,
+  events: [],
+}
+
+const expectFine = async (c: DealCase, hedge = false) => {
+  const out = await playDeal(c, hedge)
+  if (out.length) {
+    throw new Error(`${out.join('\n')}\n  case: ${JSON.stringify(c)}`)
+  }
+}
+
+describe('DCA whole deals: each kind of event', () => {
+  const tries: [string, Partial<DealCase>][] = [
+    ['plain close', {}],
+    ['futures close', { futures: true }],
+    ['futures short', { futures: true, long: false }],
+    ['spot short', { long: false }],
+    ['take profit', { events: [{ do: 'profit', share: 1 }] }],
+    [
+      'DCA order then take profit',
+      {
+        events: [
+          { do: 'entry', share: 1 },
+          { do: 'profit', share: 1 },
+        ],
+      },
+    ],
+    [
+      'part filled orders',
+      {
+        events: [
+          { do: 'entry', share: 0.4 },
+          { do: 'entry', share: 1 },
+          { do: 'profit', share: 0.5 },
+          { do: 'profit', share: 1 },
+        ],
+      },
+    ],
+    [
+      'added funds',
+      {
+        events: [
+          { do: 'add', share: 0.5 },
+          { do: 'add', share: 0.5, limit: 1 },
+          { do: 'entry', share: 1 },
+        ],
+      },
+    ],
+    [
+      'reduced funds',
+      {
+        events: [
+          { do: 'reduce', share: 0.5 },
+          { do: 'entry', share: 1 },
+          { do: 'profit', share: 1 },
+        ],
+      },
+    ],
+    [
+      'reduced funds at a limit',
+      {
+        events: [
+          { do: 'reduce', share: 0.5, limit: 0.5 },
+          { do: 'profit', share: 1 },
+        ],
+      },
+    ],
+    [
+      'settings edits',
+      {
+        events: [
+          { do: 'edit', patch: { tpPerc: '2' } },
+          { do: 'edit', patch: { ordersCount: 5, activeOrdersCount: 5 } },
+          { do: 'edit', patch: { step: '3' } },
+        ],
+      },
+    ],
+    [
+      'restarts',
+      {
+        events: [
+          { do: 'restart', after: 0, down: 30, share: 1, redis: true },
+          {
+            do: 'restart',
+            after: 10,
+            move: 'entry',
+            down: 30,
+            share: 1,
+            redis: true,
+          },
+          {
+            do: 'restart',
+            after: 10,
+            move: 'entry',
+            down: 30,
+            share: 1,
+            redis: false,
+          },
+        ],
+      },
+    ],
+    [
+      'take profit fills during a restart',
+      {
+        events: [
+          {
+            do: 'restart',
+            after: 10,
+            move: 'profit',
+            down: 30,
+            share: 1,
+            redis: true,
+          },
+        ],
+      },
+    ],
+    [
+      'stop and start',
+      {
+        events: [
+          { do: 'stopStart', down: 30 },
+          { do: 'stopStart', down: 30, move: 'entry' },
+        ],
+      },
+    ],
+    [
+      'saved without changes',
+      { events: [{ do: 'save' }, { do: 'entry', share: 1 }, { do: 'save' }] },
+    ],
+    [
+      'cancelled on the exchange',
+      {
+        events: [
+          { do: 'venueCancel', which: 'entry' },
+          { do: 'venueCancel', which: 'close' },
+        ],
+      },
+    ],
+    [
+      'take-profit targets',
+      {
+        targets: [30, 70],
+        events: [
+          { do: 'profit', share: 1 },
+          { do: 'entry', share: 1 },
+          { do: 'profit', share: 1 },
+        ],
+      },
+    ],
+    ['stop loss', { sl: 10, events: [{ do: 'drift', perc: -20 }] }],
+    [
+      'terminal deal',
+      { terminal: 'smart', events: [{ do: 'entry', share: 1 }] },
+    ],
+  ]
+  for (const [name, o] of tries) {
+    it(name, async function () {
+      this.timeout(0)
+      await expectFine({ ...base, ...o })
+    })
+  }
+  it('hedge pair', async function () {
+    this.timeout(0)
+    await expectFine(
+      {
+        ...base,
+        futures: true,
+        events: [
+          { do: 'entry', share: 1 },
+          { do: 'profit', share: 1 },
+        ],
+      },
+      true,
+    )
+  })
+})
+
+// Each case once broke a rule here; the comment says how.
+describe('DCA whole deals: faults found', () => {
+  const plain = { ...base, fee: 0, count: 1, tp: 1.5 }
+  const pinned: [string, DealCase, boolean?][] = [
+    [
+      'a take profit filled while the bot was down does not leave a part bought DCA order behind',
+      {
+        ...plain,
+        events: [
+          { do: 'entry', share: 0.6 },
+          {
+            do: 'restart',
+            after: 13,
+            move: 'profit',
+            share: 1,
+            down: 111,
+            redis: false,
+          },
+        ],
+      },
+    ],
+    [
+      'a reduce after a part bought DCA order sells that part too (short)',
+      {
+        ...plain,
+        long: false,
+        events: [
+          { do: 'reduce', share: 0.5 },
+          { do: 'entry', share: 0.6 },
+          { do: 'reduce', share: 0.5 },
+        ],
+      },
+    ],
+    [
+      'a short spot close is not sized past the quote its sales brought',
+      {
+        ...plain,
+        market: {
+          tickDecimals: 0,
+          step: 0.0001,
+          minQty: 0.0005,
+          minNotional: 1,
+          price: 1720,
+        },
+        long: false,
+        value: 8,
+        targets: [30, 30, 40],
+        events: [
+          { do: 'profit', share: 0.6 },
+          { do: 'profit', share: 0.6 },
+          { do: 'reduce', share: 0.3, limit: 2 },
+        ],
+      },
+    ],
+    [
+      'a target filled while stopped does not close a deal with targets left',
+      {
+        ...plain,
+        count: 0,
+        targets: [50, 50],
+        events: [
+          { do: 'profit', share: 0.3 },
+          { do: 'reduce', share: 0.3, limit: 2 },
+          { do: 'stopStart', down: 74, move: 'profit' },
+        ],
+      },
+    ],
+    [
+      'an added-funds fill the process stopped before booking is booked at start',
+      {
+        ...plain,
+        targets: [50, 50],
+        events: [
+          { do: 'add', share: 0.3, limit: 2 },
+          {
+            do: 'restart',
+            after: 46,
+            move: 'entry',
+            share: 1,
+            down: 18,
+            redis: false,
+          },
+        ],
+      },
+    ],
+    [
+      'closing sells a DCA order part bought next to a part sold take profit',
+      {
+        ...plain,
+        value: 40,
+        events: [
+          { do: 'reduce', share: 0.3, limit: 2 },
+          { do: 'profit', share: 0.6 },
+          { do: 'entry', share: 0.6 },
+          { do: 'profit', share: 0.6 },
+        ],
+      },
+    ],
+    [
+      'a terminal deal closed while stopped does not open another',
+      {
+        ...plain,
+        count: 0,
+        terminal: 'smart',
+        events: [{ do: 'stopStart', down: 42, move: 'profit' }],
+      },
+    ],
+    [
+      'a take-profit target that filled is never placed again (hedge)',
+      {
+        ...plain,
+        futures: true,
+        step: 1,
+        tp: 0.8,
+        targets: [30, 30, 40],
+        events: [
+          { do: 'reduce', share: 0.3, limit: 0.4 },
+          { do: 'entry', share: 1 },
+        ],
+      },
+      true,
+    ],
+  ]
+  for (const [name, c, hedge] of pinned) {
+    it(name, async function () {
+      this.timeout(0)
+      await expectFine(c, hedge)
+    })
+  }
+})
+
+describe('DCA whole deals: generated', () => {
+  it('deals keep their books and their exits', async function () {
+    this.timeout(0)
+    await checkRules({
+      draw: (r) => drawDeal(r),
+      problems: (c) => playDeal(c),
+      simpler: simplerDeal,
+      smaller: smallerDeals,
+      cases: 120,
+    })
+  })
+  it('hedge pairs keep their books and their exits', async function () {
+    this.timeout(0)
+    await checkRules({
+      draw: (r) => drawDeal(r, true),
+      problems: (c) => playDeal(c, true),
+      simpler: { ...simplerDeal, futures: [true] },
+      smaller: smallerDeals,
+      cases: 40,
+    })
+  })
+})
+
+describe('DCA whole deals: one case', () => {
+  it('replays DEAL_CASE', async function () {
+    if (!process.env.DEAL_CASE) {
+      this.skip()
+    }
+    this.timeout(0)
+    await expectFine(
+      JSON.parse(process.env.DEAL_CASE as string),
+      !!process.env.DEAL_HEDGE,
+    )
+  })
+})

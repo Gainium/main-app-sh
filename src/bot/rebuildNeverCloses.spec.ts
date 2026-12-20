@@ -355,8 +355,9 @@ describe('a rebuild never closes a deal (spec 373)', () => {
       ])
       expect(closed).to.equal(false)
       expect(t.cancels.every((c) => c.promote)).to.equal(true)
-      expect(t.unknown.map((o) => o.clientOrderId).sort()).to.deep.equal([
-        'D-RO-so',
+      // The DCA order's fill is left to the rebuild: it books it before it
+      // plans the deal again (`bookRebuildFills`).
+      expect(t.unknown.map((o) => o.clientOrderId)).to.deep.equal([
         'D-TP-reduce',
       ])
       expect(t.deal.deal.tpHistory).to.deep.equal([])

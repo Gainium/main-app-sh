@@ -1,0 +1,73 @@
+name: Generated tests (nightly)
+
+# The generated order-math and whole-deal tests run a fixed seed in the unit
+# suite, so every push checks the same cases. Each night this draws a new seed
+# and many more cases. Every kind of failure found is simplified and written to
+# generated-failures.jsonl, kept as the run's artifact; the run fails when there
+# is one. Replay a case locally with the seed and count printed below.
+
+on:
+  schedule:
+    - cron: '20 2 * * *'
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: Seed (default: the date)
+        required: false
+      cases:
+        description: Cases per generated test
+        required: false
+        default: '1500'
+
+permissions:
+  contents: read
+
+jobs:
+  generated:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    services:
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run generated tests
+        env:
+          INPUT_SEED: ${{ inputs.seed }}
+          INPUT_CASES: ${{ inputs.cases }}
+        run: |
+          SEED="${INPUT_SEED:-$(date -u +%Y%m%d)}"
+          CASES="${INPUT_CASES:-1500}"
+          echo "Seed $SEED, $CASES cases per test. Replay: ORDER_MATH_SEED=$SEED ORDER_MATH_CASES=$CASES"
+          : > generated-failures.jsonl
+          ORDER_MATH_SEED="$SEED" ORDER_MATH_CASES="$CASES" \
+          ORDER_MATH_REPORT="$PWD/generated-failures.jsonl" \
+          NODE_NO_WARNINGS=1 NODE_ENV=testing npx mocha --timeout 20000 --exit \
+            -r ts-node/register --extension ts \
+            -g 'generated' \
+            $(grep -rlE 'checkRules(<[A-Za-z]+>)?\(' src --include='*.harness.spec.ts')
+
+      - name: Keep the failures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: generated-failures
+          path: generated-failures.jsonl
+          retention-days: 14
+          if-no-files-found: ignore

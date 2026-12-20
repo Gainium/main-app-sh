@@ -9,6 +9,7 @@
  * The seed is fixed, so a run is repeatable. Search wider by hand with
  *   ORDER_MATH_CASES=100000 ORDER_MATH_SEED=7 npx mocha … orderMathRules
  */
+import { appendFileSync } from 'fs'
 import Big from 'big.js'
 
 export class Random {
@@ -130,32 +131,31 @@ export type RuleRun<C> = {
   /** Broken rules, one line each; empty when the case is fine. */
   problems: (c: C) => Promise<string[]>
   simpler?: Simpler<C>
+  /** Whole smaller cases to try, for input `simpler` cannot cut down. */
+  smaller?: (c: C) => C[]
   /** Cases in the repeatable release run. */
   cases: number
 }
 
-/** Throws with the simplest failing case found, or returns the cases run. */
-export async function checkRules<C extends object>(run: RuleRun<C>) {
-  const total = +(process.env.ORDER_MATH_CASES || run.cases)
-  const seed = +(process.env.ORDER_MATH_SEED || 1)
-  const r = new Random(seed)
-  let failed = 0
-  let first: { c: C; problems: string[]; index: number } | undefined
-  for (let index = 0; index < total; index++) {
-    const c = run.draw(r)
-    const problems = await run.problems(c)
-    if (problems.length) {
-      failed++
-      first ??= { c, problems, index }
+/** A rule's complaint without its numbers: one kind of failure. */
+export const ruleKind = (p: string) => p.replace(/[\d.e+-]+/g, '#')
+
+/** The simplest case found that still breaks the same rule as `c`. */
+async function simplest<C extends object>(
+  run: RuleRun<C>,
+  c: C,
+  problems: string[],
+): Promise<{ c: C; problems: string[] }> {
+  const wanted = ruleKind(problems[0])
+  let best = { c, problems }
+  const breaks = async (next: C) => {
+    const found = await run.problems(next)
+    const same = found.some((p) => ruleKind(p) === wanted)
+    if (same) {
+      best = { c: next, problems: found }
     }
+    return same
   }
-  if (!first) {
-    return total
-  }
-  // Same complaint, simpler case: compare the rule text without its numbers.
-  const kind = (p: string) => p.replace(/[\d.e+-]+/g, '#')
-  const wanted = kind(first.problems[0])
-  let best = first
   let improved = true
   while (improved) {
     improved = false
@@ -164,16 +164,74 @@ export async function checkRules<C extends object>(run: RuleRun<C>) {
         if (JSON.stringify(best.c[key]) === JSON.stringify(value)) {
           break
         }
-        const c = { ...best.c, [key]: value }
-        const problems = await run.problems(c)
-        if (problems.some((p) => kind(p) === wanted)) {
-          best = { ...best, c, problems }
+        if (await breaks({ ...best.c, [key]: value })) {
           improved = true
           break
         }
       }
     }
+    for (const next of run.smaller?.(best.c) ?? []) {
+      if (await breaks(next)) {
+        improved = true
+        break
+      }
+    }
   }
+  return best
+}
+
+/**
+ * Throws with the simplest failing case found, or returns the cases run.
+ *
+ * With `ORDER_MATH_REPORT` set to a file (the nightly run), every kind of
+ * failure is simplified and appended to it as one JSON line before the throw.
+ */
+export async function checkRules<C extends object>(run: RuleRun<C>) {
+  const total = +(process.env.ORDER_MATH_CASES || run.cases)
+  const seed = +(process.env.ORDER_MATH_SEED || 1)
+  const report = process.env.ORDER_MATH_REPORT
+  const r = new Random(seed)
+  let failed = 0
+  const kinds = new Map<
+    string,
+    { c: C; problems: string[]; index: number; count: number }
+  >()
+  for (let index = 0; index < total; index++) {
+    const c = run.draw(r)
+    const problems = await run.problems(c)
+    if (!problems.length) {
+      continue
+    }
+    failed++
+    const kind = ruleKind(problems[0])
+    const seen = kinds.get(kind)
+    if (seen) {
+      seen.count++
+    } else if (!kinds.size || report) {
+      kinds.set(kind, { c, problems, index, count: 1 })
+    }
+  }
+  if (!failed) {
+    return total
+  }
+  const found = [...kinds.values()]
+  for (const f of report ? found : []) {
+    const best = await simplest(run, f.c, f.problems)
+    appendFileSync(
+      report as string,
+      JSON.stringify({
+        seed,
+        total,
+        index: f.index,
+        count: f.count,
+        kind: ruleKind(f.problems[0]),
+        problems: best.problems.slice(0, 4),
+        case: best.c,
+      }) + '\n',
+    )
+  }
+  const first = found[0]
+  const best = await simplest(run, first.c, first.problems)
   throw new Error(
     `${failed} of ${total} cases break a rule (seed ${seed}, first at ${first.index}).\n` +
       `  ${best.problems.slice(0, 4).join('\n  ')}\n  case: ${JSON.stringify(best.c)}`,

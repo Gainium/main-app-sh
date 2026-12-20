@@ -163,6 +163,7 @@ import { MathHelper } from '../utils/math'
 import MainBot, {
   notEnoughErrors,
   isDefinitiveOrderNotFound,
+  neverPlacedOrderRetireMinAgeMs,
   isReconcileDeferred,
   isNotFoundUnreliableJustAfterPlacement,
   reconcileUnresolvedWarn,
@@ -5398,6 +5399,28 @@ function createDCABotHelper<
         }
         const booked = this.dealUpdateOrders.get(dealId)
         const processed = this.processedFilled.get(dealId)
+        // An added-funds fill is booked into `funds`, not the ledger, so the
+        // gap below never shows one the process stopped before booking.
+        const addedIds = new Set((deal.funds ?? []).map((f) => f.id))
+        const addFills = this.getOrdersByStatusAndDealId({
+          dealId,
+          status: 'FILLED',
+        }).filter(
+          (o) =>
+            o.typeOrder === TypeOrderEnum.dealRegular &&
+            !!o.addFundsId &&
+            +o.executedQty > 0 &&
+            !addedIds.has(o.addFundsId) &&
+            !booked?.has(o.clientOrderId) &&
+            !processed?.has(o.clientOrderId) &&
+            !this.ordersInBetweenUpdates.has(o.clientOrderId),
+        )
+        for (const o of addFills) {
+          this.handleLog(
+            `Deal ${dealId}: added funds ${o.clientOrderId} FILLED but never booked, booking it now`,
+          )
+          await this.processFilledOrder({ ...o })
+        }
         const found = findUnbookedEntryFills({
           initial: deal.initialBalances,
           ledger: deal.currentBalances,
@@ -5434,6 +5457,43 @@ function createDCABotHelper<
         )
         for (const o of found.fills) {
           await this.processFilledOrder({ ...o })
+        }
+      }
+    }
+    /**
+     * A take profit filled and closes the deal: take the deal's others off the
+     * book before the rest of the position is sold. A resting reduce holds the
+     * coins that sale needs, and one still on its way to the exchange can fill
+     * next to it, which sold the same coins twice. What they had sold counts
+     * as a partial take profit.
+     */
+    private async cancelOtherTakeProfits(
+      findDeal: FullDeal<ExcludeDoc<Deal>>,
+      closedBy: string,
+    ) {
+      for (const o of this.getOrdersByStatusAndDealId({
+        dealId: `${findDeal.deal._id}`,
+        status: ['NEW', 'PARTIALLY_FILLED'],
+      })) {
+        if (
+          o.typeOrder !== TypeOrderEnum.dealTP ||
+          o.clientOrderId === closedBy
+        ) {
+          continue
+        }
+        const answer = await this.cancelOrderOnExchange(o, true, true, false)
+        // No answer: it ended first, and its row holds what the venue said.
+        const ended =
+          answer ?? this.getOrderFromMap(o.clientOrderId) ?? o
+        const sold = ['FILLED', 'CANCELED'].includes(ended.status)
+          ? +ended.executedQty
+          : 0
+        if (sold > 0) {
+          const { tpHistory } = findDeal.deal
+          findDeal.deal.tpHistory = [
+            ...(tpHistory ?? []).filter((h) => h.id !== o.clientOrderId),
+            { qty: sold, price: +ended.price, id: o.clientOrderId },
+          ]
         }
       }
     }
@@ -5484,6 +5544,26 @@ function createDCABotHelper<
         clearTimeout(restingTimer)
         this.restingTpTimers?.delete(dealId)
       }
+      if (tpOrder && this.botType === BotType.dca) {
+        // An addition being booked right now is sized into this close only
+        // once its booking ends; closed over, its coins stayed behind.
+        const booking = this.getOrdersByStatusAndDealId({
+          dealId,
+          status: ['FILLED', 'CANCELED'],
+        }).flatMap((o) => {
+          const b = isAddFundsOrder(o)
+            ? this.bookingFills?.get(o.clientOrderId)
+            : undefined
+          return b ? [b] : []
+        })
+        if (booking.length) {
+          // Bounded: the booking can wait for a lock this close holds.
+          await Promise.race([
+            Promise.allSettled(booking),
+            this.sleepForClosingFill(this.closingFillSettleMs),
+          ])
+        }
+      }
       const findDeal = this.getDeal(dealId)
       if (
         findDeal &&
@@ -5509,6 +5589,9 @@ function createDCABotHelper<
           )
           const orderPrice = parseFloat(tpOrder.price)
           const orderQty = parseFloat(tpOrder.executedQty)
+          if (this.botType === BotType.dca && orderQty > 0) {
+            await this.cancelOtherTakeProfits(findDeal, tpOrder.clientOrderId)
+          }
           const filledTp = (findDeal.deal.tpHistory ?? []).filter(
             (d) => d.id !== tpOrder.clientOrderId,
           )
@@ -5548,8 +5631,16 @@ function createDCABotHelper<
               filledTp.reduce((acc, d) => acc + d.qty * d.price, 0)) /
             qty
           // Spec `324`: what this close still has to move the ledger by.
-          const ledgerQty = tpFillInLedger ? qty - orderQty : qty
-          const ledgerValue = tpFillInLedger
+          // So does a rebuild of the ledger that found the order filled before
+          // this close got to it.
+          const fillInLedger =
+            tpFillInLedger ||
+            (this.botType === BotType.dca &&
+              !!this.ledgerCountedFills
+                ?.get(dealId)
+                ?.has(tpOrder.clientOrderId))
+          const ledgerQty = fillInLedger ? qty - orderQty : qty
+          const ledgerValue = fillInLedger
             ? qty * price - orderQty * orderPrice
             : qty * price
 
@@ -6470,8 +6561,7 @@ function createDCABotHelper<
             sweep &&
             sweep.result &&
             typeof sweep.result !== 'string' &&
-            this.isLong &&
-            !this.futures &&
+            !this.coinm &&
             !this.combo
               ? remainder - preRemainder
               : 0
@@ -7399,6 +7489,7 @@ function createDCABotHelper<
             this.handleUnknownOrder(result)
           }
         }
+        await this.sellSweptEntryParts(dealId)
         await this.afterCloseSweepResumed(dealId)
         const live = this.getOrdersByStatusAndDealId({
           status: this.orderStatuses,
@@ -7409,6 +7500,94 @@ function createDCABotHelper<
         }
       }
       await this.persistCloseSweeps()
+    }
+
+    /**
+     * DCA orders cancelled with a part filled while their deal was closing,
+     * where the close ended before that part was sold. Sell it like any fill
+     * that arrives after the close. The note of what the close had sold went
+     * with the process, so it goes by what the deal's own orders leave open.
+     */
+    private async sellSweptEntryParts(dealId: string) {
+      if (this.botType !== BotType.dca || this.coinm) {
+        return
+      }
+      const [deal, read] = await Promise.all([
+        this.dealsDb.readData({ _id: dealId } as any),
+        this.ordersDb.readData(
+          { botId: this.botId, dealId },
+          undefined,
+          {},
+          true,
+        ),
+      ])
+      if (
+        deal.status === StatusEnum.notok ||
+        read.status === StatusEnum.notok
+      ) {
+        this.handleWarn(
+          `Cannot read closed deal ${dealId}: ${deal.reason ?? read.reason}`,
+        )
+        return
+      }
+      const row = deal.data.result
+      // Base kept on purpose looks the same as base left behind.
+      if (
+        !row ||
+        // Left open by the user's choice.
+        row.status !== DCADealStatusEnum.closed ||
+        (await this.profitBase(row)) ||
+        (await this.profitSplit(row))
+      ) {
+        return
+      }
+      const entry = this.isLong ? 'BUY' : 'SELL'
+      const orders = read.data.result.filter(
+        (o) =>
+          o.status !== 'NEW' &&
+          executedFillQty(o) > 0 &&
+          ![
+            TypeOrderEnum.fee,
+            TypeOrderEnum.br,
+            TypeOrderEnum.rebalance,
+            TypeOrderEnum.funding,
+          ].includes(o.typeOrder),
+      )
+      const sum = (list: Order[]) =>
+        list.reduce((acc, o) => acc + executedFillQty(o), 0)
+      const entries = orders.filter((o) => o.side === entry)
+      const parts = entries.filter(
+        (o) =>
+          o.typeOrder === TypeOrderEnum.dealRegular &&
+          +o.executedQty < +o.origQty,
+      )
+      const part = sum(parts)
+      const open = sum(entries) - sum(orders.filter((o) => o.side !== entry))
+      // A fee taken in base is never sold and stays open in this count.
+      const fee = this.futures
+        ? 0
+        : worstFee(await this.getUserFee(row.symbol.symbol)) * sum(entries)
+      // Some of them can be sold already: one left over is enough.
+      const least = Math.min(...parts.map((o) => executedFillQty(o)))
+      if (!(part > 0) || !(open - fee >= least / 2)) {
+        return
+      }
+      const qty = Math.min(part, open)
+      this.handleLog(
+        `Deal ${dealId}: ${qty} bought by its DCA orders (${parts
+          .map((o) => o.clientOrderId)
+          .join(', ')}) was left over when its close was interrupted`,
+      )
+      await this.sellRemainder(
+        dealId,
+        qty,
+        parts.reduce((a, o) => a + executedFillQty(o) * +o.price, 0) / part,
+        false,
+        undefined,
+        undefined,
+        undefined,
+        true,
+      )
     }
 
     /** Spec `182` §4.3. What else a resumed sweep finishes, per bot type. */
@@ -11077,8 +11256,32 @@ function createDCABotHelper<
             // that pays for it includes entry fills still queued for booking
             // (spec `238`). Combo has none (it books from its own ledger).
             const queued = this.queuedEntryFills(`${findDeal.deal._id}`)
+            const rows = this.getOrdersByStatusAndDealId({
+              dealId: `${findDeal.deal._id}`,
+              status: ['FILLED', 'CANCELED'],
+            })
+            // A fill being booked this moment is in neither of the two.
+            const inBooking =
+              this.botType === BotType.dca &&
+              rows.some((o) => this.bookingFills?.has(o.clientOrderId))
+            const ledgerQuote = findDeal.deal.currentBalances.quote + queued.quote
+            const soldFor = rows
+              .filter((o) =>
+                [
+                  TypeOrderEnum.dealStart,
+                  TypeOrderEnum.dealRegular,
+                  TypeOrderEnum.dealTP,
+                ].includes(o.typeOrder),
+              )
+              .reduce(
+                (acc, o) =>
+                  acc +
+                  executedFillQty(o) * +o.price * (o.side === 'BUY' ? -1 : 1),
+                0,
+              )
             const quote = this.math.round(
-              (findDeal.deal.currentBalances.quote + queued.quote) * (1 - fee),
+              (inBooking ? Math.max(ledgerQuote, soldFor) : ledgerQuote) *
+                (1 - fee),
               (await this.getExchangeInfo(findDeal.deal.symbol.symbol))
                 ?.priceAssetPrecision,
               true,
@@ -11686,7 +11889,15 @@ function createDCABotHelper<
         if (fastClose) {
           swept = await closeSell()
         } else {
-          swept = await this.cancelAllOrder(0, dealId, true)
+          swept = await this.cancelAllOrder(
+            0,
+            dealId,
+            true,
+            false,
+            undefined,
+            false,
+            true,
+          )
           this.allowToPlaceOrders.delete(dealId)
         }
         // Spec `188`: the sweep can find the deal's take-profit already FILLED
@@ -11700,6 +11911,7 @@ function createDCABotHelper<
         )
         findDeal = this.getDeal(dealId)
         if (findDeal && findDeal.deal.status === DCADealStatusEnum.open) {
+          this.dropSweptReduces(findDeal)
           if (closeTrigger) {
             findDeal.deal.closeTrigger = closeTrigger
             this.saveDeal(findDeal, { closeTrigger })
@@ -14654,6 +14866,18 @@ function createDCABotHelper<
       this.dealUpdateOrders.set(dealId, getSet.add(clientOrderId))
       const price = parseFloat(order.price)
       const qty = parseFloat(order.executedQty)
+      if (this.botType === BotType.dca && isAddFundsOrder(order)) {
+        // A close being sent is sized without this addition. Booked on the
+        // deal now it would close with it, and its coins would stay behind;
+        // on the closed deal they are sold below.
+        for (
+          let waited = 0;
+          this.pendingClose?.has(dealId) && waited < this.closingFillSettleMs;
+          waited += this.closingFillPollMs
+        ) {
+          await this.sleepForClosingFill(this.closingFillPollMs)
+        }
+      }
       const findDeal = this.getDeal(dealId)
       if (
         findDeal &&
@@ -14835,12 +15059,15 @@ function createDCABotHelper<
             this.updateDealLastPrices(this.botId)
           })
 
-          this.placeOrders(
-            this.botId,
-            order.symbol,
-            dealId,
-            this.findDiff(findDeal.currentOrders, findDeal.previousOrders),
-          )
+          // A rebuild that books this fill places the deal's orders itself.
+          if (!this.rebuildBookings?.has(clientOrderId)) {
+            this.placeOrders(
+              this.botId,
+              order.symbol,
+              dealId,
+              this.diffWithTp(findDeal),
+            )
+          }
           if (positionEntry || baseRemainderFill) {
             this.armNextPositionEntry(order.symbol)
           }
@@ -15000,7 +15227,29 @@ function createDCABotHelper<
               defaultStatuses: true,
             }).filter((o) => o.typeOrder === TypeOrderEnum.dealRegular)
             for (const aOrder of activeOrders) {
-              await this.cancelOrderOnExchange(aOrder)
+              const result = await this.cancelOrderOnExchange(aOrder)
+              if (result?.status === 'FILLED') {
+                // It had filled, whole or in part, before the cancel. Book it,
+                // so the targets left cover it too. Not awaited: its booking
+                // waits for this one.
+                void this.handleUnknownOrder(result)
+                continue
+              }
+              const ended = result ?? aOrder
+              if (
+                this.botType === BotType.dca &&
+                ended.status === 'CANCELED' &&
+                +ended.executedQty > 0
+              ) {
+                // Cancelled before a restart that came between the cancel and
+                // the booking. Booked only if the deal's balances lack it.
+                ended.status = 'FILLED'
+                this.setOrder(ended)
+                this.updateOrderOnDb(ended)
+                void this.queueUnbookedEntryFills(dealId).then(() =>
+                  this.placeTpAgain(dealId),
+                )
+              }
             }
             if (reopen) {
               this.placeOrders(
@@ -15152,12 +15401,14 @@ function createDCABotHelper<
             )
           })
 
-          await this.placeOrders(
-            this.botId,
-            order.symbol,
-            dealId,
-            this.findDiff(findDeal.currentOrders, findDeal.previousOrders),
-          )
+          if (!this.rebuildBookings?.has(clientOrderId)) {
+            await this.placeOrders(
+              this.botId,
+              order.symbol,
+              dealId,
+              this.diffWithTp(findDeal),
+            )
+          }
         }
       } else if (
         dealId &&
@@ -18590,15 +18841,26 @@ function createDCABotHelper<
       return { base, quote }
     }
 
-    getPendingReduceFunds(deal: FullDeal<ExcludeDoc<Deal>>) {
+    getPendingReduceFunds(
+      deal: FullDeal<ExcludeDoc<Deal>>,
+      /** What the caller's sum takes off; the deal in memory can be a copy. */
+      tpHistory = deal.deal.tpHistory,
+    ) {
       // The resting reduce order, when there is one, is the withdrawal; a
       // percentage request is not an amount. See `./dca/pendingReduceQty`.
+      // What it has sold so far is in `tpHistory` until it ends, and every
+      // reader takes that off as well: only the rest is still pending.
+      const sold = (id: string) =>
+        (tpHistory ?? []).find((h) => h.id === id)?.qty ?? 0
       return pendingReduceQty(
         (deal.deal.pendingReduceFunds ?? []) as PendingReduceEntry[],
         this.getOrdersByStatusAndDealId({
           status: ['NEW', 'PARTIALLY_FILLED'],
           dealId: `${deal.deal._id}`,
-        }),
+        }).map((o) => ({
+          ...o,
+          origQty: `${Math.max(0, +o.origQty - sold(o.clientOrderId))}`,
+        })),
       )
     }
     sendEightyAlert(_findDeal: FullDeal<ExcludeDoc<Deal>>) {
@@ -20044,23 +20306,40 @@ function createDCABotHelper<
       if (!deal || deal.closeBySl || deal.closeByTp) {
         return
       }
-      const tpOrdersInCurrent = deal.currentOrders.filter(
-        (g) =>
-          g.type === TypeOrderEnum.dealTP &&
-          !((deal.deal.tpSlTargetFilled ?? []) as string[]).includes(
-            g.tpSlTarget ?? '',
-          ),
-      )
+      const open = (g: Grid) =>
+        g.type === TypeOrderEnum.dealTP &&
+        !((deal.deal.tpSlTargetFilled ?? []) as string[]).includes(
+          g.tpSlTarget ?? '',
+        )
+      let tpOrdersInCurrent = deal.currentOrders.filter(open)
       // Same source and filter `checkOrders` snapshots, read again now.
       const restingTPs = this.allOrders.filter(
         (o) =>
           o.dealId === dealId &&
           this.orderStatuses.includes(o.status) &&
           o.typeOrder === TypeOrderEnum.dealTP &&
+          // A resting reduce is not the deal's exit.
+          !(this.botType === BotType.dca && o.reduceFundsId) &&
           !unsentTPs.has(o.clientOrderId),
       )
       if (restingTPs.length === tpOrdersInCurrent.length) {
+        await this.resizeTpBehindFills(deal, restingTPs, tpOrdersInCurrent)
         return
+      }
+      if (
+        this.botType === BotType.dca &&
+        tpOrdersInCurrent.some((g) => g.tpSlTarget) &&
+        restingTPs.some((o) => !o.tpSlTarget)
+      ) {
+        // The deal is being closed by one limit order for all it holds: the
+        // targets next to it would sell the position twice.
+        return
+      }
+      if (this.botType === BotType.dca && tpOrdersInCurrent.length) {
+        // It was being re-sized when the process stopped: the plan left
+        // behind can be of before the fill that asked for it.
+        const planned = (await this.planTpAgain(dealId, deal, true)).filter(open)
+        if (planned.length) tpOrdersInCurrent = planned
       }
       for (const tpOrderInCurrent of tpOrdersInCurrent) {
         if (
@@ -20090,6 +20369,70 @@ function createDCABotHelper<
           },
         )
       }
+    }
+
+    /**
+     * The process stopped after it booked an entry fill and before it re-sized
+     * the take profit: the ledger is right, so nothing is booked again, and
+     * the resting take profit still covers the position of before the fill.
+     *
+     * Only for a fill newer than that take profit, and only when at least half
+     * of what such fills bought is uncovered: a fee or rounding difference on
+     * a healthy deal never moves its order. `placeOrders` makes the swap, as
+     * on any DCA-order fill. Caller holds the deal lock.
+     */
+    private async resizeTpBehindFills(
+      deal: FullDeal<ExcludeDoc<Deal>>,
+      resting: Order[],
+      wanted: Grid[],
+    ) {
+      if (
+        this.combo ||
+        !resting.length ||
+        resting.some((o) => o.reduceFundsId) ||
+        // One take profit, or a whole ladder of targets.
+        ((resting.length > 1 || wanted.length > 1) &&
+          (this.botType !== BotType.dca ||
+            resting.some(
+              (o) =>
+                !o.tpSlTarget ||
+                !wanted.some((g) => g.tpSlTarget === o.tpSlTarget),
+            ))) ||
+        (resting.length === 1 && !resting[0].tpSlTarget !== !wanted[0].tpSlTarget)
+      ) {
+        return
+      }
+      const placedAt = Math.max(...resting.map((o) => +(o.transactTime ?? 0)))
+      const bought = this.getOrdersByStatusAndDealId({
+        status: 'FILLED',
+        dealId: `${deal.deal._id}`,
+      })
+        .filter(
+          (o) =>
+            o.typeOrder === TypeOrderEnum.dealRegular &&
+            placedAt > 0 &&
+            +o.updateTime > placedAt,
+        )
+        .reduce((acc, o) => acc + (+o.executedQty || 0), 0)
+      const left = resting.reduce(
+        (a, o) => a + +o.origQty - (+o.executedQty || 0),
+        0,
+      )
+      const want = wanted.reduce((a, g) => a + g.qty, 0)
+      if (!(bought > 0) || !(want - left >= bought / 2)) {
+        return
+      }
+      this.handleLog(
+        `Deal ${deal.deal._id}: take profit ${resting
+          .map((o) => o.clientOrderId)
+          .join(', ')} covers ${left} of ${want}; ${bought} filled after it was placed. Re-sizing it`,
+      )
+      await this.placeOrdersHoldingDealLock(
+        this.botId,
+        deal.deal.symbol.symbol,
+        `${deal.deal._id}`,
+        { new: wanted, cancel: [] },
+      )
     }
 
     /** Check orders after service restart */
@@ -20143,6 +20486,7 @@ function createDCABotHelper<
           // Take-profits dropped below as never sent. They are not resting, so
           // the grid comparison further down must not count them. Spec 172.
           const unsentTPs = new Set<string>()
+          let targetFilled = false
           // A deal that closes at MARKET rests no take-profit, but it can hold
           // one it SENT moments before the restart, whose fill report the old
           // process never handled. Ask the venue about it too, and act only on
@@ -20200,6 +20544,11 @@ function createDCABotHelper<
                   )
                 ) {
                   unsentTPs.add(activeTPSLOrder.clientOrderId)
+                } else {
+                  this.armUnsentTpRecheck(
+                    activeTPSLOrder,
+                    `${tpslOrderData?.reason}`,
+                  )
                 }
               } else if (isReconcileDeferred(tpslOrderData)) {
                 // Left for a later pass; counted in the probe summary.
@@ -20219,6 +20568,43 @@ function createDCABotHelper<
                   this.handleDebug(
                     `TP/SL order ${updatedOrder.clientOrderId} is CANCELED on a market-close deal, left to the TP level check.`,
                   )
+                } else if (
+                  deal &&
+                  this.botType === BotType.dca &&
+                  !updatedOrder.reduceFundsId &&
+                  (updatedOrder.status === 'CANCELED' ||
+                    (!!updatedOrder.tpSlTarget &&
+                      updatedOrder.status === 'FILLED' &&
+                      +updatedOrder.executedQty < +updatedOrder.origQty &&
+                      // One whose rest is too small to sell is done, unless
+                      // the target was placed again already.
+                      (this.getOrdersByStatusAndDealId({
+                        status: ['NEW', 'PARTIALLY_FILLED'],
+                        dealId,
+                      }).some(
+                        (o) =>
+                          o.tpSlTarget === updatedOrder.tpSlTarget &&
+                          o.clientOrderId !== updatedOrder.clientOrderId,
+                      ) ||
+                        !(await this.rebuildTpLeftDust(deal, updatedOrder)))))
+                ) {
+                  // Cancelled while it was being re-sized. Its place is taken
+                  // by the plan of now, below; the order it was is of before
+                  // the fill that asked for the re-size. What it sold is a
+                  // partial take profit.
+                  updatedOrder.status = 'CANCELED'
+                  this.deleteOrder(updatedOrder.clientOrderId)
+                  this.handleDebug(
+                    `TP/SL order ${updatedOrder.clientOrderId} is CANCELED with ${updatedOrder.executedQty} of ${updatedOrder.origQty} filled.`,
+                  )
+                  this.emit('bot update', updatedOrder)
+                  this.updateOrderOnDb(updatedOrder)
+                  unsentTPs.add(updatedOrder.clientOrderId)
+                  const live = this.getDeal(dealId) ?? deal
+                  if (this.recordRebuildTpFill(live, updatedOrder)) {
+                    this.saveDeal(live, { tpHistory: live.deal.tpHistory })
+                    await this.planTpAgain(dealId, this.getDeal(dealId) ?? live)
+                  }
                 } else if (updatedOrder.status === 'CANCELED') {
                   this.deleteOrder(updatedOrder.clientOrderId)
                   this.handleDebug(
@@ -20253,6 +20639,14 @@ function createDCABotHelper<
                   this.emit('bot update', updatedOrder)
                   this.updateOrderOnDb(updatedOrder)
                   await this.processFilledOrder(updatedOrder)
+                  if (
+                    updatedOrder.tpSlTarget &&
+                    this.botType === BotType.dca
+                  ) {
+                    // The other targets can have filled too.
+                    targetFilled = true
+                    continue
+                  }
                   continue main
                 } else if (
                   updatedOrder.status === 'PARTIALLY_FILLED' &&
@@ -20282,10 +20676,38 @@ function createDCABotHelper<
             }
           }
 
+          if (targetFilled) {
+            continue main
+          }
           if (!forTPCheck && deal) {
             // Decided under the deal lock, against the live order map: the
             // snapshot above can predate a TP the fill path is placing right
             // now. Spec 427.
+            // A target found filled and not booked yet: the plan still lists
+            // it, and its booking places the others.
+            if (this.botType === BotType.dca) {
+              const unbooked = this.getOrdersByStatusAndDealId({
+                dealId,
+                status: 'FILLED',
+              }).filter(
+                (o) =>
+                  o.tpSlTarget &&
+                  o.typeOrder === TypeOrderEnum.dealTP &&
+                  ![
+                    ...(deal.deal.tpHistory ?? []),
+                    ...(deal.deal.tpFilledHistory ?? []),
+                  ].some((h) => h.id === o.clientOrderId) &&
+                  !((deal.deal.tpSlTargetFilled ?? []) as string[]).includes(
+                    o.tpSlTarget,
+                  ),
+              )
+              for (const o of unbooked) {
+                await this.processFilledOrder({ ...o })
+              }
+              if (unbooked.length) {
+                continue main
+              }
+            }
             await this.placeMissingGridTps(this.botId, dealId, unsentTPs)
           }
 
@@ -20305,7 +20727,9 @@ function createDCABotHelper<
               ![DCADealStatusEnum.closed, DCADealStatusEnum.canceled].includes(
                 deal.deal.status,
               ) &&
-              !activeTPSLOrders.find((o) => o.status === 'PARTIALLY_FILLED')
+              // A DCA deal buys on while its take profit is part filled.
+              (this.botType === BotType.dca ||
+                !activeTPSLOrders.find((o) => o.status === 'PARTIALLY_FILLED'))
             ) {
               const canceledOrders: Order[] = []
               let filledOrders: Order[] = []
@@ -20441,6 +20865,27 @@ function createDCABotHelper<
               }
               filledOrders = []
               for (const g of newOrders) {
+                if (
+                  this.botType === BotType.dca &&
+                  g.type === TypeOrderEnum.dealRegular &&
+                  this.getOrdersByStatusAndDealId({
+                    status: 'FILLED',
+                    dealId,
+                  }).some(
+                    (fo) =>
+                      fo.typeOrder === TypeOrderEnum.dealRegular &&
+                      fo.side === g.side &&
+                      +fo.origPrice === g.price &&
+                      +fo.origQty === g.qty,
+                  )
+                ) {
+                  // Filled while the process was away: the plan compared above
+                  // is of before that fill was booked.
+                  this.handleDebug(
+                    `DCA order at ${g.price} of deal ${dealId} is filled already, not placed again`,
+                  )
+                  continue
+                }
                 const filledOrder = this.getOrdersByStatusAndDealId({
                   status: ['FILLED', 'CANCELED'],
                 }).find(
@@ -20503,6 +20948,13 @@ function createDCABotHelper<
                 deal.deal.status,
               )
             ) {
+              if (this.closeSweepsInFlight?.has(dealId)) {
+                // The close that just ended this deal is cancelling them, and
+                // sells what they had bought. Cancelled from here as well, its
+                // answer was lost and that part stayed on the account.
+                continue main
+              }
+              let unsentSweep = false
               // Spec `082` §3 — the deal is closed or gone, so nothing expects
               // these to be resting, and the loop has no early return.
               await this.primeCancelBatch(orders)
@@ -20515,10 +20967,38 @@ function createDCABotHelper<
                       +o.price * +o.origQty
                     }, price: ${o.price}`,
                   )
-                  await this.cancelOrderOnExchange(o)
+                  const unsent = `${o.orderId}` === '-1'
+                  const result = await this.cancelOrderOnExchange(o)
+                  if (
+                    this.botType === BotType.dca &&
+                    result?.status === 'FILLED' &&
+                    o.typeOrder === TypeOrderEnum.dealRegular
+                  ) {
+                    void this.handleUnknownOrder(result)
+                  } else if (
+                    // Cancelled by the process that stopped, before it sold
+                    // what the order had bought.
+                    this.botType === BotType.dca &&
+                    o.typeOrder === TypeOrderEnum.dealRegular &&
+                    !(result && +result.executedQty === 0)
+                  ) {
+                    unsentSweep = true
+                  } else if (
+                    unsent &&
+                    // Some venues take the dash out of an id.
+                    /^D-?SR/.test(o.clientOrderId) &&
+                    (result ?? o).status === 'CANCELED'
+                  ) {
+                    unsentSweep = true
+                  }
                 }
               } finally {
                 this.clearCancelBatch()
+              }
+              if (unsentSweep) {
+                // The process stopped between writing down the sale of what
+                // was left over and sending it.
+                await this.sellSweptEntryParts(dealId)
               }
             }
           }
@@ -21290,7 +21770,7 @@ function createDCABotHelper<
       if (activeDeals.length > 0) {
         this.handleLog(`Found ${activeDeals.length} open deals`)
 
-        for (const d of activeDeals) {
+        for (let d of activeDeals) {
           const findFilledTp = this.getOrdersByStatusAndDealId({
             status: 'FILLED',
             dealId: `${d.deal._id}`,
@@ -21415,7 +21895,23 @@ function createDCABotHelper<
                 .map((f) => f.clientOrderId)
                 .join(', ')} for ${d.deal._id}, change deal status to closed`,
             )
-            if (d.deal.profit.total) {
+            // Each target books its own profit: that profit does not say the
+            // close was done. With a target still unbooked it was not, and
+            // the rest of the position is still to be sold.
+            const targetLeft =
+              this.botType === BotType.dca &&
+              findFilledTp.some(
+                (f) =>
+                  f.tpSlTarget &&
+                  ![
+                    ...(d.deal.tpHistory ?? []),
+                    ...(d.deal.tpFilledHistory ?? []),
+                  ].some((h) => h.id === f.clientOrderId) &&
+                  !((d.deal.tpSlTargetFilled ?? []) as string[]).includes(
+                    f.tpSlTarget,
+                  ),
+              )
+            if (d.deal.profit.total && !targetLeft) {
               d.deal.status = DCADealStatusEnum.closed
               this.saveDeal(d, { status: d.deal.status })
               const stop = await this.processDealClose(this.botId, d.deal._id, {
@@ -21476,6 +21972,18 @@ function createDCABotHelper<
           // Spec 414: same point, same rule (places nothing).
           await this.restoreCoinmAverage(d)
           await this.refreshAddFundsDisplayAvg(d)
+          if (!serviceRestart && this.botType === BotType.dca) {
+            // A fill the checks above are booking writes the ledger when it
+            // is done, over a rebuild made meanwhile.
+            await Promise.allSettled(
+              this.getOrdersByStatusAndDealId({
+                status: 'FILLED',
+                dealId: `${d.deal._id}`,
+              }).map((o) => this.bookingFills?.get(o.clientOrderId)),
+            )
+            // What it planned, or the orders placed below are of before it.
+            d = this.getDeal(`${d.deal._id}`) ?? d
+          }
           if (!serviceRestart) {
             // Spec `402`: a fill the order checks above just handed to
             // `processFilledOrder` is still queued for its own `updateDeal`,
@@ -21601,7 +22109,10 @@ function createDCABotHelper<
         if (
           activeDeals.length === 0 &&
           startDeals.length === 0 &&
-          !settings.useMulti
+          !settings.useMulti &&
+          // A terminal bot has one deal. One that closed while the bot was
+          // stopped, found closed by the checks above, ends it.
+          !(this.closeAfterTpFilled && (this.data?.deals?.all ?? 0) > 0)
         ) {
           if (await this.checkInRange(asapSymbols[0])) {
             this.openNewDeal(this.botId, asapSymbols[0])
@@ -26007,6 +26518,94 @@ function createDCABotHelper<
      * @returns {boolean} Indicates order exist or not
      */
 
+    /**
+     * What a fill, or a reduce taken off, changes on the book. The take profit
+     * goes by what rests, not by the last plan: when that plan was never
+     * placed, or a copy of the deal saved meanwhile replaced it, the diff came
+     * out empty and the take profit stayed at the size of before the fill.
+     */
+    protected diffWithTp(findDeal: FullDeal<ExcludeDoc<Deal>>): {
+      new: Grid[]
+      cancel: Grid[]
+    } {
+      const diff = this.findDiff(
+        findDeal.currentOrders,
+        findDeal.previousOrders,
+      )
+      const wanted = findDeal.currentOrders.filter(
+        (g) =>
+          g.type === TypeOrderEnum.dealTP &&
+          !((findDeal.deal.tpSlTargetFilled ?? []) as string[]).includes(
+            g.tpSlTarget ?? '',
+          ) &&
+          !diff.new.some((n) => n.newClientOrderId === g.newClientOrderId),
+      )
+      const resting = this.restingTakeProfits(`${findDeal.deal._id}`)
+      const left = (o: Order) =>
+        +o.origQty - (parseFloat(o.executedQty) || 0)
+      return this.botType !== BotType.dca || !resting.length
+        ? diff
+        : {
+            ...diff,
+            new: [
+              ...diff.new,
+              ...wanted.filter((g) =>
+                g.tpSlTarget
+                  ? !resting.some(
+                      (o) =>
+                        o.tpSlTarget === g.tpSlTarget &&
+                        +o.origPrice === g.price &&
+                        +o.origQty === g.qty,
+                    )
+                  : resting.length === 1 &&
+                    !resting[0].tpSlTarget &&
+                    left(resting[0]) < g.qty,
+              ),
+            ],
+          }
+    }
+    /**
+     * Resting take-profit targets that a new order of the same target replaces
+     * and that the diff does not cancel. The diff compares with the last plan,
+     * which is not always what rests: a start or a reload plans again before
+     * the fills of the meantime are booked. Left alone, both orders of the
+     * target rest and the ladder closes more than the deal holds.
+     */
+    protected staleTargets(
+      dealId: string,
+      placed: Grid[],
+      cancelled: Grid[],
+    ): Grid[] {
+      const targets = placed.filter(
+        (g) => g.type === TypeOrderEnum.dealTP && g.tpSlTarget,
+      )
+      if (!targets.length || this.botType !== BotType.dca) {
+        return []
+      }
+      return this.getOrdersByStatusAndDealId({
+        dealId,
+        status: ['NEW', 'PARTIALLY_FILLED'],
+      })
+        .filter(
+          (o) =>
+            o.typeOrder === TypeOrderEnum.dealTP &&
+            !o.reduceFundsId &&
+            targets.some(
+              (g) =>
+                g.tpSlTarget === o.tpSlTarget &&
+                g.newClientOrderId !== o.clientOrderId &&
+                (g.price !== +o.origPrice || g.qty !== +o.origQty),
+            ) &&
+            !cancelled.some(
+              (g) => g.tpSlTarget === o.tpSlTarget && g.price === +o.price,
+            ),
+        )
+        .map((o) => ({ ...this.mapOrderToGrid(o), tpSlTarget: o.tpSlTarget }))
+    }
+    /** DCA orders and additions whose fill `updateDeal` has not finished with. */
+    protected bookingFills?: Map<string, Promise<unknown>>
+    /** Of those, the ones a rebuild of the deal books and places for. */
+    protected rebuildBookings?: Set<string>
     isOrderExistInDeal(n: Grid, type: TypeOrderEnum, dealId: string): boolean {
       if (this.orders && this.orders.size > 0) {
         const newOrder = Boolean(
@@ -26018,7 +26617,19 @@ function createDCABotHelper<
               parseFloat(o.origPrice) === n.price &&
               o.side === n.side &&
               parseFloat(o.origQty) === n.qty &&
-              o.typeOrder === type,
+              o.typeOrder === type &&
+              // A reduce is not the take profit, whatever its price and size.
+              (this.botType !== BotType.dca ||
+                !o.reduceFundsId ||
+                n.newClientOrderId.startsWith('D-TPR')) &&
+              // Nor is an added-funds order a DCA level.
+              (this.botType !== BotType.dca ||
+                !o.addFundsId ||
+                n.newClientOrderId.startsWith('D-ROA')) &&
+              // Two take-profit targets can round to one price and size.
+              (!o.tpSlTarget ||
+                !n.tpSlTarget ||
+                o.tpSlTarget === n.tpSlTarget),
           ),
         )
         if (!newOrder) {
@@ -26027,7 +26638,11 @@ function createDCABotHelper<
             status: 'FILLED',
           }).find(
             (o) =>
-              this.ordersInBetweenUpdates.has(o.clientOrderId) &&
+              // Queued for its booking, or being booked: until that ends the
+              // deal's ladder still lists the level, and a start or a reload
+              // placing from it would buy the level twice.
+              (this.ordersInBetweenUpdates.has(o.clientOrderId) ||
+                !!this.bookingFills?.has(o.clientOrderId)) &&
               parseFloat(o.origPrice) === n.price &&
               o.side === n.side &&
               parseFloat(o.origQty) === n.qty &&
@@ -26238,7 +26853,14 @@ function createDCABotHelper<
         await this.primeCancelBatch(toCancel)
         try {
           for (const order of toCancel) {
-            await this.cancelOrderOnExchange(order, false)
+            const result = await this.cancelOrderOnExchange(order, false)
+            if (
+              this.botType === BotType.dca &&
+              result?.status === 'FILLED'
+            ) {
+              // As after the placements below: what it had bought is sold.
+              void this.handleUnknownOrder(result)
+            }
           }
         } finally {
           this.clearCancelBatch()
@@ -26291,7 +26913,15 @@ function createDCABotHelper<
         // FILLED. Their base has already gone; a new order in this diff at the
         // same level is their re-size, and placing it trades that base again.
         const filledOnCancel: Grid[] = []
-        for (const order of orders.cancel.sort((a) =>
+        // A take-profit target the venue filled in full under its cancel.
+        let filledTarget: Order | undefined
+        // A cancel found a take profit had sold more than the deal knew.
+        let soldMore = false
+        const cancel = [
+          ...orders.cancel,
+          ...this.staleTargets(dealId, orders.new, orders.cancel),
+        ]
+        for (const order of cancel.sort((a) =>
           a.type === TypeOrderEnum.dealTP ? -1 : 1,
         )) {
           // The previous take-profit leaves the diff because its replacement,
@@ -26300,13 +26930,14 @@ function createDCABotHelper<
           // deal on that fraction and market-sold the rest, the same defect the
           // `toPlace` loop's cancel below opts out of (spec `007`). A TP the
           // venue filled in full still comes back FILLED (spec `026`). Scoped to
-          // the DCA single take-profit, the set `setFilledInsteadOfCanceled`
-          // declined to promote before 1.56.3; multi-TP targets and combo keep
-          // their promotion.
+          // DCA; combo keeps its promotion. A target of a take-profit ladder is
+          // re-sized here the same way (as in `cancelOrderForRebuild`): its
+          // promotion marked it taken on a part of its size, and booked that
+          // through `updateDeal`, whose lock the fill that asked for this
+          // re-size still holds. Neither ever returned, with every target
+          // already cancelled.
           const resizesTp =
-            order.type === TypeOrderEnum.dealTP &&
-            !order.tpSlTarget &&
-            this.botType === BotType.dca
+            order.type === TypeOrderEnum.dealTP && this.botType === BotType.dca
           const o = await this.cancelGridOnExchange(
             order,
             order.type === TypeOrderEnum.dealTP,
@@ -26321,6 +26952,21 @@ function createDCABotHelper<
             filledOnCancel.push(order)
           }
           if (
+            o?.status === 'FILLED' &&
+            resizesTp &&
+            o.tpSlTarget
+          ) {
+            filledTarget = o
+            continue
+          }
+          if (o && resizesTp && deal && o.status !== 'FILLED') {
+            const live = this.getDeal(dealId) ?? deal
+            if (this.recordRebuildTpFill(live, o)) {
+              this.saveDeal(live, { tpHistory: live.deal.tpHistory })
+              soldMore = true
+            }
+          }
+          if (
             o?.status === 'FILLED' ||
             (o?.status === 'PARTIALLY_FILLED' &&
               o.typeOrder === TypeOrderEnum.dealTP)
@@ -26331,6 +26977,30 @@ function createDCABotHelper<
               return o
             }
           }
+        }
+        if (soldMore && !filledTarget && deal) {
+          // The new ones were sized as if that part were still held.
+          const live = this.getDeal(dealId) ?? deal
+          const targets = await this.planTpAgain(dealId, live)
+          orders = {
+            ...orders,
+            new: [
+              ...orders.new.filter((o) => o.type !== TypeOrderEnum.dealTP),
+              ...targets,
+            ],
+          }
+        }
+        if (filledTarget) {
+          // The orders below were sized with that target still open. Book it
+          // first, not awaited: its booking needs the lock the caller may hold.
+          this.handleLog(
+            `Deal ${dealId}: take-profit target ${filledTarget.clientOrderId} filled before its cancel, sizing the others again after it is booked`,
+          )
+          void this.processFilledOrder(filledTarget).then(() =>
+            this.placeTpAgain(dealId),
+          )
+          this.endMethod(_id)
+          return
         }
         if (
           [
@@ -26345,6 +27015,33 @@ function createDCABotHelper<
         /**
          * Add new orders, add them to orders property
          */
+        if (this.botType === BotType.dca) {
+          // A plan made before a target's fill was booked still holds that
+          // target (filled maybe while the others were cancelled above), and
+          // placing it sells its part a second time.
+          const filledTargets = new Set(
+            this.getOrdersByStatusAndDealId({ dealId, status: 'FILLED' })
+              .filter(
+                (o) =>
+                  o.typeOrder === TypeOrderEnum.dealTP &&
+                  !o.reduceFundsId &&
+                  !!o.tpSlTarget &&
+                  this.underfilledTpQty(o) <= 0,
+              )
+              .map((o) => o.tpSlTarget),
+          )
+          if (filledTargets.size) {
+            orders = {
+              ...orders,
+              new: orders.new.filter(
+                (g) =>
+                  g.type !== TypeOrderEnum.dealTP ||
+                  !g.tpSlTarget ||
+                  !filledTargets.has(g.tpSlTarget),
+              ),
+            }
+          }
+        }
         const toPlace = [...orders.new]
           .filter((n) => {
             const resize = filledOnCancel.find(
@@ -26541,6 +27238,18 @@ function createDCABotHelper<
           const get = this.getOrderFromMap(order.newClientOrderId)
           if (get && get.status !== 'CANCELED') {
             this.handleLog(`Order duplicate: ${order.newClientOrderId}`)
+            continue
+          }
+          if (
+            this.botType === BotType.dca &&
+            order.type === TypeOrderEnum.dealTP &&
+            this.pendingClose?.has(dealId)
+          ) {
+            // Another take profit filled meanwhile and is closing the deal,
+            // which sells all that is left.
+            this.handleLog(
+              `Deal ${dealId} is being closed by a filled take profit. Skip ${order.newClientOrderId}`,
+            )
             continue
           }
           if (!this.isOrderExistInDeal(order, order.type, dealId)) {
@@ -26992,7 +27701,16 @@ function createDCABotHelper<
           await this.primeCancelBatch(toCancel)
           try {
             for (const order of toCancel) {
-              await this.cancelOrderOnExchange(order, false)
+              const result = await this.cancelOrderOnExchange(order, false)
+              if (
+                this.botType === BotType.dca &&
+                result?.status === 'FILLED'
+              ) {
+                // It had bought a part, and the deal's own close sweep now
+                // finds it cancelled already. Not awaited: its booking waits
+                // for that close.
+                void this.handleUnknownOrder(result)
+              }
             }
           } finally {
             this.clearCancelBatch()
@@ -27141,7 +27859,7 @@ function createDCABotHelper<
         ]
         const findDeal = this.getDeal(dealId)
         const pendingReduceFunds = findDeal
-          ? this.getPendingReduceFunds(findDeal)
+          ? this.getPendingReduceFunds(findDeal, deal?.tpHistory)
           : { base: 0, quote: 0 }
         const reduceFundsBase = (
           findDeal?.deal.reduceFunds ??
@@ -31033,6 +31751,25 @@ function createDCABotHelper<
             status: ['FILLED', 'PARTIALLY_FILLED'],
             dealId,
           }).filter((o) => isLadderOrder(o))
+          if (this.botType === BotType.dca) {
+            // A level cancelled with a part bought was counted while it
+            // rested. It is sent again only if the ladder still has its price;
+            // on a re-spaced ladder it stays a used level, or the deal buys
+            // one level more than configured.
+            const at = (o: { origPrice: string }) => +o.origPrice
+            filledRegular.push(
+              ...this.getOrdersByStatusAndDealId({
+                status: 'CANCELED',
+                dealId,
+              }).filter(
+                (o) =>
+                  isLadderOrder(o) &&
+                  +o.executedQty > 0 &&
+                  !orders.some((l) => l.price === at(o)) &&
+                  !filledRegular.some((f) => at(f) === at(o)),
+              ),
+            )
+          }
           let left = 0
           try {
             left = dcaOrdersCount - filledRegular.length
@@ -31721,7 +32458,13 @@ function createDCABotHelper<
             // completes its level is counted as that level.
             this.onDcaChaseFilled(dealId, order)
           }
-          this.updateDeal(this.botId, order)
+          const booking = (this.bookingFills ??= new Map())
+          booking.set(
+            order.clientOrderId,
+            this.updateDeal(this.botId, order).finally(() =>
+              booking.delete(order.clientOrderId),
+            ),
+          )
           if (order.addFundsId) {
             this.onEntrySliceFilled(dealId, order.clientOrderId)
           }
@@ -34131,7 +34874,17 @@ function createDCABotHelper<
         return
       }
       await this.updatePartiallyFilledTP(order)
-      this.armLostClose(order)
+      if (
+        !this.armLostClose(order) &&
+        order.dealId &&
+        !this.isOwnCancel(order.clientOrderId)
+      ) {
+        // Its rest lost its exit, like an order cancelled with nothing sold.
+        this.handleLog(
+          `TP ${order.clientOrderId} of deal ${order.dealId} was ${order.status} on the exchange with ${order.executedQty} of ${order.origQty} filled, not by the bot. Checking the deal in ${canceledTpRestoreDelayMs / 1000}s`,
+        )
+        this.armCanceledTpRestore(`${order.dealId}`, 0)
+      }
     }
 
     /**
@@ -34594,10 +35347,11 @@ function createDCABotHelper<
       const level = venueCanceledDcaLevel({
         order,
         currentOrders: findDeal.currentOrders,
+        // An add-funds order resting at the level's price is not the level.
         resting: this.getOrdersByStatusAndDealId({
           dealId,
           status: ['NEW', 'PARTIALLY_FILLED'],
-        }),
+        }).filter((o) => !o.addFundsId),
         dealRegular: TypeOrderEnum.dealRegular,
       })
       if (!level) {
@@ -34641,10 +35395,11 @@ function createDCABotHelper<
       const level = venueCanceledDcaLevel({
         order,
         currentOrders: findDeal.currentOrders,
+        // An add-funds order resting at the level's price is not the level.
         resting: this.getOrdersByStatusAndDealId({
           dealId,
           status: ['NEW', 'PARTIALLY_FILLED'],
-        }),
+        }).filter((o) => !o.addFundsId),
         dealRegular: TypeOrderEnum.dealRegular,
       })
       if (!level) {
@@ -34733,6 +35488,37 @@ function createDCABotHelper<
       return true
     }
 
+    /**
+     * A whole-deal close cancelled the resting reduce-funds orders with the
+     * rest of the book. Their entries go too: the close is sized net of what
+     * is pending, so a reduce nothing will send again was left out of it and
+     * its coins stayed behind on a closed deal. What such an order sold before
+     * its cancel is in `tpHistory`.
+     */
+    private dropSweptReduces(findDeal: FullDeal<ExcludeDoc<Deal>>) {
+      const before = findDeal.deal.pendingReduceFunds ?? []
+      if (!before.length || this.botType !== BotType.dca) {
+        return
+      }
+      const resting = this.getOrdersByStatusAndDealId({
+        dealId: `${findDeal.deal._id}`,
+        status: ['NEW', 'PARTIALLY_FILLED'],
+      })
+      const standing = before.filter((r) =>
+        resting.some((o) => o.reduceFundsId === r.id),
+      )
+      if (standing.length === before.length) {
+        return
+      }
+      this.handleLog(
+        `Deal ${findDeal.deal._id} is closing, ${before.length - standing.length} pending reduction(s) close with it`,
+      )
+      findDeal.deal.pendingReduceFunds = standing as Deal['pendingReduceFunds']
+      this.saveDeal(findDeal, {
+        pendingReduceFunds: findDeal.deal.pendingReduceFunds,
+      })
+    }
+
     @IdMute(mutex, (order: Order) => `${order.botId}${order.dealId}update`)
     private async dropCanceledReduceFunds(order: Order) {
       const { dealId } = order
@@ -34775,7 +35561,7 @@ function createDCABotHelper<
         this.botId,
         findDeal.deal.symbol.symbol,
         dealId,
-        this.findDiff(findDeal.currentOrders, findDeal.previousOrders),
+        this.diffWithTp(findDeal),
       )
     }
 
@@ -35121,6 +35907,45 @@ function createDCABotHelper<
     }
 
     /** One pending restore per deal; a newer cancel replaces it. Spec 095 §4.7. */
+    /**
+     * A take profit the restart found written down and unknown to the
+     * exchange, too young to call never sent. It held the place of the deal's
+     * exit until the next restart. Ask once more when it is old enough, and
+     * put the take profit back if the answer is the same.
+     */
+    private armUnsentTpRecheck(order: Order, reason: string) {
+      const { dealId, clientOrderId } = order
+      const known = Math.max(order.transactTime ?? 0, order.updateTime ?? 0)
+      const wait = neverPlacedOrderRetireMinAgeMs(reason) - (Date.now() - known)
+      if (
+        this.botType !== BotType.dca ||
+        !dealId ||
+        order.reduceFundsId ||
+        `${order.orderId ?? ''}` !== '-1' ||
+        !known ||
+        !(wait > 0)
+      ) {
+        return
+      }
+      const key = `unsent-${clientOrderId}`
+      clearTimeout(this.canceledTpRestoreTimers.get(key))
+      const timer = setTimeout(async () => {
+        this.canceledTpRestoreTimers.delete(key)
+        const held = this.getOrderFromMap(clientOrderId)
+        if (!this.shouldProceed() || !held || `${held.orderId}` !== '-1') {
+          return
+        }
+        const answer = await this.getOrderForReconcile(held, {})
+        if (
+          isDefinitiveOrderNotFound(answer, this.data?.exchange) &&
+          this.retireNeverPlacedOrder(held, `${answer?.reason}`)
+        ) {
+          await this.restoreCanceledTp(this.botId, dealId, 0)
+        }
+      }, wait + 1000)
+      this.canceledTpRestoreTimers.set(key, timer)
+    }
+
     armCanceledTpRestore(dealId: string, deferrals: number) {
       const pending = this.canceledTpRestoreTimers.get(dealId)
       if (pending) {
@@ -35153,13 +35978,39 @@ function createDCABotHelper<
       deferrals: number,
     ): Promise<void> {
       const deal = this.getDeal(dealId)
-      const planned = (deal?.currentOrders ?? []).filter(
+      if (deal?.currentOrders.length) {
+        // The plan in memory can be of before the last fill.
+        await this.planTpAgain(dealId, deal, true)
+      }
+      const planned = (this.getDeal(dealId)?.currentOrders ?? []).filter(
         (g) =>
           g.type === TypeOrderEnum.dealTP &&
           !((deal?.deal.tpSlTargetFilled ?? []) as string[]).includes(
             g.tpSlTarget ?? '',
           ),
       )
+      const resting = this.getOrdersByStatusAndDealId({
+        dealId,
+        status: ['NEW', 'PARTIALLY_FILLED'],
+      }).filter(
+        // A resting reduce is not the deal's exit.
+        (o) => o.typeOrder === TypeOrderEnum.dealTP && !o.reduceFundsId,
+      )
+      // Of a take-profit ladder the cancelled target is missing; the others
+      // still rest and say nothing about it. One that rests at another size
+      // than planned goes too: a cancelled target that had sold a part leaves
+      // less to share out, and the rest would be refused for balance.
+      const missing = planned.filter(
+        (g) =>
+          !g.tpSlTarget ||
+          !resting.some(
+            (o) =>
+              o.tpSlTarget === g.tpSlTarget &&
+              +o.origPrice === g.price &&
+              +o.origQty === g.qty,
+          ),
+      )
+      const ladder = planned.some((g) => g.tpSlTarget)
       const decision = decideCanceledTpRestore({
         proceed: this.shouldProceed(),
         botStatus: this.data?.status,
@@ -35167,11 +36018,8 @@ function createDCABotHelper<
         closing: Boolean(deal?.closeBySl || deal?.closeByTp),
         marketClose: deal ? await this.isDealForTPLevelCheck(deal) : false,
         reconcileRunning: Boolean(this.blockCheck || this.serviceRestart),
-        restingTp: this.getOrdersByStatusAndDealId({
-          dealId,
-          status: ['NEW', 'PARTIALLY_FILLED'],
-        }).filter((o) => o.typeOrder === TypeOrderEnum.dealTP).length,
-        plannedTp: planned.length,
+        restingTp: ladder && missing.length ? 0 : resting.length,
+        plannedTp: missing.length,
       })
       if (decision.action === 'defer') {
         if (deferrals < canceledTpRestoreMaxDeferrals) {
@@ -35193,7 +36041,7 @@ function createDCABotHelper<
         return
       }
       this.handleLog(
-        `Deal ${dealId} has no take-profit on the exchange after an external cancel. Placing ${planned.length} TP order(s) again`,
+        `Deal ${dealId} lost ${missing.length} of ${planned.length} take-profit order(s) to an external cancel. Placing ${missing.length} TP order(s) again`,
       )
       await this.placeOrdersHoldingDealLock(
         this.botId,
@@ -35202,7 +36050,7 @@ function createDCABotHelper<
         {
           // A fresh id: the plan still carries the id of the order that was
           // just cancelled, and not every venue accepts one twice.
-          new: planned.map((g) => ({
+          new: missing.map((g) => ({
             ...g,
             newClientOrderId: this.getOrderId(
               g.tpSlTarget ? (g.sl ? 'D-MSL' : 'D-MTP') : 'D-TP',
@@ -35262,6 +36110,14 @@ function createDCABotHelper<
        * through `cancelOrderForRebuild`.
        */
       resize = false,
+      /**
+       * The caller closes the deal with an order of its own right after. What
+       * a take profit had sold by then is a partial take profit, as on a
+       * resize: booked as the close, it closed the deal on what was counted
+       * before the DCA orders were cancelled, and left out what those had
+       * bought.
+       */
+      beforeClose = false,
     ): Promise<Order[]> {
       const filled: Order[] = []
       if (this.exchange && this.data && this.orders) {
@@ -35295,12 +36151,23 @@ function createDCABotHelper<
         await this.primeCancelBatch(toCancel)
         try {
           for (const order of toCancel) {
-            const result = resize
-              ? await this.cancelOrderForRebuild(order)
+            const result =
+              resize ||
+              (beforeClose &&
+                this.botType === BotType.dca &&
+                isRebuildCloseOrder(order))
+              ? await this.cancelOrderForRebuild(order, !!beforeClose)
               : await this.cancelOrderOnExchange(order)
             if (result?.status === 'FILLED') {
               filled.push(result)
-              this.handleUnknownOrder(result)
+              // A rebuild books its DCA fills itself, before it plans again.
+              if (
+                !resize ||
+                this.botType !== BotType.dca ||
+                result.typeOrder !== TypeOrderEnum.dealRegular
+              ) {
+                this.handleUnknownOrder(result)
+              }
             }
           }
         } finally {
@@ -42895,7 +43762,10 @@ function createDCABotHelper<
             filled
               .filter(
                 (o) =>
-                  o.typeOrder === TypeOrderEnum.dealRegular &&
+                  (o.typeOrder === TypeOrderEnum.dealRegular ||
+                    // A take-profit target or a reduce: `updateDeal` books
+                    // those too, and a start finds them filled the same way.
+                    (!this.combo && o.typeOrder === TypeOrderEnum.dealTP)) &&
                   !isAddFundsOrder(o) &&
                   !bookedFills?.has(o.clientOrderId),
               )
@@ -43049,6 +43919,21 @@ function createDCABotHelper<
       const orders = this.getOrdersByStatusAndDealId({
         dealId: `${d.deal._id}`,
       })
+      if (
+        this.getDeal(`${d.deal._id}`)?.deal.status !== d.deal.status ||
+        orders.some(
+          (o) =>
+            o.typeOrder === TypeOrderEnum.dealTP &&
+            o.status === 'FILLED' &&
+            !o.reduceFundsId &&
+            !o.tpSlTarget &&
+            !(this.underfilledTpQty(o) > 0),
+        )
+      ) {
+        // Its take profit filled while the bot was away: the deal is closing,
+        // and a reduce or an addition sent now trades outside of it.
+        return
+      }
       const add = splitPendingFunds(
         d.deal.pendingAddFunds ?? [],
         orders,
@@ -43679,6 +44564,8 @@ function createDCABotHelper<
      */
     protected async cancelOrderForRebuild(
       order: Order,
+      /** The close that follows sells the rest, however little it is. */
+      beforeClose = false,
     ): Promise<Order | null | undefined> {
       const closeOrder = isRebuildCloseOrder(order)
       const result = await this.cancelOrderOnExchange(
@@ -43691,7 +44578,20 @@ function createDCABotHelper<
       if (!result || !closeOrder || result.status === 'FILLED' || !findDeal) {
         return result
       }
+      // Before a close the rest is sold with whatever else the deal holds,
+      // unless the rest is all it holds: a DCA order with a part bought is
+      // booked after this cancel, and the close must sell that too.
+      const entryPart =
+        beforeClose &&
+        this.getOrdersByStatusAndDealId({
+          dealId: `${findDeal.deal._id}`,
+          status: ['NEW', 'PARTIALLY_FILLED'],
+        }).some(
+          (o) =>
+            o.typeOrder === TypeOrderEnum.dealRegular && +o.executedQty > 0,
+        )
       if (
+        !entryPart &&
         +result.executedQty > 0 &&
         (await this.rebuildTpLeftDust(findDeal, result))
       ) {
@@ -43706,6 +44606,57 @@ function createDCABotHelper<
         await this.saveDeal(findDeal, { tpHistory: findDeal.deal.tpHistory })
       }
       return result
+    }
+    /**
+     * Book the DCA orders a rebuild cancelled with a part filled (or found
+     * filled) before it plans the deal again. Booked alongside, `updateDeal`
+     * planned from the ladder of before the edit and the last plan written
+     * won: a deal set to more levels kept the old ones. `updateDeal` places
+     * nothing for these fills; the rebuild does.
+     */
+    private async bookRebuildFills(
+      findDeal: FullDeal<ExcludeDoc<Deal>>,
+      filled: Order[] | void,
+    ): Promise<FullDeal<ExcludeDoc<Deal>>> {
+      if (this.botType !== BotType.dca) {
+        return findDeal
+      }
+      const fills = (filled ?? []).filter(
+        (o) => o.typeOrder === TypeOrderEnum.dealRegular,
+      )
+      if (!fills.length) {
+        // A take profit cancelled part filled was recorded on the live deal.
+        const held = this.getDeal(`${findDeal.deal._id}`)
+        if (held) {
+          findDeal.deal.tpHistory = held.deal.tpHistory
+        }
+        return findDeal
+      }
+      const ids = (this.rebuildBookings ??= new Set())
+      for (const o of fills) {
+        ids.add(o.clientOrderId)
+        try {
+          await this.handleUnknownOrder(o)
+          await this.bookingFills?.get(o.clientOrderId)
+        } finally {
+          ids.delete(o.clientOrderId)
+        }
+      }
+      const live = this.getDeal(`${findDeal.deal._id}`)
+      if (!live || live === findDeal) {
+        return findDeal
+      }
+      // The booking may have replaced the deal in memory; what the edit wrote
+      // on the copy it was given goes on.
+      const { settings, trailingLevel, trailingMode } = findDeal.deal
+      const { moveSlActivated, moveSlArmed, avgPrice } = live.deal
+      live.deal.settings = { ...settings, avgPrice }
+      live.deal.trailingLevel = trailingLevel
+      live.deal.trailingMode = trailingMode
+      live.deal.moveSlActivated =
+        findDeal.deal.moveSlActivated ?? moveSlActivated
+      live.deal.moveSlArmed = findDeal.deal.moveSlArmed ?? moveSlArmed
+      return live
     }
     /**
      * Spec `373`. Did the cancels of a rebuild find the deal's whole-position
@@ -43883,8 +44834,10 @@ function createDCABotHelper<
         if (this.rebuildFoundTpFilled(dealId, filled)) {
           return
         }
+        findDeal = await this.bookRebuildFills(findDeal, filled)
       }
       if (findDeal.deal.status !== DCADealStatusEnum.start) {
+        const ladderBefore = this.getDeal(dealId)?.initialOrders
         findDeal.initialOrders = await this.createInitialDealOrders(
           findDeal.deal.symbol.symbol,
           findDeal.deal.initialPrice,
@@ -43902,7 +44855,13 @@ function createDCABotHelper<
           findDeal.deal,
           false,
         )
-        findDeal.initialOrders = this.getDealInitialOrders(dealId)
+        // Planning the current orders can move a level to the market, and
+        // writes that ladder on the deal in memory. Anything else there is the
+        // ladder of before this rebuild.
+        const ladderNow = this.getDeal(dealId)?.initialOrders
+        if (ladderNow && ladderNow !== ladderBefore) {
+          findDeal.initialOrders = ladderNow
+        }
       }
       if (
         findDeal.deal.status !== DCADealStatusEnum.start &&
@@ -44032,8 +44991,18 @@ function createDCABotHelper<
           this.botId,
           findDeal.deal.symbol.symbol,
           dealId,
-          await this.getOrdersToRestartAfterSettingsUpdate(dealId),
+          this.combo
+            ? await this.getOrdersToRestartAfterSettingsUpdate(dealId)
+            : // This rebuild's plan. A save of a copy read before it (the usage
+              // refresh of a fill booked just now) can put the old one back on
+              // the deal in memory.
+              this.findDiff(findDeal.currentOrders, []),
         )
+        const live = this.getDeal(dealId)
+        if (live && !this.combo) {
+          live.initialOrders = findDeal.initialOrders
+          live.currentOrders = findDeal.currentOrders
+        }
         this.resendPendingFunds(findDeal)
       } else {
         await this.placeBaseOrder(
@@ -46119,7 +47088,19 @@ function createDCABotHelper<
         price,
       )
       const tpQty = tpOrder?.[0]?.qty ?? 0
-      if (tpQty <= +origQty) {
+      // What a resting DCA order has bought so far is in the position, but not
+      // in the take profit until that order completes: a smaller reduce must
+      // not close the deal over it.
+      const partBought =
+        this.botType === BotType.dca && !this.coinm
+          ? this.getOrdersByStatusAndDealId({
+              status: 'PARTIALLY_FILLED',
+              dealId,
+            })
+              .filter((o) => o.typeOrder === TypeOrderEnum.dealRegular)
+              .reduce((sum, o) => sum + +o.executedQty, 0)
+          : 0
+      if (tpQty + partBought <= +origQty) {
         // Nothing is left to keep, so the reduce is fulfilled by closing the
         // deal below. The message must say so: it used to claim the requested
         // qty was "more than" the position even when the two were equal (a
@@ -46152,20 +47133,31 @@ function createDCABotHelper<
         )
       }
       const orders = this.getOrdersByStatusAndDealId({
-        status: 'NEW',
+        status: ['NEW', 'PARTIALLY_FILLED'],
         dealId,
       }).filter((o) => o.typeOrder === TypeOrderEnum.dealTP && !o.reduceFundsId)
       // Spec `082` §3 — the deal's take profits are being pulled so a resized
       // one can be placed below; all of them go, and the loop has no early
-      // return.
+      // return. A partly sold one too: left on the book it still sells its
+      // rest next to the reduce. What it sold is booked as a partial take
+      // profit, as in any re-size.
+      const tpFilled: Order[] = []
       await this.primeCancelBatch(orders)
       try {
         for (const o of orders) {
           this.handleDebug(`Reduce funds | Cancel order ${o.clientOrderId}`)
-          await this.cancelOrderOnExchange(o)
+          const result = await this.cancelOrderForRebuild(o)
+          if (result?.status === 'FILLED') {
+            tpFilled.push(result)
+          }
         }
       } finally {
         this.clearCancelBatch()
+      }
+      if (this.rebuildFoundTpFilled(dealId, tpFilled)) {
+        tpFilled.forEach((o) => void this.handleUnknownOrder(o))
+        this.endMethod(_id)
+        return
       }
       const reduceFundsId = settings.fundsId || v4()
       const order: Order = {
@@ -46226,7 +47218,76 @@ function createDCABotHelper<
           }
         })
       }
+      // A target found filled places the ones left, which have to leave room
+      // for the reduce: booked once the deal lists it.
+      tpFilled.forEach((o) => void this.handleUnknownOrder(o))
+      // The take profits pulled above come back here unless a fill of the
+      // reduce places them: next to a resting limit, sized for what it leaves,
+      // and in full when the reduce was refused. A chase pulls them again on
+      // every re-price, so it waits for its fill.
+      const rests = !!result && result.status !== 'FILLED' && !settings.slice
+      const refused =
+        !result &&
+        !this.orderStatuses.includes(
+          this.getOrderFromMap(order.clientOrderId)?.status ?? 'CANCELED',
+        )
+      if (refused || (rests && order.type === 'LIMIT')) {
+        await this.placeTpAgain(dealId)
+      }
       this.endMethod(_id)
+    }
+
+    /**
+     * Put a deal's take profit back, sized from the deal as it is now: after a
+     * reduce-funds request cancelled it and did not fill, or after a target
+     * of a take-profit ladder filled under a re-size. `getTPOrder` sizes it net of a resting reduce
+     * (`getPendingReduceFunds`), so the two never sell more than the deal
+     * holds; the reduce's fill finds it already right. Left out, the position
+     * had no exit for as long as the reduce rested.
+     */
+    private async placeTpAgain(dealId: string) {
+      const deal = this.getDeal(dealId)
+      if (
+        !deal ||
+        deal.deal.status !== DCADealStatusEnum.open ||
+        deal.closeBySl ||
+        deal.closeByTp
+      ) {
+        return
+      }
+      const { symbol } = deal.deal.symbol
+      await this.placeOrders(this.botId, symbol, dealId, {
+        new: await this.planTpAgain(dealId, deal),
+        cancel: [],
+      })
+    }
+
+    /** Plan the deal's orders from what it holds now; its take profits. */
+    private async planTpAgain(
+      dealId: string,
+      deal: FullDeal<ExcludeDoc<Deal>>,
+      /** The deal needs an exit: a plan without one does not replace the old. */
+      mustClose = false,
+    ): Promise<Grid[]> {
+      const planned = await this.createCurrentDealOrders(
+        deal.deal.symbol.symbol,
+        deal.deal.lastPrice,
+        deal.initialOrders,
+        deal.deal.settings?.avgPrice || deal.deal.avgPrice,
+        deal.deal.initialPrice,
+        dealId,
+        undefined,
+        deal.deal,
+      )
+      if (mustClose && !planned.some((o) => o.type === TypeOrderEnum.dealTP)) {
+        return []
+      }
+      // A save in the meantime puts a new copy of the deal in memory; the plan
+      // has to be on that one, or the next diff compares with the old plan.
+      const live = this.getDeal(dealId) ?? deal
+      live.previousOrders = live.currentOrders
+      live.currentOrders = planned
+      return planned.filter((o) => o.type === TypeOrderEnum.dealTP)
     }
 
     @IdMute(
