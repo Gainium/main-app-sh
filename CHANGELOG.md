@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.157.3] - 2026-12-20
+
+### Added
+
+- Tests that check grid bot orders, split stop losses, trailing, combo take profit levels and coin-margined orders over thousands of generated settings and markets.
+
+### Fixed
+
+- Coin-margined futures: a take profit or stop loss split over several targets is now cut in whole contracts, so the targets together close exactly the position. Before, each target was rounded to a contract on its own and the parts could add up to more or less than the position.
+- Coin-margined futures: after a partial close, the remaining close orders are sized from the value already closed. Before, the closed part was valued wrongly and the next order could be the wrong size.
+- Combo bots on coin-margined futures: an order opens exactly the contracts its grid closes, on Bitget too.
+- Split stop loss: a level that rounds to the average price is moved one tick to the loss side, not the profit side.
+- Trailing stop loss: turning it on for a deal that was already being followed now trails from the current price. Before, an older, better price could hold the stop still until the market passed that price again.
+
 ## [1.157.2] - 2026-12-20
 
 ### Changed
