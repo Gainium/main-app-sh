@@ -93,6 +93,10 @@ import RedisClient, { RedisWrapper } from '../db/redis'
 import { removePaperFormExchangeName } from '../exchange/helpers'
 import { getId } from '.'
 import { CandlesProvider } from './candleProvider'
+import {
+  getRestartHistoryCandles,
+  MIN_RESTART_HISTORY,
+} from './restartHistory'
 import { CandlesRequestBatcher } from './candlesRequests'
 
 const { sleep } = utils
@@ -391,6 +395,8 @@ class InternalIndicator {
   private redisPublisher: RedisWrapper | null = null
   private test = false
   private limitMultiplier = 0
+  /** candles replayed on (re)build — see restartHistory.ts */
+  private historyLength = 0
   private is1d?: boolean = false
   private lastSentUpdateAt = 0
   constructor({
@@ -416,6 +422,10 @@ class InternalIndicator {
     if (created) {
       this.indicator = created
       this.length = getWarmupCandles(indicatorConfig)
+      this.historyLength = getRestartHistoryCandles(
+        indicatorConfig,
+        this.length,
+      )
     } else {
       this.length = 0
     }
@@ -955,7 +965,11 @@ class InternalIndicator {
                     : 200
     const to = this.to || new Date().getTime()
     const step = intervalMap[this.interval]
-    const length = Math.max(Math.ceil(this.length * 2), 500)
+    const length = Math.max(
+      this.historyLength,
+      Math.ceil(this.length * 2),
+      MIN_RESTART_HISTORY,
+    )
     const from = Math.max(1, to - length * step)
     const count = Math.ceil(length / requestStep)
     const data: CandleResponse[] = []
