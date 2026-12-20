@@ -2485,6 +2485,11 @@ export interface ComboDealsSchema extends DCADealsSchema {
    * which readers draw as prices). Absent / null = not armed.
    */
   comboTrail?: ComboTrail | null
+  /**
+   * Spec 578: the nearest closing grid price kept off the exchange because the
+   * take profit closes the deal before it. 0 / absent = nothing held.
+   */
+  gridTpHold?: number
   botId: string
   userId: string
   status: DCADealStatusEnum

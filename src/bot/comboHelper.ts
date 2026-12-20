@@ -23,6 +23,14 @@ import type {
   AddFundsSettings,
 } from '../../types'
 import type { InitialGrid } from './helper'
+import {
+  comboTpReach,
+  isPastLimit,
+  TP_HOLD_MAX_CANCELS,
+  tpHoldLimits,
+  tpHoldOnFor,
+  type TpHoldLimits,
+} from './combo/tpHold'
 import type { FullDeal } from './dcaHelper'
 import type { NewDealTrigger } from './newDealApproval'
 import {
@@ -246,6 +254,12 @@ function createComboBotHelper<
      * the step sends them again ({@link resumeOutOfRangeEntries}).
      */
     private gridHeldOutOfRange: Map<string, Set<string>> = new Map()
+    /** Spec 578: closing levels held past the take profit, by minigrid. */
+    private gridHeldPastTp: Map<string, Set<string>> = new Map()
+    /** Spec 578: pending hold checks by deal, and deals with a fill since. */
+    private tpHoldTimers: Map<string, NodeJS.Timeout> = new Map()
+    private tpHoldFilled: Set<string> = new Set()
+    protected tpHoldSyncDelayMs = 1000
     private usedOrderId: Map<string, Set<string>> = new Map()
     /** Spec `120`: `closeDealById` calls in progress, per deal. */
     private closesRunning: Map<string, number> = new Map()
@@ -3869,6 +3883,14 @@ function createComboBotHelper<
             (g) => !held.get(`${g.minigridId}`)?.has(gridLevelKey(g)),
           )
         }
+        // Spec 578: nor are the ones held past the take profit; the diff
+        // offers them again and the hold decides again.
+        if (this.gridHeldPastTp.size) {
+          prev = prev.filter(
+            (g) =>
+              !this.gridHeldPastTp.get(`${g.minigridId}`)?.has(gridLevelKey(g)),
+          )
+        }
         toPlace = await this.findDiffCombo(
           [
             ...grids,
@@ -3921,6 +3943,7 @@ function createComboBotHelper<
         return
       }
 
+      this.tpHoldFilled.add(`${dealId}`)
       await this.calculateDealBalances(dealId).then(async () => {
         const d = this.getDeal(dealId)
         if (d && minigrid.schema.status !== ComboMinigridStatusEnum.closed) {
@@ -4648,6 +4671,7 @@ function createComboBotHelper<
         for (const m of this.comboLiveMinigrids(dealId)) {
           const id = `${m.schema._id}`
           const behind = this.gridHeldBehind.get(id)
+          const pastTp = this.gridHeldPastTp.get(id)
           const inFlight = (this.pendingOrdersList.get(id) ?? []).filter(
             (g) =>
               g.type === TypeOrderEnum.dealGrid &&
@@ -4666,6 +4690,7 @@ function createComboBotHelper<
               !inPass.has(k) &&
               !flying.has(k) &&
               !behind?.has(k) &&
+              !pastTp?.has(k) &&
               !this.minigridLevelOnBook(m, g, since, now)
             ) {
               missing.push(g)
@@ -4716,6 +4741,10 @@ function createComboBotHelper<
       opts?: { afterTerminalCloseRefusal?: boolean },
     ): Promise<void | Order> {
       orders = await this.orderPassedGridLevels(symbol, dealId, orders)
+      // A close the venue refused for good puts the whole ladder back.
+      if (!opts?.afterTerminalCloseRefusal) {
+        orders = await this.holdLevelsPastTp(dealId, orders)
+      }
       const deal = this.getDeal(dealId)
       const hold = deal ? this.validGridShortfallHold(deal) : undefined
       if (deal && hold) {
@@ -4790,6 +4819,300 @@ function createComboBotHelper<
         orders,
         opts,
       )
+    }
+
+    /** Spec 578 §3: is the hold on for a deal opened then? */
+    protected tpHoldOn(createTime?: number) {
+      return tpHoldOnFor(createTime)
+    }
+
+    /**
+     * Spec 578 §2.5: where closing levels stop being sent and stop being left
+     * alone for this deal. `null`: the hold does not apply, send everything.
+     */
+    private async tpHoldLimitsOf(dealId: string): Promise<TpHoldLimits | null> {
+      try {
+        const deal = this.getDeal(dealId)
+        if (
+          !deal ||
+          deal.deal.status !== DCADealStatusEnum.open ||
+          this.coinm ||
+          (!this.futures && !this.isLong) ||
+          this.data?.flags?.includes(BotFlags.externalTp)
+        ) {
+          return null
+        }
+        const settings = await this.getAggregatedSettings(deal.deal)
+        if (
+          !settings.useTp ||
+          settings.comboUseSmartGrids ||
+          settings.useMultiTp ||
+          (settings.dealCloseCondition ?? CloseConditionEnum.tp) !==
+            CloseConditionEnum.tp ||
+          this.comboTrailingTpOn(settings, deal.deal)
+        ) {
+          return null
+        }
+        let solve = await this.tpSolveInput(deal)
+        if (!(solve.denominator > 0)) {
+          // A deal's first ladder is sent while its usage is still being
+          // worked out; without it there is no take profit price.
+          await this.updateUsage(dealId, false, true, false)
+          solve = await this.tpSolveInput(this.getDeal(dealId) ?? deal)
+        }
+        const closingSide = this.isLong ? OrderSideEnum.sell : OrderSideEnum.buy
+        const levels = this.comboLiveMinigrids(dealId)
+          .flatMap((m) => m.currentOrders)
+          .filter(
+            (g) => g.type === TypeOrderEnum.dealGrid && g.side === closingSide,
+          )
+          .map((g) => ({ price: +g.price, qty: +g.qty }))
+        const limits = tpHoldLimits(
+          this.isLong,
+          comboTpReach(
+            solve,
+            +(settings.tpPerc ?? 0) / 100,
+            levels,
+          ),
+          levels.map((l) => l.price),
+        )
+        if (!limits || !(await this.tpHoldOn(deal.deal.createTime))) {
+          return null
+        }
+        // The price is already past what is sent and the deal is still open:
+        // the take profit did not close it, so nothing may be held back.
+        const market = await this.getLatestPrice(deal.deal.symbol.symbol)
+        return market > 0 && isPastLimit(this.isLong, market, limits.send)
+          ? null
+          : limits
+      } catch (e) {
+        this.handleWarn(
+          `Deal ${dealId}: take profit hold skipped: ${(e as Error)?.message ?? e}`,
+        )
+        return null
+      }
+    }
+
+    /**
+     * Spec 578 §2.2: keep closing levels the take profit closes the deal
+     * before out of a placement pass.
+     */
+    private async holdLevelsPastTp(
+      dealId: string,
+      orders: { new: Grid[]; cancel: Grid[] },
+    ): Promise<{ new: Grid[]; cancel: Grid[] }> {
+      const closingSide = this.isLong ? OrderSideEnum.sell : OrderSideEnum.buy
+      const lines = orders.new.filter(
+        (g) =>
+          g.type === TypeOrderEnum.dealGrid &&
+          g.side === closingSide &&
+          !!g.minigridId,
+      )
+      if (!lines.length) {
+        return orders
+      }
+      const limits = await this.tpHoldLimitsOf(dealId)
+      const held = new Set<string>()
+      for (const g of lines) {
+        if (limits && isPastLimit(this.isLong, +g.price, limits.send)) {
+          held.add(g.newClientOrderId)
+          this.markHeldPastTp(g)
+        } else {
+          this.gridHeldPastTp?.get(`${g.minigridId}`)?.delete(gridLevelKey(g))
+        }
+      }
+      if (!held.size) {
+        return orders
+      }
+      for (const id of new Set(lines.map((g) => `${g.minigridId}`))) {
+        this.pendingOrdersList.set(
+          id,
+          (this.pendingOrdersList.get(id) ?? []).filter(
+            (o) => !held.has(o.newClientOrderId),
+          ),
+        )
+      }
+      this.handleDebug(
+        `Deal ${dealId}: ${held.size} grid level(s) past the take profit not sent, beyond ${limits?.send}`,
+      )
+      this.scheduleTpHoldSync(this.getDeal(dealId))
+      return {
+        ...orders,
+        new: orders.new.filter((g) => !held.has(g.newClientOrderId)),
+      }
+    }
+
+    private markHeldPastTp(g: Grid) {
+      const id = `${g.minigridId}`
+      this.gridHeldPastTp.set(
+        id,
+        (this.gridHeldPastTp.get(id) ?? new Set()).add(gridLevelKey(g)),
+      )
+    }
+
+    /**
+     * Spec 578: run the hold check of a deal shortly, once, outside whatever
+     * lock the caller is in ({@link syncTpHold} places orders).
+     */
+    private scheduleTpHoldSync(deal?: FullDeal<CleanComboDealsSchema>) {
+      const dealId = `${deal?.deal._id ?? ''}`
+      if (
+        !deal ||
+        this.tpHoldTimers.has(dealId) ||
+        (!this.tpHoldFilled.has(dealId) &&
+          !deal.deal.gridTpHold &&
+          !this.comboLiveMinigrids(dealId).some(
+            (m) => this.gridHeldPastTp.get(`${m.schema._id}`)?.size,
+          ))
+      ) {
+        return
+      }
+      const timer = setTimeout(() => {
+        this.tpHoldTimers.delete(dealId)
+        this.syncTpHold(dealId).catch((e) =>
+          this.handleWarn(
+            `Deal ${dealId}: take profit hold check failed: ${(e as Error)?.message ?? e}`,
+          ),
+        )
+      }, this.tpHoldSyncDelayMs)
+      timer.unref?.()
+      this.tpHoldTimers.set(dealId, timer)
+    }
+
+    /**
+     * Spec 578 §2.3/§2.4: send held levels the take profit has moved away
+     * from, pull resting ones far past it after a fill, record the hold.
+     */
+    private async syncTpHold(dealId: string) {
+      const deal = this.getDeal(dealId)
+      if (
+        !this.loadingComplete ||
+        !deal ||
+        deal.deal.status !== DCADealStatusEnum.open ||
+        deal.closeBySl ||
+        deal.closeByTp ||
+        this.isDealClosing(dealId) ||
+        this.dealBookRebuildInFlight(dealId) ||
+        this.allowToPlaceOrders.get(dealId) === false
+      ) {
+        return
+      }
+      const filled = this.tpHoldFilled.delete(dealId)
+      const closingSide = this.isLong ? OrderSideEnum.sell : OrderSideEnum.buy
+      const limits = await this.tpHoldLimitsOf(dealId)
+      const now = Date.now()
+      const back: Grid[] = []
+      const live = this.comboLiveMinigrids(dealId)
+      for (const m of live) {
+        const id = `${m.schema._id}`
+        const keys = this.gridHeldPastTp.get(id)
+        if (!keys?.size) {
+          continue
+        }
+        const ladder = new Map(
+          m.currentOrders
+            .filter((g) => g.type === TypeOrderEnum.dealGrid)
+            .map((g) => [gridLevelKey(g), g]),
+        )
+        const since = +(m.schema.updateTime ?? 0) || 0
+        for (const k of [...keys]) {
+          const g = ladder.get(k)
+          if (!g || this.minigridLevelOnBook(m, g, since, now)) {
+            keys.delete(k)
+          } else if (
+            !limits ||
+            !isPastLimit(this.isLong, +g.price, limits.send)
+          ) {
+            keys.delete(k)
+            back.push({ ...g, newClientOrderId: this.getOrderId('CMB-GR') })
+          }
+        }
+      }
+      const pull: Grid[] = []
+      if (filled && limits) {
+        const ladders = new Map(
+          live.map((m) => [
+            `${m.schema._id}`,
+            new Map(m.currentOrders.map((g) => [gridLevelKey(g), g])),
+          ]),
+        )
+        const resting = this.getOrdersByStatusAndDealId({
+          dealId,
+          status: 'NEW',
+        })
+          .filter(
+            (o) =>
+              o.typeOrder === TypeOrderEnum.dealGrid &&
+              (o.side === 'BUY' ? OrderSideEnum.buy : OrderSideEnum.sell) ===
+                closingSide &&
+              !(+o.executedQty > 0) &&
+              isPastLimit(this.isLong, +o.origPrice, limits.keep),
+          )
+          .map((o) => this.mapOrderToGrid(o))
+          // Only a level the ladder can give back.
+          .filter((g) => ladders.get(`${g.minigridId}`)?.has(gridLevelKey(g)))
+          .sort((a, b) => (+b.price - +a.price) * (this.isLong ? 1 : -1))
+        for (const g of resting.slice(0, TP_HOLD_MAX_CANCELS)) {
+          this.markHeldPastTp(g)
+          pull.push(g)
+        }
+      }
+      if (back.length || pull.length) {
+        for (const g of back) {
+          const id = `${g.minigridId}`
+          this.pendingOrdersList.set(
+            id,
+            (this.pendingOrdersList.get(id) ?? []).concat(g),
+          )
+        }
+        this.handleLog(
+          `Deal ${dealId}: take profit hold, sending ${back.length} and taking off ${pull.length} grid level(s), limit ${limits?.send ?? 'none'}`,
+        )
+        await this.placeOrders(this.botId, deal.deal.symbol.symbol, dealId, {
+          new: back,
+          cancel: pull,
+        })
+      }
+      await this.recordTpHold(dealId)
+    }
+
+    /** Spec 578 §2.7/§2.8: the nearest held price on the deal, 0 for none. */
+    private async recordTpHold(dealId: string) {
+      const deal = this.getDeal(dealId)
+      if (!deal || deal.deal.status !== DCADealStatusEnum.open) {
+        return
+      }
+      const prices = this.comboLiveMinigrids(dealId).flatMap((m) => {
+        const keys = this.gridHeldPastTp.get(`${m.schema._id}`)
+        return keys?.size
+          ? m.currentOrders
+              .filter((g) => keys.has(gridLevelKey(g)))
+              .map((g) => +g.price)
+          : []
+      })
+      const before = deal.deal.gridTpHold ?? 0
+      const next = !prices.length
+        ? 0
+        : this.isLong
+          ? Math.min(...prices)
+          : Math.max(...prices)
+      if (next === before) {
+        return
+      }
+      deal.deal.gridTpHold = next
+      await this.saveDeal(deal, { gridTpHold: next })
+      if (!before) {
+        this.botEventDb.createData({
+          userId: this.userId,
+          botId: this.botId,
+          event: 'Grid orders',
+          botType: this.botType,
+          description: `Grid orders from ${next} are not on the exchange: Take Profit closes the deal before that price. They are placed if Take Profit moves or is turned off.`,
+          paperContext: !!this.data?.paperContext,
+          deal: dealId,
+          symbol: deal.deal.symbol.symbol,
+        })
+      }
     }
 
     /**
@@ -5226,6 +5549,12 @@ function createComboBotHelper<
       this.comboGridFillsTaken = new Map()
       this.gridHeldBehind = new Map()
       this.gridHeldOutOfRange = new Map()
+      this.gridHeldPastTp = new Map()
+      for (const timer of (this.tpHoldTimers ?? new Map()).values()) {
+        clearTimeout(timer)
+      }
+      this.tpHoldTimers = new Map()
+      this.tpHoldFilled = new Set()
       this.usedOrderId = new Map()
       this.closesRunning = new Map()
       this.closeRequested = new Set()
@@ -10144,6 +10473,7 @@ function createComboBotHelper<
         )
         this.allowedMethods.add('checkDealsStopLoss')
       }
+      this.scheduleTpHoldSync(deal)
     }
     override async checkDealSlMethods(deal: FullDeal<CleanComboDealsSchema>) {
       await this.setDealForStopLoss(deal)
@@ -10534,6 +10864,9 @@ function createComboBotHelper<
         this.lastCheckPerSymbol.set(msg.symbol, +new Date())
         for (const d of this.getOpenDeals(false, msg.symbol)) {
           await this.sendDealStats(d, msg)
+          // Spec 578: whatever moved or ended the take profit (a setting, a
+          // funding payment), held levels follow within a minute.
+          this.scheduleTpHoldSync(d)
         }
         this.checkMinigridRange(msg.price, msg.symbol)
 

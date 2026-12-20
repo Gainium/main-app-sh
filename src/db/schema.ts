@@ -2817,6 +2817,7 @@ const dcaDealSchema: Schema<DCADealsSchema> = new Schema({
 
 const comboDealSchema: Schema<ComboDealsSchema> = new Schema({
   comboTrail: { type: comboTrailSchema, default: undefined },
+  gridTpHold: Number,
   startBlocked,
   orderBlocked,
   // Combo inherits the trail, and the retry with it, through the DCA mixin.
