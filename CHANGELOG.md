@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.158.2] - 2026-12-20
+
+### Added
+
+- Whole-deal tests play DCA deals through the real engine over time (partial fills, exchange cancels, restarts, stop and start, added and reduced funds, edits, terminal deals and hedge pairs), and a nightly workflow runs every generated test on a new seed.
+
+### Fixed
+
+- DCA deals: a restart, a user's stop and start, added or reduced funds and settings edits no longer leave a deal's orders out of step with what it holds: a DCA order is not bought twice after a start, an added-funds fill a stopped process had not booked is booked at start, a take-profit target that already filled is never placed again, a deal closed by a filled target while the bot was stopped stays open until every target is booked, a close sells a DCA order's part bought next to a part sold take profit, and a short spot close is sized from the quote its sales brought.
+- Terminal DCA bots no longer open a second deal when their deal closed while the bot was stopped.
+
 ## [1.158.1] - 2026-12-20
 
 ### Fixed
