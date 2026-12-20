@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.158.3] - 2026-12-20
+
+### Fixed
+
+- A deal moved to the terminal and then into a bot keeps its real fill history on the chart and in its orders, instead of one buy at the move time
+
 ## [1.158.2] - 2026-12-20
 
 ### Added
