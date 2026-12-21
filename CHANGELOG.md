@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.159.3] - 2026-12-21
+
+### Fixed
+
+- Archiving or restoring a bot looks the bot up first and answers "Bot not found" when it is not in the account
+
 ## [1.159.2] - 2026-12-21
 
 ### Fixed
