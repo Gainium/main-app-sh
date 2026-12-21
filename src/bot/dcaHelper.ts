@@ -44544,6 +44544,15 @@ function createDCABotHelper<
             findDeal.deal.status === DCADealStatusEnum.error)
         ) {
           const currentSlPerc = findDeal.deal.settings.slPerc
+          // Move stop loss is switched off for a deal whose stop loss a person
+          // set by hand. A patch without `slPerc` (the dashboard sends only the
+          // keys it changed, e.g. just `moveSLTrigger`) did not set it, so the
+          // deal keeps whatever it had.
+          const slChangedByUser = reset
+            ? false
+            : settings.slPerc === undefined
+              ? !!findDeal.deal.settings.slChangedByUser
+              : `${currentSlPerc}` !== `${settings.slPerc}`
           const moveSlWasActivated = !!findDeal.deal.moveSlActivated
           const changeTrailingTp =
             (settings.trailingTpPerc &&
@@ -44609,7 +44618,7 @@ function createDCABotHelper<
             ...settings,
             changed: changedKeys.length > 0,
             changedKeys,
-            slChangedByUser: reset ? false : currentSlPerc !== settings.slPerc,
+            slChangedByUser,
           }
           await this.rebuildDealOrders(
             findDeal,
