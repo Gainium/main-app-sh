@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.158.10] - 2026-12-21
+
+### Fixed
+
+- A take profit held outside the exchange's price band now shows its new size on the chart after a DCA order fills, and a held take profit stored before a bot restart is cleared once the take profit is placed on the exchange
+
 ## [1.158.9] - 2026-12-21
 
 ### Fixed
