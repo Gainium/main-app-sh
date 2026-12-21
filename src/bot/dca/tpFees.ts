@@ -159,3 +159,38 @@ export function observedBuyBaseFeeRate(
   const rate = maxFee > 0 ? maxFee : base / +(last.executedQty ?? 0)
   return Number.isFinite(rate) && rate > 0 && rate < 0.02 ? rate : 0
 }
+
+/**
+ * The fee rate a spot short's entry SELLs paid out of their quote proceeds
+ * (spec 462). A short that keeps its profit in the coin buys base back with
+ * the quote it holds, which is the gross proceeds less this fee — and the
+ * buy-back pays a fee of its own on top.
+ *
+ * Per filled row, the LARGER of the account-rate estimate (`gross × maxFee`)
+ * and the quote leg the row itself reports, so an account rate that
+ * understates what the venue took cannot oversize the buy-back. A row with no
+ * fee data, or a fee taken in base, keeps the estimate. Never below `maxFee`.
+ */
+export function shortEntryQuoteFeeRate(
+  filled: Partial<Order>[],
+  maxFee: number,
+  baseAsset?: string,
+  quoteAsset?: string,
+): number {
+  let gross = 0
+  let fee = 0
+  for (const o of filled) {
+    const g =
+      +(o.cummulativeQuoteQty ?? 0) || +(o.executedQty ?? 0) * +(o.price ?? 0)
+    if (!(g > 0) || !Number.isFinite(g)) {
+      continue
+    }
+    gross += g
+    fee += Math.max(
+      g * maxFee,
+      observedFeeSplit(o, baseAsset, quoteAsset)?.quote ?? 0,
+    )
+  }
+  const rate = gross > 0 ? fee / gross : maxFee
+  return Number.isFinite(rate) && rate >= maxFee && rate < 0.5 ? rate : maxFee
+}

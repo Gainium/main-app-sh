@@ -473,6 +473,7 @@ import {
   ordersFeeIsThirdAssetOnly,
   comboEntryBaseFee,
   observedBuyBaseFeeRate,
+  shortEntryQuoteFeeRate,
 } from './dca/tpFees'
 import {
   buyAndHoldOutcome,
@@ -28580,11 +28581,32 @@ function createDCABotHelper<
           this.botType !== BotType.combo
         ) {
           const hasNewRevTp = deal?.tags?.includes('TPrev150925')
+          // Spec 462. A spot short keeping its profit in the coin buys base
+          // back with the quote it holds: the gross proceeds less the fee the
+          // entry sells paid, and the buy-back pays a fee of its own on top.
+          // `origQty` is grossed up by `1 / (1 - fee)` for the quote-profit
+          // buy-back, which cancels the `1 - fee` below and asked
+          // for the full gross proceeds, so the venue refused it for funds.
+          // The third-asset gate keeps the old sizing.
+          const shortQuoteFeeRate =
+            !long && !this.futures && !tpQuantityFeeIsThirdAssetOnly
+              ? shortEntryQuoteFeeRate(
+                  bo ? [bo, ...filledOrders] : filledOrders,
+                  maxFee,
+                  tpFeeDeal?.symbol?.baseAsset,
+                  tpFeeDeal?.symbol?.quoteAsset,
+                )
+              : undefined
           let qtyNew = this.math.round(
-            (((long && !this.futures && hasNewRevTp ? _qty + add : origQty) *
-              avgPrice) /
-              tpOrder.price) *
-              (long && !this.futures && hasNewRevTp ? 1 : 1 - maxFee),
+            shortQuoteFeeRate !== undefined
+              ? ((_qty + add) * avgPrice * (1 - shortQuoteFeeRate)) /
+                  (tpOrder.price * (1 + shortQuoteFeeRate))
+              : (((long && !this.futures && hasNewRevTp
+                  ? _qty + add
+                  : origQty) *
+                  avgPrice) /
+                  tpOrder.price) *
+                  (long && !this.futures && hasNewRevTp ? 1 : 1 - maxFee),
             precision,
             !this.futures,
           )

@@ -29,6 +29,7 @@ import {
   quantityFeeIsThirdAssetOnly,
   ordersFeeIsThirdAssetOnly,
   comboEntryBaseFee,
+  shortEntryQuoteFeeRate,
   tpPriceDisplacement,
   worstFee,
 } from './tpFees'
@@ -247,6 +248,48 @@ describe('tpFees', () => {
     })
     it('§4.1 zero rate and no fee data → 0', () => {
       expect(comboEntryBaseFee([bo], 0, 'PEPE', 'USDT')).to.equal(0)
+    })
+  })
+
+  describe('shortEntryQuoteFeeRate (spec 462)', () => {
+    const sell = order({
+      side: 'SELL',
+      executedQty: '1000',
+      price: '2',
+      cummulativeQuoteQty: '2000',
+    })
+    it('§2.2 observed quote fee above the account rate → the observed rate', () => {
+      expect(
+        shortEntryQuoteFeeRate(
+          [{ ...sell, feePaid: '7', feeAsset: 'USD' }],
+          0.001,
+          'NEAR',
+          'USD',
+        ),
+      ).to.equal(0.0035)
+    })
+    it('§2.2 account rate above the observed fee → the account rate', () => {
+      expect(
+        shortEntryQuoteFeeRate(
+          [{ ...sell, feePaid: '1', feeAsset: 'USD' }],
+          0.004,
+          'NEAR',
+          'USD',
+        ),
+      ).to.equal(0.004)
+    })
+    it('§2.2 no fee data, or a fee taken in base → the account rate', () => {
+      expect(
+        shortEntryQuoteFeeRate(
+          [sell, { ...sell, feePaid: '3', feeAsset: 'NEAR' }],
+          0.002,
+          'NEAR',
+          'USD',
+        ),
+      ).to.equal(0.002)
+    })
+    it('§2.2 no filled rows → the account rate', () => {
+      expect(shortEntryQuoteFeeRate([], 0.004, 'NEAR', 'USD')).to.equal(0.004)
     })
   })
 })
