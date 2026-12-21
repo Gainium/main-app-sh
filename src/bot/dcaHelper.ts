@@ -35470,6 +35470,25 @@ function createDCABotHelper<
      * entry the user asked for is theirs to send again. Spec 247.
      */
     /**
+     * The hold map lives in memory only and is not reloaded on a restart, so a
+     * deal can come back carrying held orders nothing holds any more. Before,
+     * only a take profit the venue later took cleared such a copy; a deal
+     * whose take profit never goes to the venue again (it closes at market, at
+     * the take-profit level) kept showing a stale held take profit for good.
+     * Mark every open deal with a stored held set for a publish: it rewrites
+     * the copy from what this run holds (after `restoreWork` re-placed or held
+     * the orders again), and writes nothing when the two already agree.
+     * Spec 463.
+     */
+    protected republishStoredHeldOrders() {
+      for (const { deal } of this.getOpenDeals()) {
+        if (deal.heldOrders?.length) {
+          this.markHeldOutOfBandDirty(`${deal._id}`)
+        }
+      }
+    }
+
+    /**
      * Orders held out of the venue's price band (spec 258) go on the deal as
      * `heldOrders`, so the chart can show them where they will rest once the
      * price is near. Spec 264.
@@ -38907,6 +38926,9 @@ function createDCABotHelper<
           this.emit('bot settings update', data)
         }
         await this.restoreWork()
+        // Spec 463 — a deal's stored held orders are re-checked against what
+        // this run actually holds.
+        this.republishStoredHeldOrders()
         // Spec 242 — after restoreWork re-placed resting orders: resume any
         // split order or limit close a previous run left in progress.
         await this.resumeExecutionState()
