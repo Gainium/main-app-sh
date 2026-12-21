@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.158.4] - 2026-12-21
+
+### Fixed
+
+- Read-only API keys, and keys restricted to one bot, no longer receive the webhook uuid of bots they cannot control
+
 ## [1.158.3] - 2026-12-20
 
 ### Fixed
