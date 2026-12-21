@@ -21750,6 +21750,17 @@ function createDCABotHelper<
                 clientOrderId: baseRow.clientOrderId,
               })
               if (full.data?.result) {
+                // The reverse of spec 177: Mongo is ahead of the map. The
+                // Redis snapshot was taken before the fill, so the map still
+                // holds the entry unfilled. Every sizing and guard read takes
+                // the map over Mongo, so the take-profit left the base order
+                // out and the close of the remainder was refused. Spec 460.
+                if (
+                  this.getOrderFromMap(baseRow.clientOrderId)?.status !==
+                  'FILLED'
+                ) {
+                  this.setOrder(full.data.result)
+                }
                 await this.startDeal(full.data.result)
               } else {
                 this.handleWarn(
