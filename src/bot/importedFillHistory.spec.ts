@@ -3,7 +3,8 @@ process.env.NODE_ENV = 'testing'
 /**
  * A deal moved bot → terminal → bot is booked as one synthetic fill at its
  * average price, stamped at the move. Order reads must show the source deal's
- * real fills in its place (relabelled to the viewed deal), follow a chain of
+ * real fills in its place (relabelled to the synthetic fill's deal and bot, so
+ * a deal view and a bot-wide view agree), follow a chain of
  * moves, and never lose an entry when the source cannot be shown.
  *
  * Run: `npm test` (mocha). No network / DB.
@@ -43,8 +44,6 @@ const deps = (
   }
 }
 
-const view = { dealId: 'merged', botId: 'target-bot' }
-
 describe('importedFillHistory', () => {
   it('replaces the synthetic import fill with the source deal fills, relabelled', async () => {
     const real = [
@@ -59,12 +58,11 @@ describe('importedFillHistory', () => {
     const out = await withImportedFillHistory(
       [own, synthetic],
       deps({ source: { type: 'regular' } }, { source: real }),
-      view,
     )
     expect(out.map((o) => o.clientOrderId)).to.deep.equal(['own', 'a', 'b'])
     expect(out.map((o) => o.transactTime)).to.deep.equal([1, 10, 20])
     expect(out.every((o) => o.dealId === 'merged')).to.equal(true)
-    expect(out.slice(1).every((o) => o.botId === 'target-bot')).to.equal(true)
+    expect(out.every((o) => o.botId === 'bot-of-merged')).to.equal(true)
     // The source rows themselves are not mutated.
     expect(real.every((o) => o.dealId === 'source')).to.equal(true)
   })
@@ -82,7 +80,6 @@ describe('importedFillHistory', () => {
           first: [fill('first-base', 'first')],
         },
       ),
-      view,
     )
     expect(out.map((o) => o.clientOrderId)).to.deep.equal([
       'first-base',
@@ -100,7 +97,6 @@ describe('importedFillHistory', () => {
     const out = await withImportedFillHistory(
       [synthetic('gone'), synthetic('empty'), synthetic('split')],
       d,
-      view,
     )
     expect(out.map((o) => o.clientOrderId)).to.deep.equal([
       'syn-gone',
@@ -119,7 +115,6 @@ describe('importedFillHistory', () => {
         },
         readFilledOrders: async () => [],
       },
-      view,
     )
     expect(out.map((o) => o.clientOrderId)).to.deep.equal(['syn'])
   })
@@ -135,7 +130,6 @@ describe('importedFillHistory', () => {
         fill('new', 'merged', { importedFromDealId: 'a', status: 'NEW' }),
       ],
       d,
-      view,
     )
     expect(out.map((o) => o.clientOrderId)).to.deep.equal(['loop', 'new'])
     expect(d.reads).to.deep.equal(['a'])

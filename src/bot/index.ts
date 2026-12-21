@@ -13821,120 +13821,169 @@ class Bot<T extends UserSchema = UserSchema> {
                   paperContext ?? false,
                   shareId,
                 )
-    if (bot.status === StatusEnum.ok && bot.data) {
-      const { filter, ...rest } = mapDataGridOptionsToMongoOptions({
-        page,
-        pageSize,
-        sortModel,
-        filterModel,
-      })
-      // Cold-store read routing: an archived (cold) bot's orders live in
-      // ClickHouse, not Mongo. Hedge bots are never cold-archived (Part 1), so
-      // the child-bot fan-out below only applies to Mongo reads.
-      if (
-        isColdStoreEnabled() &&
-        (bot.data as { coldArchived?: boolean }).coldArchived
-      ) {
-        const cold = await coldReadOrders({
-          userId,
-          botId: id.toString(),
-          statuses: status === 'NEW' ? ['NEW', 'PARTIALLY_FILLED'] : ['FILLED'],
-          limit: rest.limit,
-          skip: rest.skip,
-        })
-        if (cold) {
-          return {
-            status: StatusEnum.ok,
-            data: { orders: cold.result, page, total: cold.count },
-          }
-        }
-        // cold read failed → fall through to Mongo (graceful fallback)
-      }
-      const findOrderRequest = await this.orderDb.readData(
-        {
-          ...filter,
-          botId:
-            (type === BotType.hedgeCombo || type === BotType.hedgeDca) &&
-            'bots' in bot.data
-              ? {
-                  $in: bot.data.bots.map((b) => `${b._id}`),
-                }
-              : id.toString(),
-          status:
-            status === 'NEW'
-              ? { $in: ['NEW', 'PARTIALLY_FILLED'] }
-              : { $eq: 'FILLED' },
-        },
-        undefined,
-        rest,
-        true,
-        true,
-      )
-      if (findOrderRequest.status === StatusEnum.ok) {
-        return {
-          status: StatusEnum.ok,
-          data: {
-            orders: findOrderRequest.data.result,
-            page,
-            total: findOrderRequest.data.count,
-          },
-        }
-      }
-      return findOrderRequest
+    if (bot.status !== StatusEnum.ok || !bot.data) return bot
+    const { filter, ...rest } = mapDataGridOptionsToMongoOptions({
+      page,
+      pageSize,
+      sortModel,
+      filterModel,
+    })
+    const read = await this.readOrders(userId, id, bot.data, {
+      statuses:
+        status === 'NEW' ? ['NEW', 'PARTIALLY_FILLED'] : ['FILLED'],
+      hedge: type === BotType.hedgeCombo || type === BotType.hedgeDca,
+      filter,
+      options: rest,
+    })
+    if (read.status !== StatusEnum.ok) return read
+    return {
+      status: StatusEnum.ok,
+      data: { orders: read.data.result, page, total: read.data.count },
     }
-    return bot
   }
 
   /**
-   * Show a terminal import's synthetic fill as the real fills of the deal it
-   * came from (see `importedFillHistory`). Read-only; never fails the read.
+   * THE one read behind every order list a user sees: the bot-wide list
+   * (getBotOrders) and each deal's (get*DealOrders). Before 2026-12 each of
+   * the five carried its own copy of this, so a change to how orders are read
+   * reached some views and not others — the deal drawer showed a deal's real
+   * fills while the bot chart beside it still drew the synthetic one. Put
+   * anything about what an order read returns HERE, never in one caller.
+   *
+   * - Hedge bots read their child bots' orders; other bots their own.
+   * - An archived (cold) bot reads ClickHouse first, falling back to Mongo.
+   *   Hedge bots are never cold-archived.
+   * - A terminal import's synthetic fill is shown as the real fills of the
+   *   deal it came from (`importedFillHistory`), read as the bot's owner so a
+   *   shared or public bot shows the same thing its owner sees.
    */
-  private async withImportedFillHistory<T extends ImportedFillOrder>(
+  private async readOrders(
     userId: string,
     botId: string,
-    dealId: string,
+    bot: unknown,
+    q: {
+      statuses: OrderStatusType[]
+      /** Hedge bots: read the child bots' orders. */
+      hedge?: boolean
+      dealId?: string
+      excludeBr?: boolean
+      filter?: Record<string, unknown>
+      options?: { limit?: number; skip?: number; sort?: unknown }
+    },
+  ): Promise<
+    | { status: StatusEnum.ok; data: { result: ImportedFillOrder[]; count: number } }
+    | { status: StatusEnum.notok; reason: string; data: null }
+  > {
+    const data = bot as {
+      userId?: string
+      coldArchived?: boolean
+      bots?: { _id: unknown }[]
+    }
+    const ownerId = `${data.userId ?? userId}`
+    const childBots = q.hedge && Array.isArray(data.bots) ? data.bots : null
+    const show = async (result: ImportedFillOrder[], count: number) => ({
+      status: StatusEnum.ok as const,
+      data: {
+        result: await this.withImportedFillHistory(ownerId, result),
+        count,
+      },
+    })
+    if (!childBots && isColdStoreEnabled() && data.coldArchived) {
+      const cold = await coldReadOrders({
+        userId,
+        botId: `${botId}`,
+        dealId: q.dealId,
+        statuses: q.statuses,
+        typeOrderNotIn: q.excludeBr ? [TypeOrderEnum.br] : undefined,
+        limit: q.options?.limit,
+        skip: q.options?.skip,
+      })
+      if (cold) {
+        return show(cold.result as unknown as ImportedFillOrder[], cold.count)
+      }
+      // cold read failed → fall through to Mongo (graceful fallback)
+    }
+    const read = await this.orderDb.readData(
+      {
+        ...(q.filter ?? {}),
+        ...(q.dealId ? { dealId: q.dealId } : {}),
+        botId: childBots
+          ? { $in: childBots.map((b) => `${b._id}`) }
+          : `${botId}`,
+        status:
+          q.statuses.length === 1 ? { $eq: q.statuses[0] } : { $in: q.statuses },
+        ...(q.excludeBr ? { typeOrder: { $ne: TypeOrderEnum.br } } : {}),
+      } as any,
+      undefined,
+      q.options as any,
+      true,
+      true,
+    )
+    if (read.status !== StatusEnum.ok) return read as any
+    return show(read.data.result, read.data.count)
+  }
+
+  /** Read-only; never fails the read (see `importedFillHistory`). */
+  private async withImportedFillHistory<T extends ImportedFillOrder>(
+    ownerId: string,
     orders: T[],
   ): Promise<T[]> {
     try {
-      return await withImportedFillHistory(
-        orders,
-        {
-          readDeal: async (sourceId) => {
-            const dca = await this.dcaDealsDb.readData(
-              { _id: sourceId, userId } as any,
-              { type: 1 },
-            )
-            if (dca.status === StatusEnum.ok && dca.data?.result) {
-              return dca.data.result
-            }
-            const combo = await this.comboDealsDb.readData(
-              { _id: sourceId, userId } as any,
-              { type: 1 },
-            )
-            return combo.status === StatusEnum.ok
-              ? (combo.data?.result ?? null)
-              : null
-          },
-          readFilledOrders: async (sourceId) => {
-            const read = await this.orderDb.readData(
-              {
-                dealId: sourceId,
-                userId,
-                status: 'FILLED',
-                typeOrder: { $ne: TypeOrderEnum.br },
-              },
-              undefined,
-              undefined,
-              true,
-            )
-            return read.status === StatusEnum.ok ? read.data.result : []
-          },
+      return await withImportedFillHistory(orders, {
+        readDeal: async (sourceId) => {
+          const dca = await this.dcaDealsDb.readData(
+            { _id: sourceId, userId: ownerId } as any,
+            { type: 1 },
+          )
+          if (dca.status === StatusEnum.ok && dca.data?.result) {
+            return dca.data.result
+          }
+          const combo = await this.comboDealsDb.readData(
+            { _id: sourceId, userId: ownerId } as any,
+            { type: 1 },
+          )
+          return combo.status === StatusEnum.ok
+            ? (combo.data?.result ?? null)
+            : null
         },
-        { dealId, botId },
-      )
+        readFilledOrders: async (sourceId) => {
+          const read = await this.orderDb.readData(
+            {
+              dealId: sourceId,
+              userId: ownerId,
+              status: 'FILLED',
+              typeOrder: { $ne: TypeOrderEnum.br },
+            },
+            undefined,
+            undefined,
+            true,
+          )
+          return read.status === StatusEnum.ok ? read.data.result : []
+        },
+      })
     } catch {
       return orders
     }
+  }
+
+  /** One deal's orders, through the same read as the bot-wide list. */
+  private async readDealOrders(
+    userId: string,
+    id: string,
+    dealId: string,
+    bot: { status: StatusEnum; data?: unknown; reason?: string | null },
+    all: boolean,
+    hedge = false,
+  ) {
+    if (bot.status !== StatusEnum.ok || !bot.data) return bot
+    const read = await this.readOrders(userId, id, bot.data, {
+      dealId,
+      statuses: all ? ['NEW', 'FILLED', 'PARTIALLY_FILLED'] : ['FILLED'],
+      excludeBr: true,
+      hedge,
+    })
+    if (read.status !== StatusEnum.ok) return read
+    return { status: StatusEnum.ok, data: read.data.result }
   }
 
   public async getDealOrders(
@@ -13953,59 +14002,7 @@ class Bot<T extends UserSchema = UserSchema> {
       paperContext ?? false,
       shareId,
     )
-    if (bot.status === StatusEnum.ok && bot.data) {
-      if (
-        isColdStoreEnabled() &&
-        (bot.data as { coldArchived?: boolean }).coldArchived
-      ) {
-        const cold = await coldReadOrders({
-          userId,
-          botId: id,
-          dealId,
-          statuses: all ? ['NEW', 'FILLED', 'PARTIALLY_FILLED'] : ['FILLED'],
-          typeOrderNotIn: [TypeOrderEnum.br],
-        })
-        if (cold) {
-          return {
-            status: StatusEnum.ok,
-            data: await this.withImportedFillHistory(
-              userId,
-              id,
-              dealId,
-              cold.result as unknown as ImportedFillOrder[],
-            ),
-          }
-        }
-        // cold read failed → fall through to Mongo (graceful fallback)
-      }
-      const findOrderRequest = await this.orderDb.readData(
-        {
-          dealId,
-          botId: id,
-          status: all
-            ? { $in: ['NEW', 'FILLED', 'PARTIALLY_FILLED'] }
-            : 'FILLED',
-          typeOrder: { $ne: TypeOrderEnum.br },
-        },
-        undefined,
-        undefined,
-        true,
-        true,
-      )
-      if (findOrderRequest.status === StatusEnum.ok) {
-        return {
-          status: StatusEnum.ok,
-          data: await this.withImportedFillHistory(
-            userId,
-            id,
-            dealId,
-            findOrderRequest.data.result,
-          ),
-        }
-      }
-      return findOrderRequest
-    }
-    return bot
+    return this.readDealOrders(userId, id, dealId, bot, all)
   }
 
   public async getComboDealOrders(
@@ -14024,59 +14021,7 @@ class Bot<T extends UserSchema = UserSchema> {
       paperContext ?? false,
       shareId,
     )
-    if (bot.status === StatusEnum.ok && bot.data) {
-      if (
-        isColdStoreEnabled() &&
-        (bot.data as { coldArchived?: boolean }).coldArchived
-      ) {
-        const cold = await coldReadOrders({
-          userId,
-          botId: id,
-          dealId,
-          statuses: all ? ['NEW', 'FILLED', 'PARTIALLY_FILLED'] : ['FILLED'],
-          typeOrderNotIn: [TypeOrderEnum.br],
-        })
-        if (cold) {
-          return {
-            status: StatusEnum.ok,
-            data: await this.withImportedFillHistory(
-              userId,
-              id,
-              dealId,
-              cold.result as unknown as ImportedFillOrder[],
-            ),
-          }
-        }
-        // cold read failed → fall through to Mongo (graceful fallback)
-      }
-      const findOrderRequest = await this.orderDb.readData(
-        {
-          dealId,
-          botId: id,
-          status: all
-            ? { $in: ['NEW', 'FILLED', 'PARTIALLY_FILLED'] }
-            : 'FILLED',
-          typeOrder: { $ne: TypeOrderEnum.br },
-        },
-        undefined,
-        undefined,
-        true,
-        true,
-      )
-      if (findOrderRequest.status === StatusEnum.ok) {
-        return {
-          status: StatusEnum.ok,
-          data: await this.withImportedFillHistory(
-            userId,
-            id,
-            dealId,
-            findOrderRequest.data.result,
-          ),
-        }
-      }
-      return findOrderRequest
-    }
-    return bot
+    return this.readDealOrders(userId, id, dealId, bot, all)
   }
 
   public async getHedgeComboDealOrders(
@@ -14095,30 +14040,7 @@ class Bot<T extends UserSchema = UserSchema> {
       paperContext ?? false,
       shareId,
     )
-    if (bot.status === StatusEnum.ok && bot.data) {
-      const findOrderRequest = await this.orderDb.readData(
-        {
-          dealId,
-          botId: { $in: bot.data.bots.map((b) => `${b._id}`) },
-          status: all
-            ? { $in: ['NEW', 'FILLED', 'PARTIALLY_FILLED'] }
-            : 'FILLED',
-          typeOrder: { $ne: TypeOrderEnum.br },
-        },
-        undefined,
-        undefined,
-        true,
-        true,
-      )
-      if (findOrderRequest.status === StatusEnum.ok) {
-        return {
-          status: StatusEnum.ok,
-          data: findOrderRequest.data.result,
-        }
-      }
-      return findOrderRequest
-    }
-    return bot
+    return this.readDealOrders(userId, id, dealId, bot, all, true)
   }
 
   public async getHedgeDcaDealOrders(
@@ -14137,30 +14059,7 @@ class Bot<T extends UserSchema = UserSchema> {
       paperContext ?? false,
       shareId,
     )
-    if (bot.status === StatusEnum.ok && bot.data) {
-      const findOrderRequest = await this.orderDb.readData(
-        {
-          dealId,
-          botId: { $in: bot.data.bots.map((b) => `${b._id}`) },
-          status: all
-            ? { $in: ['NEW', 'FILLED', 'PARTIALLY_FILLED'] }
-            : 'FILLED',
-          typeOrder: { $ne: TypeOrderEnum.br },
-        },
-        undefined,
-        undefined,
-        true,
-        true,
-      )
-      if (findOrderRequest.status === StatusEnum.ok) {
-        return {
-          status: StatusEnum.ok,
-          data: findOrderRequest.data.result,
-        }
-      }
-      return findOrderRequest
-    }
-    return bot
+    return this.readDealOrders(userId, id, dealId, bot, all, true)
   }
 
   public async getBotTransactions(

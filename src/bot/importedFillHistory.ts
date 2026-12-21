@@ -9,7 +9,8 @@ import type { Order } from '../../types'
  *
  * For reads only, this swaps each such fill for the real fills of the deal it
  * came from — following the chain when that deal was itself imported —
- * relabelled to the deal being viewed so the caller shows them as its own.
+ * relabelled to the synthetic fill's own deal and bot, so a deal view and a
+ * bot-wide view show the same thing.
  * Position math never reads through this.
  */
 
@@ -31,7 +32,6 @@ const expandable = (o: Order) => !!o.importedFromDealId && o.status === 'FILLED'
 export async function withImportedFillHistory<T extends Order>(
   orders: T[],
   deps: ImportedFillHistoryDeps,
-  view: { dealId: string; botId: string },
   depth = 0,
   seen: Set<string> = new Set(),
 ): Promise<T[]> {
@@ -60,15 +60,14 @@ export async function withImportedFillHistory<T extends Order>(
         const expanded = await withImportedFillHistory(
           own,
           deps,
-          view,
           depth + 1,
           next,
         )
         if (expanded.length) {
           replaced = expanded.map((o) => ({
             ...o,
-            dealId: view.dealId,
-            botId: view.botId,
+            dealId: order.dealId,
+            botId: order.botId,
           }))
         }
       }
