@@ -1414,7 +1414,7 @@ components:
         uuid:
           type: string
           format: uuid
-          description: Unique bot identifier
+          description: "Webhook identifier (TradingView and other webhook signals are matched on it). Empty for a read-only API key, and for a key restricted to another bot."
           example: 550e8400-e29b-41d4-a716-446655440000
         settings:
           type: object
@@ -3099,6 +3099,7 @@ components:
         uuid:
           type: string
           format: uuid
+          description: "Webhook identifier (TradingView and other webhook signals are matched on it). Empty for a read-only API key, and for a key restricted to another bot."
           example: 550e8400-e29b-41d4-a716-446655440000
         settings:
           type: object
@@ -3283,6 +3284,7 @@ components:
           example: 507f1f77bcf86cd799439011
         uuid:
           type: string
+          description: "Webhook identifier (TradingView and other webhook signals are matched on it). Empty for a read-only API key, and for a key restricted to another bot."
         name:
           type: string
           description: |

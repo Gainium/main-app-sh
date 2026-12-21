@@ -137,6 +137,7 @@ import {
   sendServerSideRequest,
 } from '../../graphql/handlers/backtest'
 import { splitExecutionUpdate } from './validators/executionUpdate'
+import { redactWebhookUuidsForApiKey } from '../../bot/redactBotCredentials'
 import {
   botSchemaDefinitions,
   indicatorDefinitions,
@@ -366,7 +367,7 @@ const v2API = <R extends UserSchema = UserSchema>(
         res.send({
           status: StatusEnum.ok,
           reason: null,
-          data: result.data.result,
+          data: redactWebhookUuidsForApiKey(result.data.result, req.userData),
           meta,
         })
       } catch (error) {
@@ -470,7 +471,7 @@ const v2API = <R extends UserSchema = UserSchema>(
         res.send({
           status: StatusEnum.ok,
           reason: null,
-          data: result.data.result,
+          data: redactWebhookUuidsForApiKey(result.data.result, req.userData),
           meta,
         })
       } catch (error) {
@@ -1159,7 +1160,7 @@ const v2API = <R extends UserSchema = UserSchema>(
         res.send({
           status: StatusEnum.ok,
           reason: null,
-          data: result.data.result,
+          data: redactWebhookUuidsForApiKey(result.data.result, req.userData),
           meta,
         })
       } catch (error) {
@@ -1279,7 +1280,10 @@ const v2API = <R extends UserSchema = UserSchema>(
           res.send({
             status: StatusEnum.ok,
             reason: null,
-            data: filterFieldsArray(serialized as any, fields || null),
+            data: filterFieldsArray(
+              redactWebhookUuidsForApiKey(serialized, req.userData) as any,
+              fields || null,
+            ),
             meta,
           })
         } catch (error) {
@@ -1387,7 +1391,10 @@ const v2API = <R extends UserSchema = UserSchema>(
             status: StatusEnum.ok,
             reason: null,
             data: filterFields(
-              serializeHedgeBot(hedge.data.result as any) as any,
+              redactWebhookUuidsForApiKey(
+                serializeHedgeBot(hedge.data.result as any),
+                req.userData,
+              ) as any,
               fields || null,
             ),
           })
@@ -1434,7 +1441,7 @@ const v2API = <R extends UserSchema = UserSchema>(
         res.send({
           status: StatusEnum.ok,
           reason: null,
-          data: result.data.result,
+          data: redactWebhookUuidsForApiKey(result.data.result, req.userData),
         })
       } catch (error) {
         res.status(500).send({

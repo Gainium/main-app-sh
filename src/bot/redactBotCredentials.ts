@@ -10,6 +10,7 @@
  * Every other field is left intact, so shared and demo bots (and their deals)
  * still render.
  */
+import { APIPermission } from '../../types'
 
 /** Whether `viewerId` must get the redacted copy of a bot owned by `ownerId`. */
 export const mustRedactBotCredentials = (
@@ -53,3 +54,78 @@ export const redactBotListResult = <R>(result: R): R => {
     }),
   } as R
 }
+
+/** The part of an API key that decides whether it may see a webhook uuid. */
+export type WebhookUuidKeyScope = {
+  permission?: APIPermission | string
+  keyBotId?: string | null
+}
+
+/**
+ * Whether an API key may read the webhook uuid of bot `botId` (a hedge leg
+ * passes its wrapper as `parentBotId`).
+ *
+ * The uuid alone drives a bot through the unauthenticated `/trade_signal`
+ * (stop and close at market, add or reduce funds, change pairs), so only a key
+ * that could make the same changes itself may see it: a write key, and if it
+ * is restricted to one bot, only on that bot or a leg of it. A read key, or a
+ * key restricted to another bot, gets the bot with its uuid blanked.
+ */
+export const apiKeyMayReadWebhookUuid = (
+  key: WebhookUuidKeyScope,
+  botId: unknown,
+  parentBotId?: unknown,
+): boolean => {
+  if (key.permission !== APIPermission.write) {
+    return false
+  }
+  if (key.keyBotId === undefined || key.keyBotId === null) {
+    return true
+  }
+  const own = `${key.keyBotId}`
+  return `${botId ?? ''}` === own || `${parentBotId ?? ''}` === own
+}
+
+const redactBotForApiKey = <T>(
+  bot: T,
+  key: WebhookUuidKeyScope,
+  parentBotId?: unknown,
+): T => {
+  if (!bot || typeof bot !== 'object' || Array.isArray(bot)) {
+    return bot
+  }
+  const b = bot as {
+    _id?: unknown
+    parentBotId?: unknown
+    uuid?: unknown
+    bots?: unknown
+  }
+  let copy = b
+  if (
+    'uuid' in b &&
+    !apiKeyMayReadWebhookUuid(key, b._id, b.parentBotId ?? parentBotId)
+  ) {
+    copy = { ...copy, uuid: '' }
+  }
+  // Each hedge leg is a bot with its own uuid.
+  if (Array.isArray(b.bots)) {
+    copy = {
+      ...copy,
+      bots: b.bots.map((leg) => redactBotForApiKey(leg, key, b._id)),
+    }
+  }
+  return copy as T
+}
+
+/**
+ * A bot, or a list of bots, as an API key may see it: every webhook uuid the
+ * key may not read (see `apiKeyMayReadWebhookUuid`) blanked, hedge legs
+ * included. Everything else is left intact.
+ */
+export const redactWebhookUuidsForApiKey = <T>(
+  value: T,
+  key: WebhookUuidKeyScope,
+): T =>
+  (Array.isArray(value)
+    ? value.map((bot) => redactBotForApiKey(bot, key))
+    : redactBotForApiKey(value, key)) as T

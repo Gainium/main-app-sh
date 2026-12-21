@@ -44,6 +44,7 @@ import { isCoinm, isFutures, isPaper } from '../utils'
 import { priceBalancesUsd } from '../utils/user'
 import { walletUuidOf } from '../utils/sharedWallet'
 import { applyIndicatorSettingsUpdate } from './v2/validators/indicatorUpdate'
+import { redactWebhookUuidsForApiKey } from '../bot/redactBotCredentials'
 
 type ChangeBotPairsInputType = {
   botId?: string
@@ -259,6 +260,28 @@ const getUserByKey = async <R extends UserSchema = UserSchema>(
   } catch {
     return rejectKey(ApiKeyRejection.unreadable)
   }
+}
+
+/**
+ * A v1 bot list with every webhook uuid the key may not read blanked: a read
+ * key, or a key restricted to another bot, never sees one (the uuid alone
+ * drives a bot through `/trade_signal`).
+ */
+const redactPublicBotListForKey = <R>(
+  result: R,
+  key: Request['userData'],
+): R => {
+  const r = result as { data?: { result?: unknown } }
+  if (!r?.data || !Array.isArray(r.data.result)) {
+    return result
+  }
+  return {
+    ...r,
+    data: {
+      ...r.data,
+      result: redactWebhookUuidsForApiKey(r.data.result, key),
+    },
+  } as R
 }
 
 declare global {
@@ -736,7 +759,7 @@ const allAPI = <R extends UserSchema = UserSchema>(
       status,
       paperContext === 'true',
       +(page ?? '1'),
-    ).then((result) => res.send(result))
+    ).then((result) => res.send(redactPublicBotListForKey(result, user)))
   })
 
   get.set('/api/bots/combo', async (req, res) => {
@@ -776,7 +799,7 @@ const allAPI = <R extends UserSchema = UserSchema>(
       status,
       paperContext === 'true',
       +(page ?? '1'),
-    ).then((result) => res.send(result))
+    ).then((result) => res.send(redactPublicBotListForKey(result, user)))
   })
 
   get.set('/api/bots/dca', async (req, res) => {
@@ -816,7 +839,7 @@ const allAPI = <R extends UserSchema = UserSchema>(
       status,
       paperContext === 'true',
       +(page ?? '1'),
-    ).then((result) => res.send(result))
+    ).then((result) => res.send(redactPublicBotListForKey(result, user)))
   })
 
   post.set('/api/updateDCADeal', async (req, res) => {
