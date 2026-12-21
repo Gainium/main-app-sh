@@ -5,7 +5,6 @@
 ### Fixed
 
 - Combo deals on a whole-lot pair trimmed to their position on a restart now drop the sell levels farthest from the price, not the nearest
-- Orders refused for insufficient balance are now given up on time when the refusal comes from the bot's own balance cooldown or from the short in-call retry on Bybit, KuCoin and Coinbase; held grid levels short of the same coin are given up together, with one notice per deal side
 
 ## [1.158.5] - 2026-12-21
 

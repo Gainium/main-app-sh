@@ -2694,6 +2694,14 @@ class MainBot<T extends IMainBot> {
    * hold is never brought forward by money arriving.
    */
   protected balanceHeldLevels?: Set<string>
+  /**
+   * The venue's own balance refusal of an order the in-call balance retry
+   * (Bybit, KuCoin, Coinbase) is re-asking, by client id. The cooldown that
+   * refusal armed usually answers the retry, and without this the venue's
+   * answer was taken for a local one: no refusal row, and spec 434's give-up
+   * clock never ran, so the level was re-sent hourly for weeks.
+   */
+  protected venueBalanceRefusals?: Map<string, string>
 
   /**
    * Spec 434. Count a real venue refusal on the order's give-up clock and, when
@@ -2789,6 +2797,15 @@ class MainBot<T extends IMainBot> {
         text: notice,
         subType: refusalGivenUpSubType,
       }).catch(() => undefined)
+    } else if (givenUp && !spell.close) {
+      // Levels of one deal side refused for one cause are given up together:
+      // the user is told once, not once per level.
+      this.noticeOncePerSpell(
+        `givenUp|${order.dealId ?? ''}|${order.typeOrder ?? ''}|${order.side}|${order.symbol}`,
+        notice,
+        order.symbol,
+        refusalGivenUpSubType,
+      )
     } else {
       await this.postUserNotice(
         notice,
@@ -13325,6 +13342,14 @@ class MainBot<T extends IMainBot> {
             !order.clientOrderId.includes('D-SR')
           ) {
             const timeout = order.exchange === ExchangeEnum.kucoin ? 500 : 1000
+            const refused = (this.venueBalanceRefusals ??= new Map())
+            refused.set(order.clientOrderId, `${request.reason}`)
+            if (refused.size > 1000) {
+              const oldest = refused.keys().next().value
+              if (oldest !== undefined) {
+                refused.delete(oldest)
+              }
+            }
             this.handleLog(
               `${order.exchange} not enough balance, retry - ${
                 count + 1
@@ -13462,8 +13487,19 @@ class MainBot<T extends IMainBot> {
           // on a cleared map is still left alone: the venue could not be asked
           // above, and it may hold the order.
           const tracked = this.orders && this.orders.size > 0
+          // The venue refused this very id for balance a moment ago and the
+          // in-call retry was answered by the cooldown that refusal armed:
+          // the venue's refusal is the answer, so it is written off and
+          // counted on the give-up clock like any other.
+          const venueBalanceReason = notEnoughBalanceShortCircuit
+            ? this.venueBalanceRefusals?.get(order.clientOrderId)
+            : undefined
+          this.venueBalanceRefusals?.delete(order.clientOrderId)
+          if (venueBalanceReason) {
+            request = { ...request, reason: venueBalanceReason }
+          }
           const servedLocally =
-            notEnoughBalanceShortCircuit ||
+            (notEnoughBalanceShortCircuit && !venueBalanceReason) ||
             heldFundsShortCircuit ||
             outOfBandShortCircuit ||
             complianceShortCircuit ||
@@ -13572,6 +13608,27 @@ class MainBot<T extends IMainBot> {
               }
             } else {
               await this.deleteOrderFromDb(order.clientOrderId)
+              // Spec 434 amendment (2026-12-21). The balance cooldown answers
+              // only orders at least as big as one the venue refused on the
+              // same pair and side this window, so its answer stands for the
+              // venue's: counted on the give-up clock. Without it only the
+              // one level that probed the venue in a window aged, and a grid
+              // short of its coin gave its held levels up one a day, each
+              // with its own notice, for weeks. Only the levels the engine
+              // holds for a balance retry (DCA orders, combo grid levels);
+              // closes have one identity per deal and count on their probes.
+              if (
+                notEnoughBalanceShortCircuit &&
+                isBalanceRetriedOrder(order) &&
+                !isClosingOrder(order) &&
+                this.isErrorNotEnoughBalance(`${request.reason ?? ''}`)
+              ) {
+                refusalGaveUp = await this.noteRefusalForGiveUp(
+                  order,
+                  `${request.reason ?? ''}`,
+                  this.getErrorSubType(`${request.reason ?? ''}`),
+                )
+              }
             }
             // A DCA order refused for insufficient balance, by the venue or
             // by the local cooldown standing in for it: kept by level and
