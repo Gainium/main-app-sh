@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.159.0] - 2026-12-21
+
+### Added
+
+- A bot's webhook UUID is shown only when asked for, each view is recorded in the bot's events, and the UUID can be replaced
+- Bots can require a webhook secret; new bots require one, older bots can turn it on, and signals without it are refused
+- Webhook signal events show the sender's address, and API request logs name the account and key
+
+### Changed
+
+- API bot reads no longer include the webhook UUID; a write key reads it with GET /api/v2/bots/{botType}/webhook
+
 ## [1.158.11] - 2026-12-21
 
 ### Fixed
