@@ -1,4 +1,6 @@
 import { Schema } from 'mongoose'
+import { randomBytes } from 'crypto'
+import { encrypt } from '../utils/crypto'
 import type {
   BalancesSchema,
   BotEventSchema,
@@ -782,6 +784,11 @@ const botCommon = {
     required: asset,
   },
   uuid: RequiredString,
+  // Spec 580 (main-app): the webhook secret, encrypted at rest like the
+  // Signal Bot secret, never selected unless asked for by name. While
+  // `webhookSecretRequired` a signal must carry it.
+  webhookSecret: { type: String, select: false },
+  webhookSecretRequired: Boolean,
   paperContext: Boolean,
   isDeleted: Boolean,
   deleteTime: Date,
@@ -3746,6 +3753,9 @@ const hedgeComboBotSchema = new Schema<HedgeBotSchema>({
   statusReason: String,
   userId: String,
   uuid: String,
+  // Spec 580 (main-app): see botCommon.
+  webhookSecret: { type: String, select: false },
+  webhookSecretRequired: Boolean,
   workingShift,
   profit,
   symbol: Map<string, typeof Symbols>,
@@ -3796,6 +3806,9 @@ const hedgeDcaBotSchema = new Schema<HedgeBotSchema>({
   statusReason: String,
   userId: String,
   uuid: String,
+  // Spec 580 (main-app): see botCommon.
+  webhookSecret: { type: String, select: false },
+  webhookSecretRequired: Boolean,
   workingShift,
   profit,
   symbol: Map<string, typeof Symbols>,
@@ -3913,6 +3926,33 @@ export const snapshotMongoTtlSeconds = (): number => {
   const days = Number(process.env.SNAPSHOT_MONGO_TTL_DAYS)
   const safe = Number.isFinite(days) && days > 0 ? days : 365
   return Math.round(safe * 24 * 3600)
+}
+
+/**
+ * Main-app spec 580: a bot created from now on requires its webhook secret.
+ * The secret is sealed in the local at-rest form here (the bot id is known,
+ * but the host sealer is async and not reachable from the schema module); the
+ * first read upgrades it, as the Signal Bot secret does. A document that
+ * already carries a secret (an import of a sealed value) is left alone.
+ */
+function requireWebhookSecretOnCreate(this: {
+  isNew: boolean
+  webhookSecret?: string
+  webhookSecretRequired?: boolean
+}) {
+  if (!this.isNew || this.webhookSecret) return
+  this.webhookSecretRequired = true
+  this.webhookSecret = encrypt(
+    randomBytes(30).toString('base64url').slice(0, 40),
+  )
+}
+for (const s of [
+  dcaBotSchema,
+  comboBotSchema,
+  hedgeComboBotSchema,
+  hedgeDcaBotSchema,
+] as unknown as Schema[]) {
+  s.pre('validate', requireWebhookSecretOnCreate)
 }
 
 export const registerIndexes = () => {

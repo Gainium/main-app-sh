@@ -41,7 +41,7 @@ info:
 
     Specify custom fields with comma-separated list:
     ```
-    ?fields=_id,uuid,settings.name,profit.total
+    ?fields=_id,settings.name,profit.total
     ```
 
     Supports dot notation for nested fields:
@@ -62,7 +62,7 @@ info:
         "total": 150,
         "count": 150,
         "onPage": 10,
-        "fields": ["_id", "uuid", "settings.name", ...]
+        "fields": ["_id", "settings.name", ...]
       }
     }
     ```
@@ -170,7 +170,7 @@ components:
       description: |
         Field selection parameter. Accepts:
         - **Presets**: `minimal`, `standard`, `extended`, `full`
-        - **Custom fields**: Comma-separated list (e.g., `_id,uuid,settings.name,profit.total`)
+        - **Custom fields**: Comma-separated list (e.g., `_id,settings.name,profit.total`)
         - **Dot notation**: For nested fields (e.g., `settings.name`, `profit.total`)
 
         Default: `standard`
@@ -182,7 +182,7 @@ components:
           - standard
           - extended
           - full
-          - _id,uuid,settings.name,profit.total
+          - _id,settings.name,profit.total
     PageParam:
       name: page
       in: query
@@ -1414,7 +1414,7 @@ components:
         uuid:
           type: string
           format: uuid
-          description: "Webhook identifier (TradingView and other webhook signals are matched on it). Empty for a read-only API key, and for a key restricted to another bot."
+          description: "Webhook UUID (TradingView and other webhook signals are matched on it). Always empty in bot reads; a write API key reads it with `GET /api/v2/bots/{botType}/webhook`."
           example: 550e8400-e29b-41d4-a716-446655440000
         settings:
           type: object
@@ -3099,7 +3099,7 @@ components:
         uuid:
           type: string
           format: uuid
-          description: "Webhook identifier (TradingView and other webhook signals are matched on it). Empty for a read-only API key, and for a key restricted to another bot."
+          description: "Webhook UUID (TradingView and other webhook signals are matched on it). Always empty in bot reads; a write API key reads it with `GET /api/v2/bots/{botType}/webhook`."
           example: 550e8400-e29b-41d4-a716-446655440000
         settings:
           type: object
@@ -3284,7 +3284,7 @@ components:
           example: 507f1f77bcf86cd799439011
         uuid:
           type: string
-          description: "Webhook identifier (TradingView and other webhook signals are matched on it). Empty for a read-only API key, and for a key restricted to another bot."
+          description: "Webhook UUID (TradingView and other webhook signals are matched on it). Always empty in bot reads; a write API key reads it with `GET /api/v2/bots/{botType}/webhook`."
         name:
           type: string
           description: |
@@ -6151,6 +6151,65 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+  /api/v2/bots/{botType}/webhook:
+    get:
+      summary: Get a bot's webhook UUID
+      description: |
+        The bot's webhook UUID, and its secret when the bot requires one.
+        Bot reads always return `uuid` empty; this is how an API key gets it.
+
+        Needs a **write** API key, unrestricted or restricted to this bot.
+        Every call is recorded in the bot's events with the key and the
+        caller's address. Grid bots have no webhook.
+      tags:
+        - Bots - DCA
+      operationId: getBotWebhook
+      parameters:
+        - $ref: "#/components/parameters/PaperContextHeader"
+        - name: botType
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [dca, combo, hedgeCombo, hedgeDca]
+        - name: botId
+          in: query
+          required: true
+          description: Bot MongoDB ObjectId
+          schema:
+            type: string
+          example: 507f1f77bcf86cd799439011
+      responses:
+        "200":
+          description: Webhook UUID
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/APIResponse"
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          uuid:
+                            type: string
+                            format: uuid
+                          secretRequired:
+                            type: boolean
+                            description: Signals without `secret` are refused.
+                          secret:
+                            type: string
+                            nullable: true
+                            description: Send as `secret` in every webhook signal when required.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
   /api/v2/bots/dca/details:
     get:
       summary: Get DCA Bot by ID

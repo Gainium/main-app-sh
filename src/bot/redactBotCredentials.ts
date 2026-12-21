@@ -89,7 +89,6 @@ export const apiKeyMayReadWebhookUuid = (
 const redactBotForApiKey = <T>(
   bot: T,
   key: WebhookUuidKeyScope,
-  parentBotId?: unknown,
 ): T => {
   if (!bot || typeof bot !== 'object' || Array.isArray(bot)) {
     return bot
@@ -99,19 +98,25 @@ const redactBotForApiKey = <T>(
     parentBotId?: unknown
     uuid?: unknown
     bots?: unknown
+    webhookSecret?: unknown
+    webhookSecretRequired?: unknown
+    signalSecret?: unknown
   }
   let copy = b
-  if (
-    'uuid' in b &&
-    !apiKeyMayReadWebhookUuid(key, b._id, b.parentBotId ?? parentBotId)
-  ) {
+  // Main-app spec 580: no API key reads the address from a bot read, the
+  // write key on the bot included. It asks `GET /api/v2/bots/:type/webhook`.
+  if ('uuid' in b) {
     copy = { ...copy, uuid: '' }
+  }
+  if ('webhookSecret' in copy || 'signalSecret' in copy) {
+    const { webhookSecret: _w, signalSecret: _s, ...rest } = copy
+    copy = rest
   }
   // Each hedge leg is a bot with its own uuid.
   if (Array.isArray(b.bots)) {
     copy = {
       ...copy,
-      bots: b.bots.map((leg) => redactBotForApiKey(leg, key, b._id)),
+      bots: b.bots.map((leg) => redactBotForApiKey(leg, key)),
     }
   }
   return copy as T

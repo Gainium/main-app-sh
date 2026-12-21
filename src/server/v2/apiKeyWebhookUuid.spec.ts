@@ -1,11 +1,10 @@
 process.env.NODE_ENV = 'testing'
 
 /**
- * A bot's uuid alone drives it through the unauthenticated `/trade_signal`
- * (stop and close at market, add or reduce funds, change pairs). So the REST
- * API may hand it only to a key that could make those changes itself: a write
- * key, and when it is restricted to one bot, only for that bot or its legs.
- * A read key, or a key restricted to another bot, gets the bot with `uuid: ''`.
+ * A bot's uuid alone drives it through `/trade_signal` (stop and close at
+ * market, add or reduce funds, change pairs). Main-app spec 580: no bot read
+ * hands it to any API key; a write key that may drive the bot asks
+ * `GET /api/v2/bots/:botType/webhook`, which `apiKeyMayReadWebhookUuid` gates.
  */
 import { describe, it, afterEach } from 'mocha'
 import { expect } from 'chai'
@@ -84,11 +83,19 @@ describe('webhook uuid vs API key scope', () => {
   it('blanks only uuid, leaves the rest, and does not mutate the input', () => {
     const input = [botA(), botB()]
     const out = redactWebhookUuidsForApiKey(input, writeKeyOnA)
-    expect(uuidsOf(out)).to.deep.equal(['uuid-A', ''])
+    expect(uuidsOf(out)).to.deep.equal(['', ''])
     expect(out[1].settings).to.deep.equal({ name: 'B' })
     expect(input[1].uuid).to.equal('uuid-B')
   })
-  it('hedge legs follow their wrapper', () => {
+  it('drops a stored secret from the bot', () => {
+    const out = redactWebhookUuidsForApiKey(
+      { ...botA(), webhookSecret: 'sealed', signalSecret: 'sealed' },
+      writeKey,
+    ) as Record<string, unknown>
+    expect(out).to.not.have.property('webhookSecret')
+    expect(out).to.not.have.property('signalSecret')
+  })
+  it('hedge legs are blanked too, for every key', () => {
     const hedge = {
       _id: 'botA',
       uuid: 'uuid-H',
@@ -98,15 +105,15 @@ describe('webhook uuid vs API key scope', () => {
       ],
     }
     const own = redactWebhookUuidsForApiKey(hedge, writeKeyOnA)
-    expect(own.uuid).to.equal('uuid-H')
-    expect(uuidsOf(own.bots)).to.deep.equal(['uuid-L1', 'uuid-L2'])
+    expect(own.uuid).to.equal('')
+    expect(uuidsOf(own.bots)).to.deep.equal(['', ''])
     const read = redactWebhookUuidsForApiKey(hedge, readKey)
     expect(read.uuid).to.equal('')
     expect(uuidsOf(read.bots)).to.deep.equal(['', ''])
   })
 })
 
-describe('bot GET routes do not leak webhook uuids to limited keys', () => {
+describe('bot GET routes do not hand webhook uuids to any key', () => {
   afterEach(() => sinon.restore())
 
   const v2 = v2API()
@@ -121,8 +128,8 @@ describe('bot GET routes do not leak webhook uuids to limited keys', () => {
   const cases: [string, any, string[]][] = [
     ['read key', readKey, ['', '']],
     ['read key restricted to botA', readKeyOnA, ['', '']],
-    ['write key restricted to botA', writeKeyOnA, ['uuid-A', '']],
-    ['unrestricted write key', writeKey, ['uuid-A', 'uuid-B']],
+    ['write key restricted to botA', writeKeyOnA, ['', '']],
+    ['unrestricted write key', writeKey, ['', '']],
   ]
 
   for (const [name, key, expected] of cases) {
@@ -197,5 +204,51 @@ describe('bot GET routes do not leak webhook uuids to limited keys', () => {
     )
     expect(body.data[0].uuid).to.equal('')
     expect(uuidsOf(body.data[0].bots)).to.deep.equal(['', ''])
+  })
+})
+
+describe('GET /api/v2/bots/:botType/webhook (main-app spec 580)', () => {
+  const reveal = (key: any, calls: any[], botId = 'botA') => {
+    const fakeBot: any = {
+      botWebhook: async (...args: any[]) => {
+        calls.push(args)
+        return {
+          status: StatusEnum.ok,
+          reason: null,
+          data: { uuid: 'uuid-A', secretRequired: true, secret: 's' },
+        }
+      },
+    }
+    const v2 = v2API(undefined, fakeBot)
+    return call(v2.get.get('/api/v2/bots/:botType/webhook')!.handler, key, {
+      params: { botType: 'dca' },
+      query: { botId },
+      headers: { token: 'key-1', 'user-agent': 'ua' },
+      socket: { remoteAddress: '203.0.113.9' },
+    })
+  }
+
+  it('refuses a read key without asking for the bot', async () => {
+    const calls: any[] = []
+    const body = await reveal(readKey, calls)
+    expect(body.status).to.equal(StatusEnum.notok)
+    expect(calls).to.have.length(0)
+  })
+
+  it('refuses a write key restricted to another bot', async () => {
+    const calls: any[] = []
+    const body = await reveal(writeKeyOnA, calls, 'botB')
+    expect(body.status).to.equal(StatusEnum.notok)
+    expect(calls).to.have.length(0)
+  })
+
+  it('answers a write key and audits it as that key', async () => {
+    const calls: any[] = []
+    const body = await reveal(writeKeyOnA, calls)
+    expect(body.data.uuid).to.equal('uuid-A')
+    expect(calls).to.have.length(1)
+    const [userId, botId, botType, audit] = calls[0]
+    expect([userId, botId, botType]).to.deep.equal(['u1', 'botA', 'dca'])
+    expect(audit).to.include({ via: 'apiKey', keyId: 'key-1' })
   })
 })

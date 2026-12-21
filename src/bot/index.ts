@@ -78,6 +78,19 @@ import {
   signalSecretNeedsReseal,
   signalSecretRefusal,
 } from './signal/signalSecret'
+import {
+  isWebhookBotType,
+  receivedWebhookDescription,
+  secretNoticeDue,
+  sendSecretNotice,
+  webhookAuditDescription,
+  webhookAuditMetadata,
+  webhookSecretRefusal,
+  WEBHOOK_GUARD_FIELDS,
+  type WebhookAudit,
+  type WebhookBotType,
+  type WebhookGuardRow,
+} from './webhookAddress'
 import { buyDialogEventsFor } from './buyDialogEvent'
 import {
   isStoppedForNewDeals,
@@ -359,6 +372,13 @@ export type WebhookData = {
    * API has also queued it for replay. The id lets only the first one run.
    */
   signalId?: string
+  /**
+   * Spec 580 (main-app): the sender's address, stamped by the API on every
+   * item over anything the sender put there. Shown in the bot event.
+   */
+  sourceIp?: string
+  /** Spec 580 (main-app): the bot's webhook secret; redacted at the API. */
+  secret?: string
 }
 
 const defaultBotsPerWorker = 100
@@ -5688,6 +5708,332 @@ class Bot<T extends UserSchema = UserSchema> {
     return { status: StatusEnum.ok as const, reason: null, data: secret }
   }
 
+  // -------------------------------------------------------------------------
+  // Main-app spec 580: webhook addresses on request, replaceable, secret.
+  // -------------------------------------------------------------------------
+
+  /** The collection a webhook bot type lives in. */
+  protected webhookBotDb(botType: WebhookBotType) {
+    switch (botType) {
+      case BotType.dca:
+        return this.dcaBotDb as unknown as typeof hedgeDCABotDb
+      case BotType.combo:
+        return this.comboBotDb as unknown as typeof hedgeDCABotDb
+      case BotType.hedgeCombo:
+        return hedgeComboBotDb as unknown as typeof hedgeDCABotDb
+      default:
+        return hedgeDCABotDb
+    }
+  }
+
+  /**
+   * A running bot by webhook uuid. The in-memory list is filled when a bot
+   * starts, so after the owner replaced the address it still holds the old
+   * one: fall back to Mongo (uuid -> _id) and refresh the entry.
+   */
+  protected async liveBotForUuid(uuid: string) {
+    const lists = [
+      [this.dcaBots, this.dcaBotDb],
+      [this.comboBots, this.comboBotDb],
+      [this.hedgeComboBots, hedgeComboBotDb],
+    ] as unknown as [
+      { id: string; uuid: string }[],
+      { readData: (f: unknown, p: unknown) => Promise<any> },
+    ][]
+    for (const [list] of lists) {
+      const hit = list.find((b) => b.uuid === uuid)
+      if (hit) return hit
+    }
+    for (const [list, db] of lists) {
+      if (!list.length) continue
+      const doc = (
+        await db.readData({ uuid, isDeleted: { $ne: true } }, { _id: 1 })
+      )?.data?.result
+      if (!doc) continue
+      const hit = list.find((b) => b.id === `${doc._id}`)
+      if (hit) {
+        hit.uuid = uuid
+        return hit
+      }
+    }
+    return undefined
+  }
+
+  /**
+   * Why a signal to a non-Signal bot is refused for its webhook secret, or
+   * undefined. Replaces the sent secret before anything else sees the item,
+   * and sends the opt-in notice to an older bot that has no secret yet.
+   */
+  protected async botWebhookSecretRefusal(
+    type: BotType,
+    d: WebhookData,
+    row?: WebhookGuardRow,
+  ): Promise<string | undefined> {
+    const sent = d.secret
+    if (sent !== undefined) d.secret = REDACTED
+    if (!isWebhookBotType(type) || typeof d.uuid !== 'string') return undefined
+    // The routing read already carries these fields; read only without it.
+    const bot =
+      row ??
+      ((
+        await this.webhookBotDb(type).readData(
+          { uuid: d.uuid, isDeleted: { $ne: true } } as any,
+          WEBHOOK_GUARD_FIELDS as any,
+        )
+      )?.data?.result as WebhookGuardRow | null | undefined)
+    if (!bot) return undefined
+    const required = !!bot.webhookSecretRequired
+    const bad = webhookSecretRefusal(
+      required,
+      sent,
+      required ? await openSignalSecret(bot.webhookSecret) : undefined,
+    )
+    if (bad) {
+      this.botEventDb.createData({
+        userId: `${bot.userId ?? ''}`,
+        botId: `${bot._id}`,
+        botType: type,
+        event: 'Webhook',
+        description: `Webhook ${String(d.action)} refused${
+          d.sourceIp ? ` from ${d.sourceIp}` : ''
+        }: ${bad}`,
+        metadata: JSON.stringify({ action: d.action, ip: d.sourceIp }),
+        paperContext: !!bot.paperContext,
+      } as any)
+      return bad
+    }
+    if (!required && !isTestSignal(d)) {
+      const noticeId = bot.parentBotId ?? `${bot._id}`
+      if (await secretNoticeDue('bot', noticeId)) {
+        void sendSecretNotice({
+          _id: noticeId,
+          userId: bot.userId,
+          botType: bot.parentBotId
+            ? type === BotType.combo
+              ? BotType.hedgeCombo
+              : BotType.hedgeDca
+            : type,
+          name: bot.settings?.name,
+          exchange: bot.exchange,
+          paperContext: bot.paperContext,
+        })
+      }
+    }
+    return undefined
+  }
+
+  /** The owner's bot, with what its webhook needs. */
+  protected async readWebhookBot(
+    userId: string,
+    botId: string,
+    botType: WebhookBotType,
+  ) {
+    const read = await this.webhookBotDb(botType).readData(
+      { _id: botId, userId, isDeleted: { $ne: true } } as any,
+      {
+        uuid: 1,
+        webhookSecret: 1,
+        webhookSecretRequired: 1,
+        kind: 1,
+        paperContext: 1,
+      } as any,
+    )
+    if (read.status === StatusEnum.notok) return { error: read }
+    const bot = read.data?.result as
+      | {
+          _id: unknown
+          uuid?: string
+          kind?: string
+          paperContext?: boolean
+          webhookSecret?: string
+          webhookSecretRequired?: boolean
+        }
+      | null
+      | undefined
+    if (!bot) return { error: this.entityNotFound('Bot') }
+    return { bot }
+  }
+
+  protected webhookAuditEvent(
+    userId: string,
+    botId: string,
+    botType: WebhookBotType,
+    paperContext: boolean,
+    what: string,
+    audit: WebhookAudit,
+  ) {
+    return this.botEventDb.createData({
+      userId,
+      botId,
+      botType,
+      event: 'Webhook',
+      description: webhookAuditDescription(what, audit),
+      metadata: webhookAuditMetadata(audit),
+      paperContext,
+    } as any)
+  }
+
+  /** The bot's webhook secret in clear, sealed in the host's form on the way. */
+  protected async openWebhookSecret(
+    botType: WebhookBotType,
+    bot: { _id: unknown; webhookSecret?: string },
+    userId: string,
+  ) {
+    const clear = await openSignalSecret(bot.webhookSecret)
+    if (clear && signalSecretNeedsReseal(bot.webhookSecret)) {
+      try {
+        await this.webhookBotDb(botType).updateData(
+          { _id: bot._id, webhookSecret: bot.webhookSecret } as any,
+          {
+            $set: {
+              webhookSecret: await sealSignalSecret(clear, {
+                userId,
+                botId: `${bot._id}`,
+              }),
+            },
+          } as any,
+        )
+      } catch (e) {
+        logger.warn(
+          `${loggerPrefix} Webhook secret reseal for ${bot._id} skipped: ${
+            (e as Error)?.message ?? e
+          }`,
+        )
+      }
+    }
+    return clear
+  }
+
+  /**
+   * Spec 580: the bot's webhook address (and secret) for its owner. Every
+   * call is written as a bot event naming how it was asked and from where.
+   */
+  public async botWebhook(
+    userId: string,
+    botId: string,
+    botType: string,
+    audit: WebhookAudit,
+  ) {
+    if (!isWebhookBotType(botType)) {
+      return {
+        status: StatusEnum.notok as const,
+        reason: 'This bot type has no webhook',
+        data: null,
+      }
+    }
+    const { bot, error } = await this.readWebhookBot(userId, botId, botType)
+    if (!bot) return error
+    const signal = botType === BotType.hedgeDca && bot.kind === 'signal'
+    const secretRequired = signal || !!bot.webhookSecretRequired
+    const secret = signal
+      ? await this.ensureSignalSecret(botId)
+      : secretRequired
+        ? await this.openWebhookSecret(botType, bot, userId)
+        : undefined
+    await this.webhookAuditEvent(
+      userId,
+      botId,
+      botType,
+      !!bot.paperContext,
+      'Webhook UUID viewed',
+      audit,
+    )
+    return {
+      status: StatusEnum.ok as const,
+      reason: null,
+      data: {
+        uuid: `${bot.uuid ?? ''}`,
+        secretRequired,
+        secret: secret ?? null,
+      },
+    }
+  }
+
+  /**
+   * Spec 580: give the bot a new webhook address. The old one stops at once
+   * (the API resolves every signal's uuid from Mongo); running bot services
+   * pick the new one up through `liveBotForUuid`.
+   */
+  public async regenerateBotWebhook(
+    userId: string,
+    botId: string,
+    botType: string,
+    audit: WebhookAudit,
+  ) {
+    if (!isWebhookBotType(botType)) {
+      return {
+        status: StatusEnum.notok as const,
+        reason: 'This bot type has no webhook',
+        data: null,
+      }
+    }
+    const { bot, error } = await this.readWebhookBot(userId, botId, botType)
+    if (!bot) return error
+    const uuid = v4()
+    const res = await this.webhookBotDb(botType).updateData(
+      { _id: botId, userId, uuid: bot.uuid } as any,
+      { $set: { uuid } } as any,
+    )
+    if (res.status === StatusEnum.notok) return res
+    await this.webhookAuditEvent(
+      userId,
+      botId,
+      botType,
+      !!bot.paperContext,
+      'Webhook UUID replaced',
+      audit,
+    )
+    logger.info(`${loggerPrefix} Bot ${botId} webhook UUID replaced`)
+    return { status: StatusEnum.ok as const, reason: null, data: uuid }
+  }
+
+  /**
+   * Spec 580: require a webhook secret on the bot (one-way: once on it stays
+   * on) and issue a new one. Called again it replaces the secret. Signal Bots
+   * keep their own secret (`regenerateSignalSecret`).
+   */
+  public async setBotWebhookSecret(
+    userId: string,
+    botId: string,
+    botType: string,
+    audit: WebhookAudit,
+  ) {
+    if (!isWebhookBotType(botType)) {
+      return {
+        status: StatusEnum.notok as const,
+        reason: 'This bot type has no webhook',
+        data: null,
+      }
+    }
+    const { bot, error } = await this.readWebhookBot(userId, botId, botType)
+    if (!bot) return error
+    if (botType === BotType.hedgeDca && bot.kind === 'signal') {
+      return this.regenerateSignalSecret(userId, botId)
+    }
+    const secret = newSignalSecret()
+    const res = await this.webhookBotDb(botType).updateData(
+      { _id: botId, userId } as any,
+      {
+        $set: {
+          webhookSecret: await sealSignalSecret(secret, { userId, botId }),
+          webhookSecretRequired: true,
+        },
+      } as any,
+    )
+    if (res.status === StatusEnum.notok) return res
+    await this.webhookAuditEvent(
+      userId,
+      botId,
+      botType,
+      !!bot.paperContext,
+      bot.webhookSecretRequired
+        ? 'Webhook secret replaced'
+        : 'Webhook secret turned on',
+      audit,
+    )
+    return { status: StatusEnum.ok as const, reason: null, data: secret }
+  }
+
   /**
    * Spec 347: why a signal to this Signal Bot is refused for its secret, or
    * undefined when the secret matches. Checked by the API before the signal
@@ -9303,30 +9649,50 @@ class Bot<T extends UserSchema = UserSchema> {
   protected async webhookTarget(
     uuid?: string,
   ): Promise<
-    | { type: BotType; signal?: 'container' | 'leg'; containerId?: string }
+    | {
+        type: BotType
+        signal?: 'container' | 'leg'
+        containerId?: string
+        /** Main-app spec 580: what the secret check needs, from this read */
+        bot?: WebhookGuardRow
+      }
     | undefined
   > {
     if (!uuid || typeof uuid !== 'string') return undefined
     const dca = (
       await this.dcaBotDb.readData(
         { uuid },
-        { 'settings.type': 1, parentBotId: 1 },
+        { 'settings.type': 1, ...WEBHOOK_GUARD_FIELDS } as any,
       )
     )?.data?.result
     if (dca) {
       return {
         type: BotType.dca,
+        bot: dca as unknown as WebhookGuardRow,
         ...(dca.settings?.type === DCATypeEnum.signal
           ? { signal: 'leg' as const, containerId: dca.parentBotId }
           : {}),
       }
     }
-    if ((await this.comboBotDb.readData({ uuid }))?.data?.result)
-      return { type: BotType.combo }
-    if ((await hedgeComboBotDb.readData({ uuid }))?.data?.result)
-      return { type: BotType.hedgeCombo }
-    const hedgeDca = (await hedgeDCABotDb.readData({ uuid }, { kind: 1 }))?.data
-      ?.result
+    const combo = (
+      await this.comboBotDb.readData({ uuid }, WEBHOOK_GUARD_FIELDS as any)
+    )?.data?.result
+    if (combo)
+      return { type: BotType.combo, bot: combo as unknown as WebhookGuardRow }
+    const hedgeCombo = (
+      await hedgeComboBotDb.readData({ uuid }, WEBHOOK_GUARD_FIELDS as any)
+    )?.data?.result
+    if (hedgeCombo)
+      return {
+        type: BotType.hedgeCombo,
+        bot: hedgeCombo as unknown as WebhookGuardRow,
+      }
+    const hedgeDca = (
+      await hedgeDCABotDb.readData(
+        { uuid },
+        { kind: 1, ...WEBHOOK_GUARD_FIELDS } as any,
+      )
+    )?.data?.result
     if (hedgeDca) {
       return hedgeDca.kind === 'signal'
         ? {
@@ -9334,7 +9700,10 @@ class Bot<T extends UserSchema = UserSchema> {
             signal: 'container',
             containerId: `${hedgeDca._id}`,
           }
-        : { type: BotType.hedgeDca }
+        : {
+            type: BotType.hedgeDca,
+            bot: hedgeDca as unknown as WebhookGuardRow,
+          }
     }
     return undefined
   }
@@ -11667,6 +12036,7 @@ class Bot<T extends UserSchema = UserSchema> {
   public async webhookProcess(
     data: WebhookData[] | WebhookData,
     ignoreSettings = false,
+    sourceIp?: string,
   ) {
     if (!this.useBots) {
       // Every bot lookup below matches on `uuid`: refuse the payload before
@@ -11704,6 +12074,8 @@ class Bot<T extends UserSchema = UserSchema> {
           d.receivedAt = receivedAt
           d.signalId = v4()
           delete d.replayed
+          if (sourceIp) d.sourceIp = sourceIp
+          else delete d.sourceIp
         }
       }
       const byType: [BotType, WebhookData[]][] = [
@@ -11757,6 +12129,21 @@ class Bot<T extends UserSchema = UserSchema> {
               )
               return { status: StatusEnum.notok as const, reason: bad, data: null }
             }
+          }
+        }
+        // Spec 580 (main-app): every other bot's own webhook secret, checked
+        // here like the Signal Bot's and replaced before the signal goes on.
+        if (target && !target.signal && d && typeof d === 'object') {
+          const bad = await this.botWebhookSecretRefusal(
+            target.type,
+            d,
+            target.bot,
+          )
+          if (bad) {
+            this.handleWarn(
+              `Webhook ${String(d.action)} for ${d.uuid} refused: ${bad}`,
+            )
+            return { status: StatusEnum.notok as const, reason: bad, data: null }
           }
         }
         byType.find(([t]) => t === target?.type)?.[1].push(d)
@@ -12071,15 +12458,9 @@ class Bot<T extends UserSchema = UserSchema> {
       // nothing-was-dispatched guard at the end would reject a success.
       let dispatched = false
       let failReason: string | undefined
-      let findBot = this.dcaBots.find((b) => b.uuid === uuid)
-      if (!findBot) {
-        //@ts-ignore
-        findBot = this.comboBots.find((b) => b.uuid === uuid)
-      }
-      if (!findBot) {
-        //@ts-ignore
-        findBot = this.hedgeComboBots.find((b) => b.uuid === uuid)
-      }
+      let findBot = (await this.liveBotForUuid(uuid)) as
+        | (typeof this.dcaBots)[number]
+        | undefined
       // Spec 347: a Signal Bot leg takes signals only through its container.
       if (findBot?.dcaType === DCATypeEnum.signal) {
         const reason = this.signalRoutingRefusal(action, { signal: 'leg' })!
@@ -12096,7 +12477,7 @@ class Bot<T extends UserSchema = UserSchema> {
         botType: BotType.dca,
         userId: '',
         event: 'Webhook',
-        description: 'Received webhook action',
+        description: receivedWebhookDescription(data.sourceIp),
         metadata: '',
         paperContext: false,
       }

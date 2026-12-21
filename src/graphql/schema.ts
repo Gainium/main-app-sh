@@ -981,6 +981,9 @@ export const BotSchema = /* GraphQL */ `
     # hedge DCA operations with the Signal Bot id.
     signalBotList(input: getDcaBotListInput): hedgeComboBotListResponse
     getSignalBot(input: getBotInput!): getHedgeComboBotResponse
+    # Spec 580 (main-app): the bot's webhook address (and secret) on request.
+    # Bot reads answer uuid "" for every caller; each call is a bot event.
+    botWebhook(input: botWebhookInput!): botWebhookResponse
     signalBotLog(input: signalBotLogInput!): signalBotLogResponse
     # Whether the current user may use Signal Bots (beta gate on cloud).
     signalBotsAccess: Boolean
@@ -1142,6 +1145,10 @@ export const BotSchema = /* GraphQL */ `
     regenerateSignalSecret(
       input: regenerateSignalSecretInput!
     ): regenerateSignalSecretResponse
+    # Spec 580 (main-app): a new webhook address; the old one stops at once.
+    regenerateBotWebhook(input: botWebhookInput!): regenerateBotWebhookResponse
+    # Spec 580 (main-app): require a webhook secret (one-way) and issue a new one.
+    setBotWebhookSecret(input: botWebhookInput!): regenerateBotWebhookResponse
     changeBotShare(input: changeBotShareInput!): changeBotShareResponse
     changeBot(input: changeBotInput!): getBotResponse
     changeDCABot(input: changeDCABotInput!): getDCABotResponse
@@ -3940,6 +3947,27 @@ export const BotSchema = /* GraphQL */ `
   }
   input markSignalLogSeenInput {
     botId: String!
+  }
+  input botWebhookInput {
+    botId: String!
+    # dca | combo | hedgeCombo | hedgeDca
+    botType: String!
+  }
+  type botWebhookData {
+    uuid: String
+    secretRequired: Boolean
+    secret: String
+  }
+  type botWebhookResponse implements BasicResponse {
+    status: Status
+    reason: String
+    data: botWebhookData
+  }
+  type regenerateBotWebhookResponse implements BasicResponse {
+    status: Status
+    reason: String
+    # The new address (regenerateBotWebhook) or secret (setBotWebhookSecret).
+    data: String
   }
   input regenerateSignalSecretInput {
     botId: String!

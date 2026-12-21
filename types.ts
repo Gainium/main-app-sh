@@ -7309,9 +7309,16 @@ export type HedgeBotSettings = Pick<
   | 'dealCloseConditionSL'
   | 'dealCloseCondition'
 >
+/** Main-app spec 580: a bot's webhook secret (sealed) and whether it is required. */
+export interface BotWebhookSecretFields {
+  webhookSecret?: string
+  webhookSecretRequired?: boolean
+}
+
 export interface HedgeBotSchema
   extends
     SchemaI,
+    BotWebhookSecretFields,
     Pick<
       MainBot,
       | 'paperContext'

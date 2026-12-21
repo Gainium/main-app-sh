@@ -512,7 +512,11 @@ async function start() {
     // answered from the bot's silence, which cannot distinguish a signal that
     // was rejected from one that never arrived.
     const summary = tradeSignalSummary(req.body)
-    const result = (await Bot.webhookProcess(req.body)) as {
+    const result = (await Bot.webhookProcess(
+      req.body,
+      false,
+      getClientIp(req as express.Request),
+    )) as {
       status?: StatusEnum
       reason?: string
     }

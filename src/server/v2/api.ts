@@ -137,7 +137,11 @@ import {
   sendServerSideRequest,
 } from '../../graphql/handlers/backtest'
 import { splitExecutionUpdate } from './validators/executionUpdate'
-import { redactWebhookUuidsForApiKey } from '../../bot/redactBotCredentials'
+import {
+  apiKeyMayReadWebhookUuid,
+  redactWebhookUuidsForApiKey,
+} from '../../bot/redactBotCredentials'
+import getClientIp from '../clientIp'
 import {
   botSchemaDefinitions,
   indicatorDefinitions,
@@ -1450,6 +1454,52 @@ const v2API = <R extends UserSchema = UserSchema>(
           data: null,
         })
       }
+    },
+  })
+
+  /**
+   * GET /api/v2/bots/:botType/webhook?botId=
+   *
+   * Main-app spec 580: the bot's webhook address (and secret, when required)
+   * on request. Bot reads answer `uuid: ""`; this is the only REST way to the
+   * address. Needs a write key, restricted to this bot or unrestricted. Every
+   * call is a bot event naming the key and the caller's address.
+   */
+  get.set('/api/v2/bots/:botType/webhook', {
+    middlewares: [paperContextMiddleware],
+    handler: async (req, res) => {
+      const { botType } = req.params
+      const botId = `${(req.query as { botId?: string }).botId ?? ''}`
+      if (!botId) {
+        res.status(400).send({
+          status: StatusEnum.notok,
+          reason: 'botId query parameter is required',
+          data: null,
+        })
+        return
+      }
+      if (!apiKeyMayReadWebhookUuid(req.userData, botId)) {
+        res.status(403).send({
+          status: StatusEnum.notok,
+          reason:
+            'Reading a bot UUID needs a write API key, unrestricted or restricted to this bot.',
+          data: null,
+        })
+        return
+      }
+      const result = await Bot.botWebhook(req.userData.id, botId, botType, {
+        via: 'apiKey',
+        keyId: `${req.headers.token ?? ''}`,
+        ip: getClientIp(req),
+        userAgent: `${req.headers['user-agent'] ?? ''}`,
+      })
+      if (result?.status === StatusEnum.notok) {
+        res
+          .status(result.reason === 'Bot not found' ? 404 : 400)
+          .send(result)
+        return
+      }
+      res.send(result)
     },
   })
 

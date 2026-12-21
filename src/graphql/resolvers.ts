@@ -1,3 +1,4 @@
+import type { WebhookAudit } from '../bot/webhookAddress'
 import {
   createCoinList,
   deleteCoinList,
@@ -411,6 +412,8 @@ const dealCostFields = {
 }
 
 /** Closed-deal cost aggregate on a bot type (main-app spec 050 §5.1). */
+const hiddenWebhookAddress = { uuid: () => '' }
+
 const botCostFields = {
   tradingCosts: (bot: { _id?: unknown; bots?: unknown[] }) =>
     tradingCosts().botTradingCosts(bot),
@@ -441,9 +444,12 @@ export const typeResolvers = {
       return f.feeQuote === null ? null : !!f.feeConverted
     },
   },
-  fullDCABot: botCostFields,
-  fullComboBot: botCostFields,
-  fullHedgeComboBot: botCostFields,
+  // Spec 580 (main-app): no bot read hands out the webhook address; the
+  // owner asks for it with `botWebhook`, which is audited.
+  fullBot: hiddenWebhookAddress,
+  fullDCABot: { ...botCostFields, ...hiddenWebhookAddress },
+  fullComboBot: { ...botCostFields, ...hiddenWebhookAddress },
+  fullHedgeComboBot: { ...botCostFields, ...hiddenWebhookAddress },
   botDashboardStats: {
     inPositionsUsd: async (parent: InPositionsParent) =>
       (await inPositionsOf(parent))?.inPositionsUsd ?? null,
@@ -551,6 +557,27 @@ const resolvers = <
       if (res.status === StatusEnum.ok) return true
       return isUnknownZoneError(res.reason) ? false : null
     })
+  /**
+   * Spec 580 (main-app): an owner-only webhook call, audited with how it was
+   * asked (the dashboard session) and from where.
+   */
+  const webhookCall = async <O>(
+    ctx: InputRequest,
+    run: (userId: string, audit: WebhookAudit) => Promise<O>,
+  ) => {
+    if (ctx.token === 'demo' || !ctx.req.user?.authorized) {
+      return errorAccess()
+    }
+    const user = await findUser(ctx.token)
+    if (user.status === StatusEnum.notok) {
+      return user
+    }
+    return run(user.data._id.toString(), {
+      via: 'dashboard',
+      ip: ctx.ip,
+      userAgent: ctx.userAgent,
+    })
+  }
   const Query = {
     checkUserExist: async () => {
       const user = await userDb.countData({})
@@ -1412,6 +1439,13 @@ const resolvers = <
         input?.dataGridInput,
       )
     },
+    botWebhook: async (
+      _parent: any,
+      { input }: { input: { botId: string; botType: string } },
+      ctx: InputRequest,
+    ) => webhookCall(ctx, (userId, audit) =>
+      Bot.botWebhook(userId, input?.botId, input?.botType, audit),
+    ),
     getSignalBot: async (
       _parent: any,
       { input }: { input: { id: string; shareId?: string } },
@@ -8621,6 +8655,20 @@ const resolvers = <
         paperContext,
       )
     },
+    regenerateBotWebhook: async (
+      _parent: any,
+      { input }: { input: { botId: string; botType: string } },
+      ctx: InputRequest,
+    ) => webhookCall(ctx, (userId, audit) =>
+      Bot.regenerateBotWebhook(userId, input?.botId, input?.botType, audit),
+    ),
+    setBotWebhookSecret: async (
+      _parent: any,
+      { input }: { input: { botId: string; botType: string } },
+      ctx: InputRequest,
+    ) => webhookCall(ctx, (userId, audit) =>
+      Bot.setBotWebhookSecret(userId, input?.botId, input?.botType, audit),
+    ),
     regenerateSignalSecret: async (
       _parent: any,
       { input }: { input: { botId: string } },

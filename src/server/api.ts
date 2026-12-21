@@ -45,6 +45,7 @@ import { priceBalancesUsd } from '../utils/user'
 import { walletUuidOf } from '../utils/sharedWallet'
 import { applyIndicatorSettingsUpdate } from './v2/validators/indicatorUpdate'
 import { redactWebhookUuidsForApiKey } from '../bot/redactBotCredentials'
+import getClientIp from './clientIp'
 
 type ChangeBotPairsInputType = {
   botId?: string
@@ -322,7 +323,6 @@ export const middleware =
   ) =>
   async (req: Request, res: Response, next: NextFunction) => {
     const { token, signature, time } = req.headers
-    debug(`API request: ${req.method} ${req.url}`)
     if (!token || !signature || !time) {
       error(
         `API request: ${req.method} ${req.url} no token or signature or time`,
@@ -396,6 +396,10 @@ export const middleware =
       keyPaperContext: user.keyPaperContext,
       keyBotId: user.keyBotId,
     }
+    // Main-app spec 580: who asked, so a read of a bot traces to a key.
+    debug(
+      `API request: ${req.method} ${req.url} user=${user.id} key=${token} ip=${getClientIp(req) ?? 'unknown'}`,
+    )
     next()
   }
 
