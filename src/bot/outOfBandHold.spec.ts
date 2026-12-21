@@ -330,6 +330,61 @@ describe('spec 264: orders outside a known price band are held, not re-sent', ()
     expect(bot.heldOutOfBandForDeal('deal-c').map((h: Row) => h.price)).to.deep.equal([190, 175])
   })
 
+  it('a held take profit re-sized at the same price republishes its new quantity', async () => {
+    const market = { price: 385 }
+    await makeBot(refuseBand, market).sendOrderToExchange(sell(LEVELS[0]), true)
+    const bot = makeBot(refuseBand, market)
+    bot.holdsTakeProfitOutOfBand = (o: Row) => o.typeOrder === TypeOrderEnum.dealTP
+    const tp = (origQty: string): Row => ({
+      ...sell(LEVELS[2]),
+      typeOrder: TypeOrderEnum.dealTP,
+      minigridId: undefined,
+      origQty,
+    })
+    expect(await bot.sendOrderToExchange(tp('0.15'), true)).to.match(/^Held: /)
+    expect(bot.published[bot.published.length - 1][0].qty).to.equal(0.15)
+    const since = [...bot.outOfBandOrders.values()][0].since
+    // a DCA order filled: the take profit is re-planned at the same price
+    // for the larger position. Same key, so only the re-size can publish it.
+    expect(await bot.sendOrderToExchange(tp('0.48'), true)).to.match(/^Held: /)
+    expect(bot.venueCalls).to.have.length(0)
+    expect(bot.outOfBandOrders.size).to.equal(1)
+    const last = bot.published[bot.published.length - 1]
+    expect(last.map((h: Row) => h.qty)).to.deep.equal([0.48])
+    expect([...bot.outOfBandOrders.values()][0].since).to.equal(since)
+    // an unchanged re-hold does not publish again
+    const count = bot.published.length
+    await bot.sendOrderToExchange(tp('0.48'), true)
+    expect(bot.published).to.have.length(count)
+  })
+
+  it('a take profit placed after a restart clears the stored held take profit', async () => {
+    // The deal's stored copy still carries a take profit held before the
+    // worker restarted; the new worker holds nothing in memory.
+    const bot = makeBot(accept, { price: 385 })
+    bot.holdsTakeProfitOutOfBand = (o: Row) => o.typeOrder === TypeOrderEnum.dealTP
+    let stored: Row[] = [
+      { side: 'SELL', price: 621.88, qty: 0.0351, typeOrder: TypeOrderEnum.dealTP,
+        minigridId: null, dcaLevel: null, band: 0.2, since: 1 },
+    ]
+    const writes: Row[][] = []
+    // the DCA engine's publish: write only when the stored copy differs
+    bot.publishHeldOutOfBand = (_dealId: string, held: Row[]) => {
+      if (sameHeldOrders(stored as any, held as any)) return
+      stored = held
+      writes.push(held)
+    }
+    expect(bot.outOfBandOrders?.size ?? 0).to.equal(0)
+    const res = await bot.sendOrderToExchange(
+      { ...sell(420), typeOrder: TypeOrderEnum.dealTP, minigridId: undefined },
+      true,
+    )
+    expect(res).to.not.be.a('string')
+    expect(bot.venueCalls).to.have.length(1)
+    expect(writes).to.deep.equal([[]])
+    expect(stored).to.deep.equal([])
+  })
+
   it('an order inside the band goes to the venue as before', async () => {
     const market = { price: 385 }
     await makeBot(refuseBand, market).sendOrderToExchange(sell(LEVELS[0]), true)

@@ -3508,6 +3508,13 @@ class MainBot<T extends IMainBot> {
     if (!prev) {
       this.markHeldOutOfBandDirty(order.dealId)
       this.noticeHeldOutOfBand(order, band, market).catch(() => undefined)
+    } else if (Number(prev.order.origQty) !== Number(order.origQty)) {
+      // Same level, re-planned for a different size (a reload after the
+      // position changed): the published copy must carry the new quantity.
+      this.handleLog(
+        `Order ${order.clientOrderId} (${order.typeOrder}) ${order.side} ${price}, held out of the price band, re-sized ${prev.order.origQty} -> ${order.origQty}`,
+      )
+      this.markHeldOutOfBandDirty(order.dealId)
     }
     return true
   }
@@ -3517,23 +3524,24 @@ class MainBot<T extends IMainBot> {
    * stale (an earlier price of it), and the chart must stop showing it.
    */
   protected dropHeldTakeProfits(order: Order) {
-    const held = this.outOfBandOrders
     if (
-      !held?.size ||
       order.typeOrder !== TypeOrderEnum.dealTP ||
       !this.holdsTakeProfitOutOfBand(order)
     ) {
       return
     }
-    for (const [key, h] of held) {
+    for (const [key, h] of this.outOfBandOrders ?? []) {
       if (
         h.order.dealId === order.dealId &&
         h.order.typeOrder === TypeOrderEnum.dealTP
       ) {
-        held.delete(key)
-        this.markHeldOutOfBandDirty(order.dealId)
+        this.outOfBandOrders?.delete(key)
       }
     }
+    // Always republish, even with nothing held in memory: the hold map is not
+    // reloaded on a restart, so the deal's stored copy can still carry a take
+    // profit held before it. The publish writes only when the copy differs.
+    this.markHeldOutOfBandDirty(order.dealId)
   }
 
   protected markHeldOutOfBandDirty(dealId?: string | null) {
