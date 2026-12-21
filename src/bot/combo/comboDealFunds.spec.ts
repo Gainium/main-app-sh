@@ -355,6 +355,45 @@ describe('combo funds scale: exit lines fitted to the lot step', () => {
   it('a book already within the position is left as it is', () => {
     expect(capExitLines([[1, 2], [3]], 6.5, 0.1)).to.deep.equal([[1, 2], [3]])
   })
+
+  it('whole-lot pair: seven 1-lot sells over a 5.28 position lose the two farthest, not the nearest', () => {
+    // Base minigrid with the two far levels, a DCA level minigrid with five.
+    const capped = capExitLines(
+      [
+        [1, 1, 1],
+        [1, 1, 1, 1],
+      ],
+      5.28,
+      1,
+      {
+        prices: [
+          [53.16, 58.81, 64.69],
+          [53.83, 54.51, 55.19, 55.87],
+        ],
+        isLong: true,
+      },
+    )
+    expect(capped).to.deep.equal([
+      [1, 0, 0],
+      [1, 1, 1, 1],
+    ])
+  })
+
+  it('a short gives up its lowest buy-backs first on a tie', () => {
+    const capped = capExitLines([[1, 1, 1]], 2, 1, {
+      prices: [[90, 95, 99]],
+      isLong: false,
+    })
+    expect(capped).to.deep.equal([[0, 1, 1]])
+  })
+
+  it('a minigrid keeps one lot even when its line is the farthest', () => {
+    const capped = capExitLines([[1], [1, 1, 1]], 3, 1, {
+      prices: [[70], [50, 51, 52]],
+      isLong: true,
+    })
+    expect(capped).to.deep.equal([[1], [1, 1, 0]])
+  })
 })
 
 describe('combo funds scale: the position cap keeps every minigrid', () => {

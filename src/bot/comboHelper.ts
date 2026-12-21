@@ -6955,6 +6955,7 @@ function createComboBotHelper<
         exits.map((e) => e.map((g) => g.qty)),
         position,
         step,
+        { prices: exits.map((e) => e.map((g) => +g.price)), isLong: this.isLong },
       )
       exits.forEach((e, i) => e.forEach((g, j) => (g.qty = capped[i][j])))
       for (const m of minigrids) {

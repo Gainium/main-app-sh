@@ -384,12 +384,26 @@ export function fitExitLines(
  * always keeps at least one lot of exit: one left with none had no ladder at
  * all until the next restart rebuilt it (§2.3.9). Lines taken to zero come
  * back as 0; the caller drops them.
+ *
+ * With `prices` (each line's price, same shape) and `isLong`, lines of equal
+ * size give their lots farthest from the price first (a long's highest sell,
+ * a short's lowest buy-back). On a whole-lot pair every line is one lot, and
+ * without this the trim took the lines nearest the price.
  */
 export function capExitLines(
   minigrids: number[][],
   position: number,
   step: number,
+  order?: { prices: number[][]; isLong: boolean },
 ): number[][] {
+  const farther = (i: number, j: number, mi: number, li: number) => {
+    const a = order?.prices[i]?.[j]
+    const b = order?.prices[mi]?.[li]
+    if (!(a! > 0) || !(b! > 0)) {
+      return false
+    }
+    return order!.isLong ? a! > b! : a! < b!
+  }
   if (!finitePositive(step)) {
     return minigrids
   }
@@ -414,7 +428,10 @@ export function capExitLines(
           step,
           'round',
         )
-        if (can > room) {
+        if (
+          can > room + step / 2 ||
+          (can > 0 && Math.abs(can - room) <= step / 2 && farther(i, j, mi, li))
+        ) {
           room = can
           mi = i
           li = j
