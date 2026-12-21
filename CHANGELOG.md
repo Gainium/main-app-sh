@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.159.1] - 2026-12-21
+
+### Fixed
+
+- A DCA deal opened on restart from an already-filled base order now sizes its take profit with that order, so the whole position is closed
+
 ## [1.159.0] - 2026-12-21
 
 ### Added
