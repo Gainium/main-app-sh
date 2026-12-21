@@ -10777,30 +10777,36 @@ class Bot<T extends UserSchema = UserSchema> {
     // to return a false success. The dashboard then hid the bot locally and
     // it reappeared on the next full reload. Fail loudly instead, before
     // closeAllDeals runs, so nothing is mutated on a rejected archive.
+    const archiveDb = (
+      type === BotType.grid
+        ? this.botDb
+        : type === BotType.combo
+          ? this.comboBotDb
+          : type === BotType.hedgeCombo
+            ? hedgeComboBotDb
+            : type === BotType.hedgeDca
+              ? hedgeDCABotDb
+              : this.dcaBotDb
+    ) as { readData: (...args: any[]) => Promise<any> }
+    const current = await archiveDb.readData(
+      { _id: { $in: botIds }, userId, isDeleted: { $ne: true } },
+      { _id: true, status: true },
+      undefined,
+      true,
+    )
+    if (current.status === StatusEnum.notok) {
+      return current
+    }
+    const ownBots: { _id: unknown; status?: BotStatusEnum }[] =
+      current.data?.result ?? []
+    if (!ownBots.length) {
+      return { status: StatusEnum.notok, reason: 'Bot not found', data: [] }
+    }
+    // closeAllDeals and the bot events below take ids alone, so from here on
+    // only the caller's own bots may be in the list.
+    botIds = ownBots.map((b) => `${b._id}`)
     if (archive) {
-      const archiveDb = (
-        type === BotType.grid
-          ? this.botDb
-          : type === BotType.combo
-            ? this.comboBotDb
-            : type === BotType.hedgeCombo
-              ? hedgeComboBotDb
-              : type === BotType.hedgeDca
-                ? hedgeDCABotDb
-                : this.dcaBotDb
-      ) as { readData: (...args: any[]) => Promise<any> }
-      const current = await archiveDb.readData(
-        { _id: { $in: botIds }, userId, isDeleted: { $ne: true } },
-        { _id: true, status: true },
-        undefined,
-        true,
-      )
-      if (current.status === StatusEnum.notok) {
-        return current
-      }
-      const notClosed = (current.data?.result ?? []).filter(
-        (b: { status?: BotStatusEnum }) => b.status !== BotStatusEnum.closed,
-      )
+      const notClosed = ownBots.filter((b) => b.status !== BotStatusEnum.closed)
       if (notClosed.length > 0) {
         return {
           status: StatusEnum.notok,
