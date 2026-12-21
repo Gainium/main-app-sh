@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.158.9] - 2026-12-21
+
+### Fixed
+
+- The bot chart and the deal view now read orders through one shared path, so a deal moved through the terminal shows its real fills in both
+
 ## [1.158.8] - 2026-12-21
 
 ### Fixed
