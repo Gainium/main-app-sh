@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.159.2] - 2026-12-21
+
+### Fixed
+
+- Merging DCA deals keeps the reduce-funds already taken out of the sources, so the merged deal's take profit is sized at the position it still holds instead of everything the sources entered
+
 ## [1.159.1] - 2026-12-21
 
 ### Fixed
