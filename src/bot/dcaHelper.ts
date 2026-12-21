@@ -680,6 +680,7 @@ import {
   unfundedShortStopLossMessage,
   unsoldRemainderMessage,
   canceledRemainderMessage,
+  belowMinimumLateFillMessage,
 } from './dca/closeSweepShortfall'
 import {
   closeFoundLessPositionMessage,
@@ -2446,7 +2447,9 @@ function createDCABotHelper<
     ): number {
       const deal = findDeal.deal
       return trackedPosition({
-        size: deal.size ?? 0,
+        // Spec `458` §1.2: plus a spot SHORT's part fills, which its take
+        // profit now buys back.
+        size: Math.abs(deal.size ?? 0) + this.livePartFills(`${deal._id}`).base,
         tpHistory: deal.tpHistory ?? [],
         // `tpHistory` and a filled close order are two records of one event, so
         // an entry present in both is counted once.
@@ -5336,12 +5339,28 @@ function createDCABotHelper<
      * Taken in row order while each fits in what is left of `excess`, with
      * one lot step (or 0.5% of the part, for a base fee netted on spot) of
      * slack. Nothing when the take profit did not oversell.
+     *
+     * Spec `458` §1.3: on a spot SHORT the take profit covers the part fills
+     * on purpose, so a part that grew after the take profit was sized does
+     * not fit; what the take profit did buy of it (the excess, on the lot
+     * grid) is booked, and `booked` says how much per order. The rest is
+     * left to the order's later report, as a late fill.
      */
     private oversoldPartFills(dealId: string, excess: number, step: number) {
-      const none = { orders: [] as Order[], base: 0, quote: 0 }
+      const none = {
+        orders: [] as Order[],
+        base: 0,
+        quote: 0,
+        booked: new Map<string, number>(),
+      }
       if (this.combo || !Number.isFinite(excess) || excess <= 0) {
         return none
       }
+      const slice =
+        !this.futures &&
+        !this.isLong &&
+        Number.isFinite(step) &&
+        step > 0
       const booked = this.dealUpdateOrders.get(dealId)
       const rows = this.getOrdersByStatusAndDealId({
         dealId,
@@ -5359,18 +5378,53 @@ function createDCABotHelper<
       )
       let left = excess
       return rows.reduce((acc, o) => {
-        const q = Math.abs(+o.executedQty)
+        let q = Math.abs(+o.executedQty)
         if (q > left + Math.max(Number.isFinite(step) ? step : 0, q * 0.005)) {
-          return acc
+          if (!slice || left < step) {
+            return acc
+          }
+          q = this.math.round(Math.floor(left / step + 1e-9) * step, 12)
         }
         left -= q
         const buy = o.side === OrderSideEnum.buy
+        acc.booked.set(o.clientOrderId, q)
         return {
           orders: [...acc.orders, o],
           base: acc.base + q * (buy ? 1 : -1),
           quote: acc.quote + q * +o.price * (buy ? -1 : 1),
+          booked: acc.booked,
         }
       }, none)
+    }
+    /**
+     * Spec `458` §1.1. The executed parts of a spot SHORT deal's DCA orders
+     * still working: sold already, so the take profit must buy them back too.
+     * Left out of the deal's size until the order fills, they were left out
+     * of the take profit, which then bought back less than the deal sold.
+     * Same rows as `oversoldPartFills`, unsigned base. Empty for LONG, futures
+     * and combo deals (out of scope, spec `458` §5).
+     */
+    protected livePartFills(dealId: string): { orders: Order[]; base: number } {
+      if (this.combo || this.futures || this.isLong) {
+        return { orders: [], base: 0 }
+      }
+      const booked = this.dealUpdateOrders.get(dealId)
+      const orders = this.getOrdersByStatusAndDealId({
+        dealId,
+        status: ['PARTIALLY_FILLED'],
+      }).filter(
+        (o) =>
+          o.typeOrder === TypeOrderEnum.dealRegular &&
+          !booked?.has(o.clientOrderId) &&
+          !this.ordersInBetweenUpdates.has(o.clientOrderId) &&
+          !isAddFundsOrder(o) &&
+          Number.isFinite(+o.executedQty) &&
+          Math.abs(+o.executedQty) > 0,
+      )
+      return {
+        orders,
+        base: orders.reduce((a, o) => a + Math.abs(+o.executedQty), 0),
+      }
     }
     /**
      * Spec `367`. The reconnect sweep writes a row FILLED as soon as the venue
@@ -5668,10 +5722,16 @@ function createDCABotHelper<
             | { missing: number; venue: number | null }
             | undefined
           // Spec `449`: part fills the take profit sold, booked at close.
-          let oversold: { orders: Order[]; base: number; quote: number } = {
+          let oversold: {
+            orders: Order[]
+            base: number
+            quote: number
+            booked: Map<string, number>
+          } = {
             orders: [],
             base: 0,
             quote: 0,
+            booked: new Map(),
           }
           const preLedger = findDeal.deal.currentBalances
           // Spec `238`: the position includes fills still queued for booking.
@@ -6058,19 +6118,17 @@ function createDCABotHelper<
             const parts = oversold.orders.filter(
               (o) => !this.dealUpdateOrders.get(dealId)?.has(o.clientOrderId),
             )
+            // Spec `458` §1.3: what the take profit covered of each part.
+            const partQty = (o: Order) =>
+              oversold.booked.get(o.clientOrderId) ?? Math.abs(+o.executedQty)
             const partBase = parts.reduce(
-              (a, o) =>
-                a +
-                Math.abs(+o.executedQty) *
-                  (o.side === OrderSideEnum.buy ? 1 : -1),
+              (a, o) => a + partQty(o) * (o.side === OrderSideEnum.buy ? 1 : -1),
               0,
             )
             const partQuote = parts.reduce(
               (a, o) =>
                 a +
-                Math.abs(+o.executedQty) *
-                  +o.price *
-                  (o.side === OrderSideEnum.buy ? -1 : 1),
+                partQty(o) * +o.price * (o.side === OrderSideEnum.buy ? -1 : 1),
               0,
             )
             const closing = [...queued.orders, ...parts]
@@ -6086,7 +6144,7 @@ function createDCABotHelper<
               for (const o of parts) {
                 this.closeBookedParts.set(
                   `${dealId}${o.clientOrderId}`,
-                  Math.abs(+o.executedQty),
+                  partQty(o),
                 )
               }
               findDeal.deal.currentBalances = {
@@ -6097,7 +6155,7 @@ function createDCABotHelper<
                 `Deal ${dealId} closes with ${closing.length} entry fill(s) not booked yet (${closing
                   .map(
                     (o) =>
-                      `${o.clientOrderId}${parts.includes(o) ? ` part ${o.executedQty}, sold by the take profit` : ''}`,
+                      `${o.clientOrderId}${parts.includes(o) ? ` part ${partQty(o)} of ${o.executedQty}, sold by the take profit` : ''}`,
                   )
                   .join(', ')}), booked at close`,
               )
@@ -14079,6 +14137,23 @@ function createDCABotHelper<
               ed.baseAsset.minAmount
             }, quote: ${sellQty * price}, min ${ed.quoteAsset.minAmount} `,
           )
+          // Spec `458` §1.3: a late fill left on the account is the user's to
+          // know about, not only the log's.
+          if (lateEntryFill && sellQty > 0) {
+            await this.reportCloseShortfall(
+              { _id: dealId, symbol: { symbol } },
+              belowMinimumLateFillMessage({
+                dealId,
+                symbol,
+                baseAsset: ed.baseAsset.name,
+                quoteAsset: ed.quoteAsset.name,
+                qty: sellQty,
+                quote: sellQty * price,
+                minQuote: ed.quoteAsset.minAmount,
+                isLong: this.isLong,
+              }),
+            )
+          }
         }
       }
       this.endMethod(_id)
@@ -20034,7 +20109,8 @@ function createDCABotHelper<
         const tracked = trackedPosition({
           size: inContracts
             ? toContracts(deal.size ?? 0, dealPrice)
-            : (deal.size ?? 0),
+            : // Spec `458` §1.2: plus a spot SHORT's part fills.
+              Math.abs(deal.size ?? 0) + this.livePartFills(dealId).base,
           tpHistory: (deal.tpHistory ?? []).map((h) =>
             inContracts ? { ...h, qty: toContracts(h.qty, h.price) } : h,
           ),
@@ -28022,7 +28098,11 @@ function createDCABotHelper<
           }
         }
         boQty = this.math.round(boQty, precision, !this.futures)
-        const _qty = filledQty + boQty
+        // Spec `458` §1.1: a spot SHORT also buys back what its DCA orders
+        // still working have sold. Kept apart from `filledQty`, which the
+        // base order fallback above subtracts from the position.
+        const partQty = dealId ? this.livePartFills(dealId).base : 0
+        const _qty = filledQty + boQty + partQty
         const maxFee = worstFee(fee)
         // The mirror of the base order's gross-up (bug #396): closing a LONG
         // SELLS base, so it sells `gross * (1 - fee)` — one fee less than the
@@ -28650,9 +28730,12 @@ function createDCABotHelper<
           // copy would overstate what is left the moment the two differ, and
           // overstating is the direction that oversells.
           const heldDeal = findDeal?.deal ?? deal
+          // Spec `458` §1.2: a spot SHORT's part-filled DCA orders sold base
+          // the size does not count yet; the close buys it back too.
+          const heldParts = dealId ? this.livePartFills(dealId).base : 0
           const heldFromSize = this.math.round(
             trackedPosition({
-              size: dealSize,
+              size: Math.abs(dealSize) + heldParts,
               tpHistory: heldDeal?.tpHistory ?? [],
               filledCloseOrders,
               // Spec 080: `dealSize` is already net of executed withdrawals.
@@ -28676,6 +28759,7 @@ function createDCABotHelper<
           const heldFromRows = this.math.round(
             (parseFloat(`${bo?.executedQty ?? 0}`) || 0) +
               filledQty +
+              heldParts +
               add -
               entryBaseFee,
             precision,
@@ -34004,6 +34088,66 @@ function createDCABotHelper<
     }
 
     /**
+     * Spec `458` §1.4. A part fill of a spot SHORT's DCA order sold base the
+     * take profit must buy back; re-size it. Debounced per deal, so a burst
+     * of part fills re-sizes once, after the last one.
+     */
+    @RunWithDelay(
+      (botId: string, dealId: string) => `${botId}${dealId}partFillTp`,
+      3_000,
+    )
+    resizeTpForPartFill(botId: string, dealId: string) {
+      void this.resizeTpForPartFillNow(botId, dealId).catch((e) =>
+        this.handleWarn(
+          `Deal ${dealId}: take profit re-size after a part fill failed: ${(e as Error)?.message ?? e}`,
+        ),
+      )
+    }
+
+    /**
+     * The re-size, under the deal's booking lock: the same rebuild and diff a
+     * DCA-order fill takes, so the resting take profit is cancelled with
+     * `promotePartialToFilled: false` and the larger one sent. Nothing for a
+     * deal that is closing or closed, or holds no part fill any more.
+     */
+    @IdMute(mutex, (botId: string, dealId: string) => `${botId}${dealId}update`)
+    async resizeTpForPartFillNow(_botId: string, dealId: string) {
+      const findDeal = this.getDeal(dealId)
+      if (
+        !findDeal ||
+        findDeal.deal.status !== DCADealStatusEnum.open ||
+        this.pendingClose?.has(dealId) ||
+        !this.livePartFills(dealId).base
+      ) {
+        return
+      }
+      const price =
+        findDeal.deal.lastPrice ||
+        (await this.getLatestPrice(findDeal.deal.symbol.symbol))
+      findDeal.previousOrders = findDeal.currentOrders
+      findDeal.currentOrders = await this.createCurrentDealOrders(
+        findDeal.deal.symbol.symbol,
+        price,
+        findDeal.initialOrders,
+        findDeal.deal.settings.avgPrice || findDeal.deal.avgPrice,
+        findDeal.deal.initialPrice,
+        findDeal.deal._id,
+        false,
+        findDeal.deal,
+        false,
+      )
+      this.handleLog(
+        `Deal ${dealId}: DCA order part fill, take profit re-sized to buy it back`,
+      )
+      await this.placeOrders(
+        this.botId,
+        findDeal.deal.symbol.symbol,
+        dealId,
+        this.diffWithTp(findDeal),
+      )
+    }
+
+    /**
      * Process partially filled order from queue<br />
      *
      * @param {Order} order Order data
@@ -34016,6 +34160,18 @@ function createDCABotHelper<
       }
       if (order.typeOrder === TypeOrderEnum.dealTP) {
         this.updatePartiallyFilledTP(order)
+      }
+      // Spec `458` §1.4.
+      if (
+        order.typeOrder === TypeOrderEnum.dealRegular &&
+        order.dealId &&
+        order.botId === this.botId &&
+        !this.combo &&
+        !this.futures &&
+        !this.isLong &&
+        !isAddFundsOrder(order)
+      ) {
+        this.resizeTpForPartFill(this.botId, order.dealId)
       }
     }
 

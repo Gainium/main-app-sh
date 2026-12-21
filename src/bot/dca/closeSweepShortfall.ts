@@ -154,6 +154,31 @@ export const canceledShortRemainderMessage = (p: {
   } not bought back: the exchange cancelled the market buy of the rest of the short twice without filling. By this deal's records those coins are still owed on the account; they are not in this deal's profit, and no bot manages them.`
 
 /**
+ * Spec `458` §1.3. A DCA order of a deal that already closed executed more
+ * after the close; that late fill is too small for the exchange's minimum
+ * order, so it is not bought back (SHORT) or sold (LONG).
+ */
+export const belowMinimumLateFillMessage = (p: {
+  dealId: string
+  symbol: string
+  baseAsset: string
+  quoteAsset: string
+  qty: number
+  quote: number
+  minQuote: number
+  isLong: boolean
+}) =>
+  `Deal ${p.dealId} (${p.symbol}): a DCA order executed ${fmt(p.qty)} ${
+    p.baseAsset
+  } more after the deal closed. They were not ${
+    p.isLong ? 'sold' : 'bought back'
+  }: about ${fmt(p.quote)} ${p.quoteAsset} is below the exchange minimum order of ${fmt(
+    p.minQuote,
+  )} ${p.quoteAsset}. Those coins are ${
+    p.isLong ? 'still in the account' : 'still owed on the account'
+  }, not in this deal's profit, and no bot manages them.`
+
+/**
  * Spec `293`. A close the venue refused for part of the position can leave a
  * deal open with a FILLED take-profit (spec 157 limit-only, spec 211, spec 267
  * `locked`): that fill is booked as a partial take profit in `tpHistory`, and
