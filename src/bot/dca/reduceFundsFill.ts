@@ -57,3 +57,38 @@ export const grossEntryOf = (deal: {
 }): number =>
   Math.abs(Number(deal.size) || 0) +
   (deal.reduceFunds ?? []).reduce((acc, v) => acc + (Number(v.qty) || 0), 0)
+
+/** The order fields {@link mergedReduceFunds} reads. */
+export type MergedOrderRow = {
+  typeOrder: string
+  status: string
+  reduceFundsId?: string | null
+  executedQty: string | number
+  price: string | number
+}
+
+/**
+ * The executed reduce-funds of a deal merged from `orders`.
+ *
+ * A merge re-points every filled order of its sources to the merged deal and
+ * rebuilds that deal's numbers from those orders. The executed reduce-funds
+ * must come along: the take profit is sized as the entry volume less
+ * `reduceFunds`, so a merged deal without them closes what its sources had
+ * ENTERED, not what they still hold. They are read from the orders rather
+ * than from the sources' `reduceFunds` because a source can itself be a
+ * merged deal whose list was never written — its orders still say what was
+ * withdrawn. Booked as a fill books one (`{ price, qty }`, executed part).
+ */
+export function mergedReduceFunds(
+  orders: MergedOrderRow[],
+): ReduceFundsEntry[] {
+  return orders
+    .filter(
+      (o) =>
+        o.typeOrder === 'dealTP' &&
+        !!o.reduceFundsId &&
+        ['FILLED', 'PARTIALLY_FILLED'].includes(o.status) &&
+        (Number(o.executedQty) || 0) > 0,
+    )
+    .map((o) => ({ price: Number(o.price) || 0, qty: Number(o.executedQty) }))
+}

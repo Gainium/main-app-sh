@@ -293,7 +293,7 @@ import {
   resolveBaseOrderQty,
   sizeStillHoldsReduceFunds,
 } from './dca/baseOrderQty'
-import { bookReduceFundsFill } from './dca/reduceFundsFill'
+import { bookReduceFundsFill, mergedReduceFunds } from './dca/reduceFundsFill'
 import { sweepBaseFeesPaid } from './dca/sweepBaseFee'
 import { executedFillQty } from './dca/executedFill'
 import { overCloseCap, type CapRow } from './dca/overCloseCap'
@@ -20568,6 +20568,9 @@ function createDCABotHelper<
           // the grid comparison further down must not count them. Spec 172.
           const unsentTPs = new Set<string>()
           let targetFilled = false
+          // A reduce-funds fill found here re-plans the deal's take-profit
+          // itself; the other reduce orders can have filled too.
+          let reduceFilled = false
           // A deal that closes at MARKET rests no take-profit, but it can hold
           // one it SENT moments before the restart, whose fill report the old
           // process never handled. Ask the venue about it too, and act only on
@@ -20577,6 +20580,9 @@ function createDCABotHelper<
             for (const activeTPSLOrder of activeTPSLOrders) {
               if (this.isOrderQuarantined(activeTPSLOrder)) continue
               if (this.restartProbeExhausted()) continue
+              // The take-profit snapshot predates that re-plan: reading it
+              // now would place a cancelled one again.
+              if (reduceFilled && !activeTPSLOrder.reduceFundsId) continue
               // Bounded retry on a transient, exactly as the reconnect pass
               // does. This loop was a single shot: one lookup blip rendered
               // as "not found" skipped the order for the whole restart, and
@@ -20720,6 +20726,10 @@ function createDCABotHelper<
                   this.emit('bot update', updatedOrder)
                   this.updateOrderOnDb(updatedOrder)
                   await this.processFilledOrder(updatedOrder)
+                  if (updatedOrder.reduceFundsId) {
+                    reduceFilled = true
+                    continue
+                  }
                   if (
                     updatedOrder.tpSlTarget &&
                     this.botType === BotType.dca
@@ -20757,7 +20767,7 @@ function createDCABotHelper<
             }
           }
 
-          if (targetFilled) {
+          if (targetFilled || reduceFilled) {
             continue main
           }
           if (!forTPCheck && deal) {
@@ -27953,8 +27963,11 @@ function createDCABotHelper<
         const pendingReduceFunds = findDeal
           ? this.getPendingReduceFunds(findDeal, deal?.tpHistory)
           : { base: 0, quote: 0 }
+        // A deal not held yet (the merged deal, sized before `setDeal`) reads
+        // its withdrawals from the copy passed in, as `dealSize` below does.
         const reduceFundsBase = (
           findDeal?.deal.reduceFunds ??
+          deal?.reduceFunds ??
           ([] as unknown as NonNullable<Deal['reduceFunds']>)
         ).reduce((acc, v) => acc + v.qty, 0)
         const long = this.isLong
@@ -46138,6 +46151,21 @@ function createDCABotHelper<
             },
             type: this.data.settings.type,
             tpHistory: deals.map((d) => d.tpHistory ?? []).flat(),
+            // The sources' withdrawals: without them the take profit is
+            // sized to everything the sources entered and closes more than
+            // the merged deal holds. Read from the orders, so a source that
+            // is itself a merge counts too (`./dca/reduceFundsFill`).
+            reduceFunds: mergedReduceFunds(orders),
+            // Reduce requests still waiting on a source. One whose order
+            // already filled is in `reduceFunds` above.
+            pendingReduceFunds: deals
+              .flatMap((d) => d.pendingReduceFunds ?? [])
+              .filter(
+                (p) =>
+                  !orders.some(
+                    (o) => o.reduceFundsId === p.id && o.status === 'FILLED',
+                  ),
+              ),
             // Spec 139 §5.2.2: on a single-position bot the merged deal is
             // the pair's position.
             ...(this.singlePositionActive ? { positionEntries: 1 } : {}),
