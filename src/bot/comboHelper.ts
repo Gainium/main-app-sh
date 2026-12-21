@@ -105,9 +105,14 @@ import { levelOf, reanchorLevelAfterFill } from './combo/reanchorAfterFill'
 import { wasRestingWhenCanceled } from './combo/gridCancelRested'
 import { hasCollapsedLevels, maxDistinctLevels } from './combo/subTickLadder'
 import { planRestingExitTrim } from './combo/restingExitTrim'
+import {
+  exitsOverHoldingsMessage,
+  planExitsWithinHoldings,
+} from './combo/exitHoldingsCap'
 import { planReduceOnlyCap, ReduceOnlyCap } from './combo/reduceOnlyCap'
 import {
   baseGridBelowMinimumBudget,
+  gridExitsOverHoldings,
   gridLevelBelowExchangeMin,
   notEnoughBalanceNewDeal,
   standingConditionKey,
@@ -257,6 +262,12 @@ function createComboBotHelper<
     private gridHeldOutOfRange: Map<string, Set<string>> = new Map()
     /** Spec 578: closing levels held past the take profit, by minigrid. */
     private gridHeldPastTp: Map<string, Set<string>> = new Map()
+    /**
+     * Spot sell levels not sent because, at the venue's smallest order, the
+     * deal does not hold enough for them ({@link fitExitsToHoldings}), by
+     * minigrid.
+     */
+    private gridHeldOverHoldings: Map<string, Set<string>> = new Map()
     /** Spec 578: pending hold checks by deal, and deals with a fill since. */
     private tpHoldTimers: Map<string, NodeJS.Timeout> = new Map()
     private tpHoldFilled: Set<string> = new Set()
@@ -3526,6 +3537,12 @@ function createComboBotHelper<
           cancel: [],
         },
       )
+      if (this.isHeldOverHoldings(level)) {
+        // Held on purpose ({@link fitExitsToHoldings}): not refused any more.
+        this.clearGridOrderStuck(order)
+        this.settledWithoutPlacing(order)
+        return false
+      }
       return true
     }
 
@@ -3890,6 +3907,15 @@ function createComboBotHelper<
           prev = prev.filter(
             (g) =>
               !this.gridHeldPastTp.get(`${g.minigridId}`)?.has(gridLevelKey(g)),
+          )
+        }
+        // Nor the ones held for want of base: the cap decides again.
+        if (this.gridHeldOverHoldings?.size) {
+          prev = prev.filter(
+            (g) =>
+              !this.gridHeldOverHoldings
+                .get(`${g.minigridId}`)
+                ?.has(gridLevelKey(g)),
           )
         }
         toPlace = await this.findDiffCombo(
@@ -4813,6 +4839,7 @@ function createComboBotHelper<
       }
       orders = await this.fitReduceOnlyCap(symbol, dealId, orders)
       orders = await this.fitGridLevelsToVenueMinimum(symbol, dealId, orders)
+      orders = await this.fitExitsToHoldings(symbol, dealId, orders)
       return super.placeOrdersHoldingDealLock(
         botId,
         symbol,
@@ -5444,13 +5471,27 @@ function createComboBotHelper<
             ...orders.new.filter((g) => g.type !== TypeOrderEnum.dealGrid),
           ],
         })
+        // Raises spend the free funds nearest the price first, so a far
+        // level never takes what a near one needs.
+        let market = 0
+        try {
+          market = +(await this.getLatestPrice(symbol)) || 0
+        } catch {
+          // No price: the levels keep the order they came in.
+        }
         const fit = fitLevelsToVenueMinimum({
-          levels: levels.map((g) => ({
-            id: g.newClientOrderId,
-            side: g.side,
-            price: g.price,
-            qty: g.qty,
-          })),
+          levels: levels
+            .map((g) => ({
+              id: g.newClientOrderId,
+              side: g.side,
+              price: g.price,
+              qty: g.qty,
+            }))
+            .sort((a, b) =>
+              market > 0
+                ? Math.abs(a.price - market) - Math.abs(b.price - market)
+                : 0,
+            ),
           minimum,
           free,
           canRaise: !this.futures,
@@ -5543,6 +5584,169 @@ function createComboBotHelper<
         return orders
       }
     }
+    /**
+     * Spot sell levels kept within what the deal holds, nearest the price
+     * first ({@link planExitsWithinHoldings}). On a pair with a coarse
+     * quantity step every level is at least one lot, and together they can
+     * ask for more base than the deal holds; the venue would refuse the rest
+     * on every retry, in whatever order they happened to be sent. Levels that
+     * do not fit are not sent, and a resting level far from the price is
+     * taken off the book when a nearer one is waiting for its base. Every
+     * placement pass offers held levels again, so they go back on the book
+     * when the deal holds enough. Fail-open: on any error the pass is sent as
+     * it was.
+     */
+    private async fitExitsToHoldings(
+      symbol: string,
+      dealId: string,
+      orders: { new: Grid[]; cancel: Grid[] },
+    ): Promise<{ new: Grid[]; cancel: Grid[] }> {
+      if (this.futures || this.coinm || !this.isLong) {
+        return orders
+      }
+      const exit = OrderSideEnum.sell
+      const lines = orders.new.filter(
+        (g) =>
+          g.type === TypeOrderEnum.dealGrid && g.side === exit && +g.qty > 0,
+      )
+      if (!lines.length) {
+        return orders
+      }
+      const key = standingConditionKey(gridExitsOverHoldings, symbol)
+      try {
+        const deal = this.getDeal(dealId)
+        if (!deal || deal.deal.status !== DCADealStatusEnum.open) {
+          return orders
+        }
+        const cancelled = new Set(orders.cancel.map((g) => g.newClientOrderId))
+        const inPass = new Set(lines.map(gridLevelKey))
+        const levelOf = (o: Order) =>
+          gridLevelKey({
+            minigridId: o.minigridId,
+            side: o.side,
+            price: o.origPrice || o.price,
+          })
+        const remaining = (o: Order) =>
+          Math.max(0, +o.origQty - (+o.executedQty || 0))
+        const sells = this.getOrdersByStatusAndDealId({
+          dealId,
+          status: ['NEW', 'PARTIALLY_FILLED'],
+        }).filter(
+          (o) => o.side === 'SELL' && !cancelled.has(o.clientOrderId),
+        )
+        const resting = sells.filter(
+          (o) =>
+            o.typeOrder === TypeOrderEnum.dealGrid && !inPass.has(levelOf(o)),
+        )
+        const otherExits = sells
+          .filter((o) => o.typeOrder !== TypeOrderEnum.dealGrid)
+          .reduce((a, o) => a + remaining(o), 0)
+        const capacity =
+          Math.abs(+(deal.deal.currentBalances?.base ?? 0) || 0) - otherExits
+        const step = (await this.comboExitLotStep(symbol)) ?? 0
+        const plan = planExitsWithinHoldings({
+          candidates: [
+            ...lines.map((g) => ({
+              key: gridLevelKey(g),
+              price: +g.price,
+              qty: +g.qty,
+              resting: false,
+              cancellable: true,
+            })),
+            ...resting.map((o) => ({
+              key: levelOf(o),
+              price: +(o.origPrice || o.price),
+              qty: remaining(o),
+              resting: true,
+              cancellable: !(+o.executedQty > 0),
+            })),
+          ],
+          capacity,
+          // The exit lines are already trimmed to the position; what is left
+          // over is the venue minimum. Half a percent is rounding.
+          tolerance: capacity * 0.005,
+          isLong: this.isLong,
+        })
+        const hold = new Set(plan.hold)
+        const pull = new Set(plan.pull)
+        // Levels sent in this pass are no longer held.
+        for (const g of lines) {
+          if (!hold.has(gridLevelKey(g))) {
+            this.gridHeldOverHoldings.get(`${g.minigridId}`)?.delete(gridLevelKey(g))
+          }
+        }
+        if (!hold.size && !pull.size) {
+          this.standingConditionLatch.clear(key)
+          return orders
+        }
+        const mark = (minigridId: string | undefined, k: string) => {
+          const id = `${minigridId ?? ''}`
+          this.gridHeldOverHoldings.set(
+            id,
+            (this.gridHeldOverHoldings.get(id) ?? new Set()).add(k),
+          )
+        }
+        const heldLines = lines.filter((g) => hold.has(gridLevelKey(g)))
+        const heldIds = new Set(heldLines.map((g) => g.newClientOrderId))
+        for (const g of heldLines) {
+          mark(g.minigridId, gridLevelKey(g))
+          if (g.minigridId) {
+            this.pendingOrdersList.set(
+              `${g.minigridId}`,
+              (this.pendingOrdersList.get(`${g.minigridId}`) ?? []).filter(
+                (o) => o.newClientOrderId !== g.newClientOrderId,
+              ),
+            )
+          }
+        }
+        const pulled = resting
+          .filter((o) => pull.has(levelOf(o)))
+          .map((o) => {
+            mark(o.minigridId, levelOf(o))
+            return this.mapOrderToGrid(o)
+          })
+        this.handleLog(
+          `Deal ${dealId}: grid sells ask ${plan.asked} of ${plan.capacity} held (step ${step}), not sending ${heldLines.map((g) => g.price).join(', ') || 'none'}, taking off ${pulled.map((g) => g.price).join(', ') || 'none'}`,
+        )
+        if (this.standingConditionLatch.shouldReport(key, Date.now())) {
+          await this.postUserNotice(
+            exitsOverHoldingsMessage({
+              pair: symbol,
+              dealId,
+              held: heldLines.length + pulled.length,
+              asked: plan.asked,
+              capacity: plan.capacity,
+              step,
+            }),
+            symbol,
+            MessageTypeEnum.warning,
+            'Bot warning',
+            'Grid sell levels over holdings',
+          )
+        }
+        return {
+          new: orders.new.filter((g) => !heldIds.has(g.newClientOrderId)),
+          cancel: [...orders.cancel, ...pulled],
+        }
+      } catch (e) {
+        this.handleWarn(
+          `Deal ${dealId}: holdings check of grid sells skipped: ${(e as Error)?.message ?? e}`,
+        )
+        return orders
+      }
+    }
+
+    /** Is this grid level held because the deal does not hold enough base? */
+    private isHeldOverHoldings(level: {
+      minigridId?: string | null
+      side: string
+      price: string | number
+    }) {
+      return !!this.gridHeldOverHoldings
+        ?.get(`${level.minigridId ?? ''}`)
+        ?.has(gridLevelKey(level))
+    }
+
     override clearClassProperties(clearRedis = false, start = false) {
       super.clearClassProperties(clearRedis, start)
       this.minigrids = new Map()
@@ -5551,6 +5755,7 @@ function createComboBotHelper<
       this.gridHeldBehind = new Map()
       this.gridHeldOutOfRange = new Map()
       this.gridHeldPastTp = new Map()
+      this.gridHeldOverHoldings = new Map()
       for (const timer of (this.tpHoldTimers ?? new Map()).values()) {
         clearTimeout(timer)
       }

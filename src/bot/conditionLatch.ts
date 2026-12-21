@@ -210,3 +210,10 @@ export const STANDING_CONDITION_REARM_MS = 24 * 60 * 60 * 1000
  * minimum falls. Keyed by PAIR like {@link baseGridBelowMinimumBudget}.
  */
 export const gridLevelBelowExchangeMin = 'gridLevelBelowExchangeMin'
+
+/**
+ * A spot combo deal's grid sell levels, each at least the venue's smallest
+ * order, ask for more base than the deal holds; the farthest are not sent.
+ * Standing until the deal holds enough for them. Keyed by PAIR.
+ */
+export const gridExitsOverHoldings = 'gridExitsOverHoldings'

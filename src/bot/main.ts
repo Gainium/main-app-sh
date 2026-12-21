@@ -2649,6 +2649,17 @@ class MainBot<T extends IMainBot> {
     return placed
   }
 
+  /** Retried orders the engine chose not to send again, during one retry pass. */
+  protected settledIds?: Set<string>
+
+  /**
+   * A retried order the engine now holds back on purpose: not placed, and not
+   * refused either. Counted as settled by the retry pass.
+   */
+  protected settledWithoutPlacing(order: Order) {
+    this.settledIds?.add(order.clientOrderId)
+  }
+
   /**
    * Orders refused on a closed market (spec 248) or for insufficient balance
    * (spec 271), by level, waiting for a retry.
@@ -3143,9 +3154,15 @@ class MainBot<T extends IMainBot> {
     if (!wanted.length || !this.shouldProceed()) {
       return
     }
+    this.settledIds = new Set()
     const placed = await this.replaceVenueCanceledBatch(this.botId, wanted)
+    // A level the engine now holds back on purpose is not refused any more.
+    const settled = wanted.filter((o) =>
+      this.settledIds?.has(o.clientOrderId),
+    ).length
+    this.settledIds = undefined
     this.handleLog(
-      `Sent ${placed}/${wanted.length} order(s) again after a closed-market, post-only or balance refusal`,
+      `Sent ${placed}/${wanted.length} order(s) again after a closed-market, post-only or balance refusal${settled ? `, ${settled} held back on purpose` : ''}`,
     )
     // The refusals that raised `error` are over once every held order is back
     // on the venue. This path is not a deal placement pass, so nothing else
@@ -3153,7 +3170,7 @@ class MainBot<T extends IMainBot> {
     // `restoreFromRangeOrError` still keeps it while a deal shows a blocked
     // order.
     if (
-      placed === wanted.length &&
+      placed + settled === wanted.length &&
       !this.marketClosedOrders?.size &&
       this.data?.status === BotStatusEnum.error
     ) {
