@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.158.7] - 2026-12-21
+
+### Fixed
+
+- Orders refused for insufficient balance are now given up on time when the refusal comes from the bot's own balance cooldown or from the short in-call retry on Bybit, KuCoin and Coinbase; held grid levels short of the same coin are given up together, with one notice per deal side
+
 ## [1.158.6] - 2026-12-21
 
 ### Fixed
