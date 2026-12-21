@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.158.8] - 2026-12-21
+
+### Fixed
+
+- A spot short's take profit now also buys back the executed part of a DCA order that is still working, and a late fill too small to buy back is reported in the bot's events
+
 ## [1.158.7] - 2026-12-21
 
 ### Fixed
