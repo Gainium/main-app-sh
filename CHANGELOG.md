@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.158.11] - 2026-12-21
+
+### Fixed
+
+- Changing a deal setting other than the stop loss (for example only the move stop loss trigger) no longer switches move stop loss off for that deal
+
 ## [1.158.10] - 2026-12-21
 
 ### Fixed
