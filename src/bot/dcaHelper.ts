@@ -46900,7 +46900,7 @@ function createDCABotHelper<
       fromWebhook = false,
     ) {
       const _id = this.startMethod('addDealFunds')
-      this.handleDebug(
+      this.handleLog(
         `Add funds | Received add funds for ${dealId}, use limit price: ${settings.useLimitPrice}, price: ${settings.limitPrice}, size: ${settings.qty}, asset: ${settings.asset}, type: ${settings.type}`,
       )
       if (this.combo) {
@@ -47113,6 +47113,11 @@ function createDCABotHelper<
             : PositionSide.SHORT
           : PositionSide.BOTH,
         addFundsId,
+        addFundsRequest: {
+          qty: settings.qty,
+          asset: settings.asset,
+          type: settings.type,
+        },
         // Spec 139 §3.3: told apart from a user's addition and counted.
         ...(settings.positionEntry ? { positionEntry: true } : {}),
       }
@@ -47169,7 +47174,7 @@ function createDCABotHelper<
       fromWebhook = false,
     ) {
       const _id = this.startMethod('reduceDealFunds')
-      this.handleDebug(
+      this.handleLog(
         `Reduce funds | Received reduce funds for ${dealId}, use limit price: ${settings.useLimitPrice}, price: ${settings.limitPrice}, size: ${settings.qty}, asset: ${settings.asset}, type: ${settings.type}`,
       )
       if (this.combo) {
@@ -47443,6 +47448,11 @@ function createDCABotHelper<
             : PositionSide.SHORT
           : PositionSide.BOTH,
         reduceFundsId,
+        reduceFundsRequest: {
+          qty: settings.qty,
+          asset: settings.asset,
+          type: settings.type,
+        },
       }
       this.handleDebug(`Reduce funds | create order ${order.clientOrderId}`)
       ;(this.lastReduceOrderId ??= new Map()).set(dealId, order.clientOrderId)

@@ -6348,6 +6348,11 @@ function createComboBotHelper<
       }
       const add = direction === 'add'
       const buy = add === this.isLong
+      const asked = {
+        qty: settings.qty,
+        asset: settings.asset,
+        type: settings.type,
+      }
       const order: Order = {
         symbol,
         orderId: '-1',
@@ -6376,7 +6381,9 @@ function createComboBotHelper<
             ? PositionSide.LONG
             : PositionSide.SHORT
           : PositionSide.BOTH,
-        ...(add ? { addFundsId: fundsId } : { reduceFundsId: fundsId }),
+        ...(add
+          ? { addFundsId: fundsId, addFundsRequest: asked }
+          : { reduceFundsId: fundsId, reduceFundsRequest: asked }),
       }
       this.handleLog(
         `${label} | Combo deal ${dealId}: scale ${k}, ${order.side} ${orderQty} at market for position ${sentBase}, order ${order.clientOrderId}`,

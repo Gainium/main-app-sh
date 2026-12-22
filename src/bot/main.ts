@@ -9587,6 +9587,8 @@ class MainBot<T extends IMainBot> {
       // filled while the bot was away as a deal close, stranding the rest of
       // the position.
       reduceFundsId: o.reduceFundsId,
+      addFundsRequest: o.addFundsRequest,
+      reduceFundsRequest: o.reduceFundsRequest,
       // Placement stamps a venue never echoes: the DCA order's ladder level
       // (spec 233 — its fill names its level) and a stop-loss target's flag
       // (decides which configured target list its fill counts against).

@@ -4869,6 +4869,13 @@ export type Order = CommonOrder & {
   addFundsId?: string
   reduceFundsId?: string
   /**
+   * Spec 465: what this add-funds / reduce-funds order was asked for, kept on
+   * the row so a refused order can be traced to its request. An order that is
+   * one slice of a larger request records the size of the slice.
+   */
+  addFundsRequest?: FundsRequest
+  reduceFundsRequest?: FundsRequest
+  /**
    * A single-position entry (spec 139 §3.3): placed for a start signal, or a
    * fill of a deal adopted into the position (§4.2.3).
    */
@@ -4886,6 +4893,9 @@ export type Order = CommonOrder & {
   acAfter?: number
   leverage?: number
 }
+
+/** @see Order.addFundsRequest */
+export type FundsRequest = Pick<AddFundsSettings, 'qty' | 'asset' | 'type'>
 
 export enum CloseDCATypeEnum {
   /** Do nothing */

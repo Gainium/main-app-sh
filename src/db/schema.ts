@@ -1138,6 +1138,24 @@ const orderSchema: Schema<OrderSchema> = new Schema({
   minigridId: String,
   addFundsId: String,
   reduceFundsId: String,
+  // Spec 465: what the order was asked for. `type` is a field here, so it has
+  // to be spelled `{ type: String }`.
+  addFundsRequest: {
+    type: new Schema(
+      { qty: String, asset: String, type: { type: String } },
+      { _id: false },
+    ),
+    required: false,
+    default: undefined,
+  },
+  reduceFundsRequest: {
+    type: new Schema(
+      { qty: String, asset: String, type: { type: String } },
+      { _id: false },
+    ),
+    required: false,
+    default: undefined,
+  },
   positionEntry: Boolean,
   // main-app spec 044 §3.3 — recorded FILLED without a venue trade.
   fundingSource: { type: String, enum: ['virtual'] },

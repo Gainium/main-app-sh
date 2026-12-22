@@ -429,6 +429,12 @@ describe('combo add / reduce funds through the engine (spec 047)', () => {
     expect(order.type).to.equal('MARKET')
     expect(order.typeOrder).to.equal(TypeOrderEnum.dealRegular)
     expect(order.addFundsId).to.be.a('string')
+    // Spec 465: the row says what was asked for.
+    expect(order.addFundsRequest).to.deep.equal({
+      qty: '50',
+      asset: OrderSizeTypeEnum.quote,
+      type: AddFundsTypeEnum.perc,
+    })
     expect(+order.origQty).to.equal(4.1795)
     expect(+order.origQty * 90).to.be.closeTo(376.16, 0.01)
     expect(bot.routed).to.deep.equal([order.clientOrderId])
@@ -529,6 +535,11 @@ describe('combo add / reduce funds through the engine (spec 047)', () => {
     expect(bot.cancelSweeps).to.equal(1)
     const order = bot.sent[0]
     expect(order.side).to.equal('SELL')
+    expect(order.reduceFundsRequest).to.deep.equal({
+      qty: '25',
+      asset: OrderSizeTypeEnum.quote,
+      type: AddFundsTypeEnum.perc,
+    })
     expect(order.typeOrder).to.equal(TypeOrderEnum.dealTP)
     expect(order.reduceFundsId).to.be.a('string')
     expect(+order.origQty).to.equal(2.0898)
