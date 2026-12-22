@@ -268,6 +268,13 @@ function createComboBotHelper<
      * minigrid.
      */
     private gridHeldOverHoldings: Map<string, Set<string>> = new Map()
+    /**
+     * Spec 464: the resting order behind each sell {@link fitExitsToHoldings}
+     * takes off the book, by its cancel line, so the cancel's outcome is logged.
+     */
+    private pulledExits?: WeakMap<Grid, string>
+    /** Spec 464: refusal reasons of the pulled sells being cancelled now. */
+    private pulledExitRefusals?: Map<string, string>
     /** Spec 578: pending hold checks by deal, and deals with a fill since. */
     private tpHoldTimers: Map<string, NodeJS.Timeout> = new Map()
     private tpHoldFilled: Set<string> = new Set()
@@ -5703,7 +5710,9 @@ function createComboBotHelper<
           .filter((o) => pull.has(levelOf(o)))
           .map((o) => {
             mark(o.minigridId, levelOf(o))
-            return this.mapOrderToGrid(o)
+            const line = this.mapOrderToGrid(o)
+            ;(this.pulledExits ??= new WeakMap()).set(line, o.clientOrderId)
+            return line
           })
         this.handleLog(
           `Deal ${dealId}: grid sells ask ${plan.asked} of ${plan.capacity} held (step ${step}), not sending ${heldLines.map((g) => g.price).join(', ') || 'none'}, taking off ${pulled.map((g) => g.price).join(', ') || 'none'}`,
@@ -5734,6 +5743,70 @@ function createComboBotHelper<
         )
         return orders
       }
+    }
+
+    /**
+     * Spec 464: say what became of the cancel of a sell taken off the book by
+     * {@link fitExitsToHoldings}. An accepted cancel the exchange still answers
+     * as NEW, and one that finds no order, otherwise leave no trace. Logging
+     * only: the cancel itself is the base class's, unchanged.
+     */
+    override async cancelGridOnExchange(
+      order: Grid,
+      cancelPartiallyFilled = false,
+      removeFromLocal = true,
+      promotePartialToFilled = true,
+    ) {
+      const send = () =>
+        super.cancelGridOnExchange(
+          order,
+          cancelPartiallyFilled,
+          removeFromLocal,
+          promotePartialToFilled,
+        )
+      const pulledId = this.pulledExits?.get(order)
+      if (!pulledId) {
+        return send()
+      }
+      const label = `Deal ${order.dealId}: grid sell ${pulledId} ${order.price} taken off`
+      const found = this.findOrderForGrid(order, cancelPartiallyFilled)
+      if (!found) {
+        this.handleLog(
+          `${label}: no matching resting order (qty ${order.qty}), no cancel sent`,
+        )
+        return send()
+      }
+      // Read now: the cancel copies the exchange's answer over the order.
+      const target = `${found.clientOrderId} (exchange id ${found.orderId})`
+      const refusals = (this.pulledExitRefusals ??= new Map())
+      refusals.delete(found.clientOrderId)
+      try {
+        const result = await send()
+        const refused = refusals.get(found.clientOrderId)
+        this.handleLog(
+          `${label}: cancel of ${target} ${
+            refused !== undefined
+              ? `refused: ${refused}`
+              : result
+                ? `answered ${result.status}, executed ${result.executedQty}`
+                : 'returned no order and no reason'
+          }`,
+        )
+        return result
+      } catch (e) {
+        this.handleLog(
+          `${label}: cancel of ${target} failed: ${(e as Error)?.message ?? e}`,
+        )
+        throw e
+      } finally {
+        refusals.delete(found.clientOrderId)
+      }
+    }
+
+    /** Spec 464: keep the reason for {@link cancelGridOnExchange}'s log line. */
+    protected override noteCancelRefused(order: Order, reason: string) {
+      super.noteCancelRefused(order, reason)
+      this.pulledExitRefusals?.set(order.clientOrderId, reason)
     }
 
     /** Is this grid level held because the deal does not hold enough base? */
