@@ -526,6 +526,7 @@ import {
 } from './dca/tpCloseOutcome'
 import {
   venueCloseEvidence,
+  withoutClaimedFills,
   type VenueCloseEvidence,
 } from './dca/venueCloseEvidence'
 import {
@@ -1806,6 +1807,12 @@ function createDCABotHelper<
       new Map()
     /** Spec 298: dealId → the shortfall check in flight (single-flight). */
     spotShortfallInFlight: Map<string, Promise<string>> = new Map()
+
+    /**
+     * Spec `298` §3.7: when an automatic close last read a held deal still
+     * short, so a caller that asks on every tick reads the venue once a minute.
+     */
+    spotShortfallCloseReads: Map<string, number> = new Map()
     /** Spec 285 §4.1.1: symbol → until when a DCA-order hold stands. */
     opposingDcaHoldUntil: Map<string, number> = new Map()
     /** Spec 285 §4.2: dealId → the held DCA levels and their retry timer. */
@@ -10602,8 +10609,10 @@ function createDCABotHelper<
     /**
      * Spec `298` §3.4. True while a long spot deal is held because the account
      * holds less of its base than it still has to sell. Gates new orders for
-     * the deal (placement, the missing-TP re-send, a market DCA order); not
-     * closes. Any failure answers "not held", i.e. today's behaviour.
+     * the deal (placement, the missing-TP re-send, a market DCA order) and its
+     * automatic take-profit closes (`skipCloseForSpotShortfall`); never a stop
+     * loss or a close the user asked for. Any failure answers "not held", i.e.
+     * the behaviour without a hold.
      */
     async holdForSpotShortfall(dealId: string): Promise<boolean> {
       try {
@@ -10664,6 +10673,7 @@ function createDCABotHelper<
       const parts = [this.botId, dealId]
       const stores = this.spotShortfallStores()
       this.spotShortfallHolds?.delete(dealId)
+      this.spotShortfallCloseReads?.delete(dealId)
       const timer = this.spotShortfallTimers?.get(dealId)
       if (timer) {
         clearTimeout(timer)
@@ -10689,12 +10699,177 @@ function createDCABotHelper<
       return run
     }
 
+    /** Spec `298` §3.1: the account's base read against the deal's remainder. */
+    protected async readSpotShortfall(live: FullDeal<ExcludeDoc<Deal>>) {
+      const symbol = live.deal.symbol.symbol
+      const ed = await this.getExchangeInfo(symbol)
+      const asset = ed?.baseAsset?.name || live.deal.symbol.baseAsset
+      const balances = await withExchangeCaller('bot.spotShortfall', () =>
+        this.getBalancesFromExchange(),
+      ).catch(() => undefined)
+      let venueTotal: number | null = null
+      if (balances?.status === StatusEnum.ok && ed) {
+        const row = balances.data.find((b) => b.asset === asset)
+        venueTotal = (Number(row?.free) || 0) + (Number(row?.locked) || 0)
+      }
+      const remaining = this.dealOwnBasePosition(live)
+      const verdict = spotShortfallVerdict({
+        venueTotal,
+        remaining,
+        minAmount: Number(ed?.baseAsset?.minAmount),
+      })
+      return { symbol, asset, remaining, verdict }
+    }
+
+    /**
+     * Spec `298` §3.7. An automatic take-profit close (price or indicator) of
+     * a held deal reads the account again first and is skipped while the coins
+     * are still missing: the venue would refuse it, and every refusal puts the
+     * bot in error. Coins back: the hold ends and the close runs. An unreadable
+     * balance lets it run too, as without a hold. The indicator-PnL close is
+     * not gated: its trigger does not say whether it is a stop loss.
+     *
+     * Runs under the deal lock, so it only reads and releases; settling stays
+     * with the detached check.
+     */
+    protected async skipCloseForSpotShortfall(
+      dealId: string,
+      closeTrigger?: DCACloseTriggerEnum,
+    ): Promise<boolean> {
+      if (
+        closeTrigger !== DCACloseTriggerEnum.tp ||
+        !(await this.holdForSpotShortfall(dealId))
+      ) {
+        return false
+      }
+      const readAt = this.spotShortfallCloseReads?.get(dealId)
+      if (
+        readAt !== undefined &&
+        +new Date() - readAt < SPOT_SHORTFALL_CACHE_MS
+      ) {
+        return true
+      }
+      const live = this.getDeal(dealId)
+      if (!live) {
+        return false
+      }
+      const { symbol, asset, remaining, verdict } =
+        await this.readSpotShortfall(live)
+      if (verdict.kind === 'short') {
+        this.spotShortfallCloseReads ??= new Map()
+        this.spotShortfallCloseReads.set(dealId, +new Date())
+        this.handleLog(
+          `Spot shortfall | deal ${dealId} ${symbol}: account holds ${verdict.total} ${asset} for ${remaining}. Skip automatic close (${closeTrigger})`,
+        )
+        return true
+      }
+      if (verdict.kind === 'covered') {
+        await this.clearSpotShortfall(dealId)
+        this.handleLog(
+          `Spot shortfall | deal ${dealId} ${symbol}: account holds ${verdict.total} ${asset} for ${remaining} — hold released, closing (${closeTrigger})`,
+        )
+      }
+      return false
+    }
+
+    /**
+     * Spec `298` §3.2. The outside fills that account for `missing` base of
+     * this deal, claimed for it. Deals on one coin share the account's fills,
+     * and the other deal may run in another worker, so the claim is taken under
+     * a lock per account and pair: fills that already closed another deal are
+     * taken out, and this deal's `closedExternally` flag is saved before the
+     * lock is released. Anything unreadable claims nothing.
+     */
+    protected async claimOutsideFills(
+      live: FullDeal<ExcludeDoc<Deal>>,
+      fills: AccountFill[],
+      missing: number,
+    ): Promise<VenueCloseEvidence | undefined> {
+      const dealId = `${live.deal._id}`
+      const symbol = live.deal.symbol.symbol
+      const sinceMs = +live.deal.createTime || 0
+      const evidenceIn = (from: AccountFill[]) =>
+        venueCloseEvidence(from, {
+          symbol,
+          closeSide: 'SELL',
+          sinceMs,
+          dealQty: missing,
+        })
+      const exchangeUUID = this.data?.exchangeUUID
+      if (!evidenceIn(fills) || !exchangeUUID || !this.shouldProceed()) {
+        return undefined
+      }
+      const claim = await FundingLock.getInstance().run(
+        `${exchangeUUID}:spotSettle:${symbol}`,
+        async (lease) => {
+          const others = await this.dealsDb.readData(
+            {
+              userId: this.userId,
+              status: {
+                $in: [DCADealStatusEnum.open, DCADealStatusEnum.closed],
+              },
+              exchangeUUID,
+              'symbol.symbol': symbol,
+              strategy: StrategyEnum.long,
+              flags: DCADealFlags.closedExternally,
+              _id: { $ne: dealId },
+            } as any,
+            { size: 1, createTime: 1, closeTime: 1, flags: 1 },
+            {},
+            true,
+          )
+          if (others.status !== StatusEnum.ok) {
+            this.handleWarn(
+              `Deal ${dealId}: cannot read the other deals closed by fills of ${symbol}: ${others.reason}`,
+            )
+            return undefined
+          }
+          const evidence = evidenceIn(
+            withoutClaimedFills(
+              fills,
+              { symbol, closeSide: 'SELL' },
+              others.data.result
+                .filter((d) => !d.flags?.includes(DCADealFlags.profitUnknown))
+                .map((d) => ({
+                  sinceMs: +d.createTime || 0,
+                  untilMs: +(d.closeTime ?? 0) || Date.now(),
+                  qty: Math.abs(Number(d.size)) || Infinity,
+                })),
+            ),
+          )
+          if (!evidence || !(await lease.owned())) {
+            return undefined
+          }
+          const saved = await this.dealsDb.updateData({ _id: dealId }, {
+            $set: {
+              flags: [
+                ...new Set([
+                  ...(live.deal.flags ?? []),
+                  DCADealFlags.closedExternally,
+                ]),
+              ],
+            },
+          } as any)
+          return saved.status === StatusEnum.ok ? evidence : undefined
+        },
+        this.botId,
+      )
+      if (!claim.acquired) {
+        this.handleWarn(
+          `Deal ${dealId}: outside fills of ${symbol} not claimed: ${claim.reason}`,
+        )
+        return undefined
+      }
+      return claim.value
+    }
+
     /**
      * Spec `298` §3. Read the account's TOTAL base (free + locked) against the
-     * deal's remaining size. Covered or under the pair minimum: today's
-     * behaviour (the latter is spec `047`'s). Short: the outside fills that
-     * account for the missing part close the deal at their price; without
-     * them, two agreeing readings hold the deal and tell the user once.
+     * deal's remaining size. Covered: nothing to do. Short, down to an account
+     * that holds none of the coin: the outside fills that account for the
+     * missing part close the deal at their price; without them, two agreeing
+     * readings hold the deal and tell the user once. A deal is never booked
+     * closed here on its balance alone.
      *
      * @returns the outcome, for logs and harnesses
      */
@@ -10730,23 +10905,8 @@ function createDCABotHelper<
       ) {
         return 'skipped'
       }
-      const symbol = live.deal.symbol.symbol
-      const ed = await this.getExchangeInfo(symbol)
-      const asset = ed?.baseAsset?.name || live.deal.symbol.baseAsset
-      const balances = await withExchangeCaller('bot.spotShortfall', () =>
-        this.getBalancesFromExchange(),
-      ).catch(() => undefined)
-      let venueTotal: number | null = null
-      if (balances?.status === StatusEnum.ok && ed) {
-        const row = balances.data.find((b) => b.asset === asset)
-        venueTotal = (Number(row?.free) || 0) + (Number(row?.locked) || 0)
-      }
-      const remaining = this.dealOwnBasePosition(live)
-      const verdict = spotShortfallVerdict({
-        venueTotal,
-        remaining,
-        minAmount: Number(ed?.baseAsset?.minAmount),
-      })
+      const { symbol, asset, remaining, verdict } =
+        await this.readSpotShortfall(live)
       if (verdict.kind === 'unknown') {
         this.armSpotShortfallRecheck(
           dealId,
@@ -10761,7 +10921,7 @@ function createDCABotHelper<
             `Spot shortfall | deal ${dealId} ${symbol}: account holds ${verdict.total} ${asset} for ${remaining} — hold released (${verdict.kind})`,
           )
           if (verdict.kind === 'gone') {
-            // Spec 047 settles a deal with nothing left; let it ask.
+            // The deal itself has nothing left to sell: spec 047 settles it.
             await this.reconcileDealPosition(live, 'spot shortfall re-read')
           } else {
             await this.rearmMissingTp(dealId)
@@ -10774,12 +10934,7 @@ function createDCABotHelper<
         .catch(() => undefined)
       const evidence =
         fills?.status === StatusEnum.ok && fills.data?.length
-          ? venueCloseEvidence(fills.data, {
-              symbol,
-              closeSide: 'SELL',
-              sinceMs: +live.deal.createTime || 0,
-              dealQty: verdict.missing,
-            })
+          ? await this.claimOutsideFills(live, fills.data, verdict.missing)
           : undefined
       this.handleLog(
         `Spot shortfall | deal ${dealId} ${symbol}: account holds ${verdict.total} ${asset} (free + locked), deal remaining ${remaining}, missing ${verdict.missing}; outside fills ${evidence ? `${evidence.qty} at ${evidence.price}` : fills?.status === StatusEnum.ok ? 'do not cover it' : 'unreadable'}`,
@@ -10790,6 +10945,8 @@ function createDCABotHelper<
         return 'settled'
       }
       if (wasHeld) {
+        // Kept for as long as the re-reads agree, so the user is told once.
+        await stores.held.record(parts, `short ${verdict.missing} ${asset}`)
         this.spotShortfallHolds ??= new Map()
         this.spotShortfallHolds.set(dealId, { at: +new Date(), held: true })
         this.armSpotShortfallRecheck(dealId, SPOT_SHORTFALL_RECHECK_MS)
@@ -11865,6 +12022,25 @@ function createDCABotHelper<
         if (this.closeReplacements?.has(dealId)) {
           this.endCloseExecution(dealId)
         }
+        this.endMethod(_id)
+        return
+      }
+      // Spec 298 §3.7: not a cancel, a liquidation or a stop loss.
+      if (
+        closeType !== CloseDCATypeEnum.cancel &&
+        !liquidationPrice &&
+        !sl &&
+        !slSource &&
+        (await this.skipCloseForSpotShortfall(dealId, closeTrigger))
+      ) {
+        if (this.closeReplacements?.has(dealId)) {
+          this.endCloseExecution(dealId)
+        }
+        await this.releaseRefusedTpLevelClose(
+          dealId,
+          'the account does not hold the coins',
+          closeTrigger,
+        )
         this.endMethod(_id)
         return
       }

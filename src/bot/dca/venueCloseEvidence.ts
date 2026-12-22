@@ -44,6 +44,18 @@ export const isForcedCloseFillType = (fillType?: string): boolean => {
 const notPlacedByBot = (f: AccountFill): boolean =>
   !`${f.clientOrderId ?? ''}` && `${f.source ?? ''}`.toUpperCase() !== 'API'
 
+/** An execution on this symbol and side that no bot order explains. */
+const isOutsideClosingFill = (
+  f: AccountFill,
+  symbol: string,
+  closeSide: 'BUY' | 'SELL',
+): boolean =>
+  f.symbol === symbol &&
+  f.side === closeSide &&
+  (isForcedCloseFillType(f.fillType) || notPlacedByBot(f)) &&
+  +f.quantity > 0 &&
+  +f.price > 0
+
 export type VenueCloseEvidence = {
   /** Volume-weighted price of the closing fills. */
   price: number
@@ -93,12 +105,7 @@ export const venueCloseEvidence = (
   const candidates = fills
     .filter(
       (f) =>
-        f.symbol === symbol &&
-        f.side === closeSide &&
-        +f.timestamp >= sinceMs &&
-        (isForcedCloseFillType(f.fillType) || notPlacedByBot(f)) &&
-        +f.quantity > 0 &&
-        +f.price > 0,
+        isOutsideClosingFill(f, symbol, closeSide) && +f.timestamp >= sinceMs,
     )
     .sort((a, b) => +b.timestamp - +a.timestamp)
   let qty = 0
@@ -131,4 +138,57 @@ export const venueCloseEvidence = (
     fills: used,
     ...(fee !== undefined ? { fee } : {}),
   }
+}
+
+/** A deal already closed by outside fills: its lifetime and its size. */
+export type ClaimedClose = { sinceMs: number; untilMs: number; qty: number }
+
+/**
+ * The account's fills without what already closed other deals on the same coin,
+ * so one outside trade cannot close two deals. Which fills closed a deal is not
+ * stored, so they are picked again the way `venueCloseEvidence` picks them:
+ * newest first, within the deal's lifetime, up to its size. `qty` may be more
+ * than the fills really closed; that only leaves less for the next deal.
+ */
+export const withoutClaimedFills = (
+  fills: AccountFill[],
+  { symbol, closeSide }: { symbol: string; closeSide: 'BUY' | 'SELL' },
+  claims: ClaimedClose[],
+): AccountFill[] => {
+  const left = fills.map((f) => +f.quantity)
+  const outside = fills
+    .map((f, i) => ({ f, i }))
+    .filter(({ f }) => isOutsideClosingFill(f, symbol, closeSide))
+    .sort((a, b) => +b.f.timestamp - +a.f.timestamp)
+  for (const c of [...claims].sort((a, b) => a.untilMs - b.untilMs)) {
+    let need = c.qty
+    for (const { f, i } of outside) {
+      if (need <= 0) {
+        break
+      }
+      if (+f.timestamp < c.sinceMs || +f.timestamp > c.untilMs) {
+        continue
+      }
+      const take = Math.min(left[i], need)
+      left[i] -= take
+      need -= take
+    }
+  }
+  return fills.flatMap((f, i) => {
+    const quantity = +f.quantity
+    if (left[i] === quantity) {
+      return [f]
+    }
+    // Under a billionth of the fill is float residue, not coins.
+    if (left[i] <= quantity * 1e-9) {
+      return []
+    }
+    return [
+      {
+        ...f,
+        quantity: left[i],
+        ...(f.fee === undefined ? {} : { fee: (+f.fee * left[i]) / quantity }),
+      } as unknown as AccountFill,
+    ]
+  })
 }

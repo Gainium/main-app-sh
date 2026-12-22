@@ -11,9 +11,20 @@ describe('spec 298 — spotShortfallVerdict', () => {
     expect(v(5, 10, 0).kind).to.equal('unknown')
   })
 
-  it('a holding under the pair minimum is left to spec 047', () => {
-    expect(v(0, 10).kind).to.equal('gone')
-    expect(v(0.005, 10).kind).to.equal('gone')
+  it('§3.1 a holding under the pair minimum is short by the whole deal', () => {
+    expect(v(0, 10)).to.deep.equal({ kind: 'short', total: 0, missing: 10 })
+    expect(v(0.005, 10)).to.deep.equal({
+      kind: 'short',
+      total: 0.005,
+      missing: 10,
+    })
+    // One tradeable unit left to sell and none held: still short.
+    expect(v(0, 0.01).kind).to.equal('short')
+  })
+
+  it('§3.1 a deal with nothing sellable left of its own is left to spec 047', () => {
+    expect(v(0, 0).kind).to.equal('gone')
+    expect(v(0.005, 0.004).kind).to.equal('gone')
   })
 
   it('TOTAL covering the deal is covered — locked coin counts (DOT case)', () => {

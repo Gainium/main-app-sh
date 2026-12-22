@@ -22,7 +22,11 @@ import { describe, it, before, after } from 'mocha'
 import { expect } from 'chai'
 import { createRequire } from 'module'
 import RedisClient from '../../db/redis'
-import { isForcedCloseFillType, venueCloseEvidence } from './venueCloseEvidence'
+import {
+  isForcedCloseFillType,
+  venueCloseEvidence,
+  withoutClaimedFills,
+} from './venueCloseEvidence'
 import {
   DCACloseTriggerEnum,
   DCADealFlags,
@@ -581,5 +585,52 @@ describe('the engine', () => {
       expect(bot.calls.closeDeal[0].slice(1)).to.deep.equal([DEAL_ID])
       expect(bot.calls.events).to.have.length(0)
     })
+  })
+})
+
+describe('spec 298 §3.2 — withoutClaimedFills', () => {
+  const sell = (timestamp: number, quantity: number, extra = {}) =>
+    ({
+      symbol: 'DOTUSDT',
+      side: 'SELL',
+      price: 5,
+      quantity,
+      timestamp,
+      fee: quantity / 10,
+      ...extra,
+    }) as unknown as AccountFill
+  const of = { symbol: 'DOTUSDT', closeSide: 'SELL' as const }
+  const left = (fills: AccountFill[]) =>
+    fills.map((f) => [+f.timestamp, +f.quantity, +(f.fee ?? 0)])
+
+  it('no claims leave the fills as they are', () => {
+    const fills = [sell(2, 10), sell(1, 5)]
+    expect(withoutClaimedFills(fills, of, [])).to.deep.equal(fills)
+  })
+
+  it('a claim takes the newest fills first and scales the fee of the rest', () => {
+    const got = withoutClaimedFills([sell(1, 10), sell(2, 10)], of, [
+      { sinceMs: 0, untilMs: 5, qty: 15 },
+    ])
+    expect(left(got)).to.deep.equal([[1, 5, 0.5]])
+  })
+
+  it("only fills within the claiming deal's lifetime are taken", () => {
+    const fills = [sell(1, 10), sell(5, 10), sell(9, 10)]
+    const got = withoutClaimedFills(fills, of, [
+      { sinceMs: 4, untilMs: 6, qty: 30 },
+    ])
+    expect(left(got).map(([t]) => t)).to.deep.equal([1, 9])
+  })
+
+  it("the bot's own orders and other coins are never consumed", () => {
+    const fills = [
+      sell(1, 10, { clientOrderId: 'D-TP-1' }),
+      sell(1, 10, { symbol: 'ETHUSDT' }),
+      sell(1, 10, { side: 'BUY' }),
+    ]
+    expect(
+      withoutClaimedFills(fills, of, [{ sinceMs: 0, untilMs: 5, qty: 30 }]),
+    ).to.deep.equal(fills)
   })
 })

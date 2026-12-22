@@ -11,11 +11,17 @@
 export type SpotShortfallVerdict =
   /** The balance could not be read: decide nothing. */
   | { kind: 'unknown' }
-  /** Under the pair minimum: spec `047` settles this one, not `298`. */
+  /**
+   * Neither the account nor the deal has a sellable amount left: spec `047`
+   * settles this one, not `298`.
+   */
   | { kind: 'gone'; total: number }
   /** The account holds the deal's remaining size. Today's behaviour. */
   | { kind: 'covered'; total: number }
-  /** Above the minimum, below the deal: `missing` base left the account. */
+  /**
+   * Below the deal: `missing` base left the account. An account holding less
+   * than the pair minimum can sell none of the deal, so all of it is missing.
+   */
   | { kind: 'short'; total: number; missing: number }
 
 /**
@@ -44,7 +50,9 @@ export const spotShortfallVerdict = ({
     return { kind: 'unknown' }
   }
   if (venueTotal < minAmount) {
-    return { kind: 'gone', total: venueTotal }
+    return remaining >= minAmount
+      ? { kind: 'short', total: venueTotal, missing: remaining }
+      : { kind: 'gone', total: venueTotal }
   }
   if (!(remaining > 0) || venueTotal >= remaining - minAmount) {
     return { kind: 'covered', total: venueTotal }
@@ -77,7 +85,7 @@ export const spotShortfallHeldMessage = ({
   `less than the ${remaining} ${asset} this deal still has to sell, and the exchange ` +
   `did not report trades outside the bot that account for the difference. ` +
   (hedge
-    ? `The short side of this hedge bot sells the same coin from the same account, and part of this coin was sold by it or moved outside the bot, so this deal is short by ${+(remaining - total).toPrecision(12)} ${asset} and its take profit cannot be placed. `
-    : `Part of this coin was sold or moved outside the bot, so its take profit cannot be placed. `) +
-  `New take-profit and DCA orders for this deal are paused; its stop loss and manual close still work. ` +
+    ? `The short side of this hedge bot sells the same coin from the same account, and the missing coins may have been sold by it, by another bot or order on this account, or moved off the account, so this deal is short by ${+(remaining - total).toPrecision(12)} ${asset} and its take profit cannot be placed. `
+    : `The missing coins may have been sold by another bot or order on this account, or moved off the account, so its take profit cannot be placed. `) +
+  `New take-profit and DCA orders and automatic take-profit closes for this deal are paused; its stop loss and manual close still work. ` +
   `The deal resumes on its own once the account holds the deal's amount again, or close it manually.`

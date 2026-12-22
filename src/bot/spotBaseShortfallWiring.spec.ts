@@ -8,12 +8,16 @@ process.env.NODE_ENV = 'testing'
  * (exchange info, balance, account fills), the Redis stores and the settle /
  * reconcile / warning sinks stubbed. No network, DB or Redis.
  */
-import { describe, it, before } from 'mocha'
+import { describe, it, before, beforeEach, afterEach } from 'mocha'
 import { expect } from 'chai'
 import { createRequire } from 'module'
 import MainBot from './main'
+import { FundingLock, MemoryFundingLockStore } from './fundingLock'
 import {
   BotStatusEnum,
+  CloseDCATypeEnum,
+  DCACloseTriggerEnum,
+  DCADealFlags,
   DCADealStatusEnum,
   ExchangeEnum,
   StatusEnum,
@@ -58,6 +62,13 @@ describe('spec 298 — spot close refused, account holds less than the deal', ()
     DCA = req('./dcaHelper').default(MainBot)
   })
 
+  beforeEach(() => {
+    FundingLock.getInstance().setStore(new MemoryFundingLockStore())
+  })
+  afterEach(() => {
+    FundingLock.getInstance().setStore(null)
+  })
+
   /**
    * A DOT deal with `remaining` base left; the account holds `free`+`locked`;
    * `fills` is what `getAccountFills` answers (or throws when 'throw').
@@ -67,7 +78,12 @@ describe('spec 298 — spot close refused, account holds less than the deal', ()
     free: number
     locked?: number
     fills?: any[] | 'throw'
+    /** Shared `dcadeals` rows: the deals fills have closed. */
+    rows?: Map<string, any>
+    dealId?: string
   }) {
+    const dealId = o.dealId ?? 'd1'
+    const rows = o.rows ?? new Map<string, any>()
     const rec = {
       fillReads: 0,
       settled: [] as any[],
@@ -78,6 +94,25 @@ describe('spec 298 — spot close refused, account holds less than the deal', ()
       placed: 0,
     }
     const b: any = Object.create(DCA.prototype)
+    b.dealsDb = {
+      readData: async (f: any) => ({
+        status: StatusEnum.ok,
+        data: {
+          result: [...rows.values()].filter(
+            (d) => d._id !== f._id.$ne && d.flags.includes(f.flags),
+          ),
+        },
+      }),
+      updateData: async (f: any, u: any) => {
+        rows.set(f._id, {
+          _id: f._id,
+          size: o.remaining,
+          createTime: CREATE,
+          ...u.$set,
+        })
+        return { status: StatusEnum.ok }
+      },
+    }
     b.botId = 'b298'
     b.userId = 'u298'
     b.combo = false
@@ -147,9 +182,9 @@ describe('spec 298 — spot close refused, account holds less than the deal', ()
       rec.placed++
       return true
     }
-    b.deals.set('d1', {
+    b.deals.set(dealId, {
       deal: {
-        _id: 'd1',
+        _id: dealId,
         status: DCADealStatusEnum.open,
         symbol: { symbol: 'DOTUSDT', baseAsset: 'DOT', quoteAsset: 'USDT' },
         avgPrice: 4,
@@ -216,7 +251,11 @@ describe('spec 298 — spot close refused, account holds less than the deal', ()
   })
 
   it('§3.3 fills unreadable: same as none — held after two readings, never settled', async () => {
-    const { b, rec, elapse } = bot({ remaining: 44.35, free: 10, fills: 'throw' })
+    const { b, rec, elapse } = bot({
+      remaining: 44.35,
+      free: 10,
+      fills: 'throw',
+    })
     expect(await b.checkSpotBaseShortfall('d1', 'refusal')).to.equal('reading')
     elapse()
     expect(await b.checkSpotBaseShortfall('d1', 'recheck')).to.equal('held')
@@ -225,7 +264,7 @@ describe('spec 298 — spot close refused, account holds less than the deal', ()
     expect(rec.events).to.have.length(1)
   })
 
-  it('§3.1 coin locked in other orders, TOTAL covers: today\'s behaviour', async () => {
+  it("§3.1 coin locked in other orders, TOTAL covers: today's behaviour", async () => {
     // total 46.5, free 4.15, needed 44.35
     const { b, rec } = bot({ remaining: 44.35, free: 4.15, locked: 42.35 })
     expect(await b.checkSpotBaseShortfall('d1', 'refusal')).to.equal('covered')
@@ -236,14 +275,99 @@ describe('spec 298 — spot close refused, account holds less than the deal', ()
     expect(await b.holdForSpotShortfall('d1')).to.equal(false)
   })
 
-  it('§3.1 zero holding: left to spec 047, nothing done here', async () => {
-    const { b, rec } = bot({ remaining: 44.35, free: 0 })
-    expect(await b.checkSpotBaseShortfall('d1', 'refusal')).to.equal('gone')
-    expect(rec.fillReads).to.equal(0)
-    expect(rec.settled).to.have.length(0)
-    expect(rec.events).to.have.length(0)
+  it('§3.2 zero holding + covering outside fills: booked closed at their price', async () => {
+    const { b, rec } = bot({
+      remaining: 44.35,
+      free: 0,
+      fills: [outsideSell(20, 5), outsideSell(24.35, 6)],
+    })
+    expect(await b.checkSpotBaseShortfall('d1', 'refusal')).to.equal('settled')
+    expect(rec.settled).to.have.length(1)
+    expect(rec.settled[0].ev.qty).to.be.closeTo(44.35, 1e-9)
+    expect(rec.settled[0].ev.price).to.be.closeTo(
+      (20 * 5 + 24.35 * 6) / 44.35,
+      1e-9,
+    )
     expect(rec.reconciled).to.equal(0)
-    expect(await b.holdForSpotShortfall('d1')).to.equal(false)
+    expect(rec.events).to.have.length(0)
+  })
+
+  for (const [name, fills] of [
+    ['no outside fills', []],
+    ['unreadable fills', 'throw'],
+  ] as const) {
+    it(`§3.3 zero holding, ${name}: held, warned once, never booked closed`, async () => {
+      const { b, rec, elapse } = bot({
+        remaining: 44.35,
+        free: 0,
+        fills: fills as any,
+      })
+      expect(await b.checkSpotBaseShortfall('d1', 'refusal')).to.equal(
+        'reading',
+      )
+      expect(await b.holdForSpotShortfall('d1')).to.equal(false)
+      elapse()
+      expect(await b.checkSpotBaseShortfall('d1', 'recheck')).to.equal('held')
+      expect(await b.checkSpotBaseShortfall('d1', 'recheck')).to.equal('held')
+      expect(await b.holdForSpotShortfall('d1')).to.equal(true)
+      expect(rec.events).to.have.length(1)
+      expect(rec.events[0].description).to.contain('holds 0 DOT')
+      expect(rec.settled).to.have.length(0)
+      expect(rec.reconciled).to.equal(0)
+    })
+  }
+
+  it('§3.2 two deals on one coin: one outside sale closes one of them', async () => {
+    const rows = new Map<string, any>()
+    const shared = { free: 0, rows, fills: [outsideSell(44.35, 5)] }
+    const one = bot({ ...shared, remaining: 44.35, dealId: 'd1' })
+    const two = bot({ ...shared, remaining: 44.35, dealId: 'd2' })
+    two.b.botId = 'b298-other'
+    // Two workers, at the same moment.
+    const got = await Promise.all([
+      one.b.checkSpotBaseShortfall('d1', 'refusal'),
+      two.b.checkSpotBaseShortfall('d2', 'refusal'),
+    ])
+    expect(got.sort()).to.deep.equal(['reading', 'settled'])
+    expect(one.rec.settled.length + two.rec.settled.length).to.equal(1)
+    expect(rows.size).to.equal(1)
+    expect([...rows.values()][0].flags).to.deep.equal([
+      DCADealFlags.closedExternally,
+    ])
+  })
+
+  it('§3.2 two deals on one coin: a sale that covers both closes both', async () => {
+    const rows = new Map<string, any>()
+    const shared = { free: 0, rows, fills: [outsideSell(88.7, 5)] }
+    const one = bot({ ...shared, remaining: 44.35, dealId: 'd1' })
+    const two = bot({ ...shared, remaining: 44.35, dealId: 'd2' })
+    expect(await one.b.checkSpotBaseShortfall('d1', 'refusal')).to.equal(
+      'settled',
+    )
+    expect(await two.b.checkSpotBaseShortfall('d2', 'refusal')).to.equal(
+      'settled',
+    )
+  })
+
+  it('§3.2 the other deals unreadable, or the claim not saved: nothing is booked', async () => {
+    const o = { remaining: 44.35, free: 0, fills: [outsideSell(44.35, 5)] }
+    const unread = bot(o)
+    unread.b.dealsDb.readData = async () => ({
+      status: StatusEnum.notok,
+      reason: 'down',
+    })
+    expect(await unread.b.checkSpotBaseShortfall('d1', 'refusal')).to.equal(
+      'reading',
+    )
+    const unsaved = bot(o)
+    unsaved.b.dealsDb.updateData = async () => ({
+      status: StatusEnum.notok,
+      reason: 'down',
+    })
+    expect(await unsaved.b.checkSpotBaseShortfall('d1', 'refusal')).to.equal(
+      'reading',
+    )
+    expect(unread.rec.settled.length + unsaved.rec.settled.length).to.equal(0)
   })
 
   it('§3.4 a held deal places no new orders; cancels still go through', async () => {
@@ -275,16 +399,116 @@ describe('spec 298 — spot close refused, account holds less than the deal', ()
     expect(await b.holdForSpotShortfall('d1')).to.equal(false)
   })
 
-  it('§3.5 a held deal whose holding drops under the minimum goes to spec 047', async () => {
+  it('§3.5 a held deal whose holding drops to zero stays held', async () => {
     const o = { remaining: 44.35, free: 10 }
     const { b, rec, elapse } = bot(o)
     await b.checkSpotBaseShortfall('d1', 'refusal')
     elapse()
     await b.checkSpotBaseShortfall('d1', 'recheck')
     o.free = 0
+    expect(await b.checkSpotBaseShortfall('d1', 'recheck')).to.equal('held')
+    expect(rec.reconciled).to.equal(0)
+    expect(rec.events).to.have.length(1)
+    expect(await b.holdForSpotShortfall('d1')).to.equal(true)
+  })
+
+  it('§3.5 a held deal with nothing left of its own goes to spec 047', async () => {
+    const o = { remaining: 44.35, free: 10 }
+    const { b, rec, elapse } = bot(o)
+    await b.checkSpotBaseShortfall('d1', 'refusal')
+    elapse()
+    await b.checkSpotBaseShortfall('d1', 'recheck')
+    o.free = 0
+    o.remaining = 0
     expect(await b.checkSpotBaseShortfall('d1', 'recheck')).to.equal('gone')
     expect(rec.reconciled).to.equal(1)
-    expect(await b.holdForSpotShortfall('d1')).to.equal(false)
+  })
+
+  describe('§3.7 automatic closes of a held deal', () => {
+    /** A held deal, and the real `closeDealById` up to where it would sell. */
+    const held = async (o: { remaining: number; free: number }) => {
+      const r = bot(o)
+      const { b } = r
+      const reached: string[] = []
+      let reads = 0
+      const balances = b.getBalancesFromExchange
+      b.getBalancesFromExchange = async () => {
+        reads++
+        return balances()
+      }
+      b.dealTimersMap = new Map()
+      b.clearDealTimer = async () => undefined
+      b.holdForTokenRatioChange = async () => false
+      b.clearNotEnoughBalanceForClose = async () => undefined
+      b.saveDeal = () => undefined
+      b.maybeStartSplitClose = async (...a: any[]) => {
+        reached.push(String(a[6]))
+        return true
+      }
+      await b.checkSpotBaseShortfall('d1', 'refusal')
+      r.elapse()
+      expect(await b.checkSpotBaseShortfall('d1', 'recheck')).to.equal('held')
+      reads = 0
+      const close = (
+        trigger: DCACloseTriggerEnum | undefined,
+        { sl = false, type = CloseDCATypeEnum.closeByMarket } = {},
+      ) =>
+        b.closeDealById(
+          'b298',
+          'd1',
+          type,
+          true,
+          false,
+          false,
+          false,
+          '',
+          undefined,
+          sl,
+          trigger,
+        )
+      return { ...r, reached, close, reads: () => reads }
+    }
+
+    it('an indicator take profit is skipped while short, on one read a minute', async () => {
+      const h = await held({ remaining: 44.35, free: 0 })
+      await h.close(DCACloseTriggerEnum.tp)
+      await h.close(DCACloseTriggerEnum.tp)
+      expect(h.reached).to.deep.equal([])
+      expect(h.reads()).to.equal(1)
+    })
+
+    it('a partial holding is skipped too', async () => {
+      const h = await held({ remaining: 44.35, free: 10 })
+      await h.close(DCACloseTriggerEnum.tp)
+      expect(h.reached).to.deep.equal([])
+    })
+
+    it('coins back: the hold ends and the close runs', async () => {
+      const o = { remaining: 44.35, free: 0 }
+      const h = await held(o)
+      o.free = 44.35
+      await h.close(DCACloseTriggerEnum.tp)
+      expect(h.reached).to.deep.equal(['tp'])
+      expect(await h.b.holdForSpotShortfall('d1')).to.equal(false)
+    })
+
+    it('a stop loss, a manual close and an API close go out with no read', async () => {
+      const h = await held({ remaining: 44.35, free: 0 })
+      await h.close(DCACloseTriggerEnum.sl, { sl: true })
+      await h.close(DCACloseTriggerEnum.manual)
+      await h.close(DCACloseTriggerEnum.api)
+      await h.close(DCACloseTriggerEnum.indicator)
+      expect(h.reached).to.deep.equal(['sl', 'manual', 'api', 'indicator'])
+      expect(h.reads()).to.equal(0)
+    })
+
+    it('a deal that is not held closes as before', async () => {
+      const h = await held({ remaining: 44.35, free: 0 })
+      await h.b.clearSpotShortfall('d1')
+      await h.close(DCACloseTriggerEnum.tp)
+      expect(h.reached).to.deep.equal(['tp'])
+      expect(h.reads()).to.equal(0)
+    })
   })
 
   it('§2 only a long spot DCA deal-close balance refusal triggers', () => {
@@ -292,15 +516,19 @@ describe('spec 298 — spot close refused, account holds less than the deal', ()
     const nb =
       'Not enough balance Order id GA-1, order type: deal close, balance total - 10 DOT, free - 10 DOT, required - 44.35 DOT'
     const tp = { dealId: 'd1', typeOrder: TypeOrderEnum.dealTP }
-    b.isErrorNotEnoughBalance = (s: string) => s.startsWith('Not enough balance')
+    b.isErrorNotEnoughBalance = (s: string) =>
+      s.startsWith('Not enough balance')
     expect(b.spotShortfallTriggered(nb, tp)).to.equal(true)
     expect(b.spotShortfallTriggered('Timeout', tp)).to.equal(false)
     expect(
-      b.spotShortfallTriggered(nb, { ...tp, typeOrder: TypeOrderEnum.dealRegular }),
+      b.spotShortfallTriggered(nb, {
+        ...tp,
+        typeOrder: TypeOrderEnum.dealRegular,
+      }),
     ).to.equal(false)
-    expect(b.spotShortfallTriggered(nb, { ...tp, reduceFundsId: 'r' })).to.equal(
-      false,
-    )
+    expect(
+      b.spotShortfallTriggered(nb, { ...tp, reduceFundsId: 'r' }),
+    ).to.equal(false)
     b.combo = true
     expect(b.spotShortfallTriggered(nb, tp)).to.equal(false)
     b.combo = false
@@ -334,9 +562,11 @@ describe('spec 298 — spot close refused, account holds less than the deal', ()
       return r
     }
 
-    it('is held, never settled at the SHORT leg\'s prices, and told it is short by the difference', async () => {
+    it("is held, never settled at the SHORT leg's prices, and told it is short by the difference", async () => {
       const { b, rec, elapse } = hedge({ remaining: 44.35, free: 10 })
-      expect(await b.checkSpotBaseShortfall('d1', 'refusal')).to.equal('reading')
+      expect(await b.checkSpotBaseShortfall('d1', 'refusal')).to.equal(
+        'reading',
+      )
       elapse()
       expect(await b.checkSpotBaseShortfall('d1', 'recheck')).to.equal('held')
       expect(rec.settled).to.have.length(0)
@@ -347,13 +577,16 @@ describe('spec 298 — spot close refused, account holds less than the deal', ()
       expect(msg).to.contain('resumes on its own')
     })
 
-    it('a non-hedge deal keeps the original wording', async () => {
+    it('§3.3 a non-hedge deal is not told that its user moved the coins', async () => {
       const { b, rec, elapse } = bot({ remaining: 44.35, free: 10, fills: [] })
       await b.checkSpotBaseShortfall('d1', 'refusal')
       elapse()
       await b.checkSpotBaseShortfall('d1', 'recheck')
       expect(rec.events[0].description).to.not.contain('hedge')
-      expect(rec.events[0].description).to.contain('sold or moved outside the bot')
+      expect(rec.events[0].description).to.contain(
+        'may have been sold by another bot or order on this account',
+      )
+      expect(rec.events[0].description).to.not.contain('moved outside the bot')
     })
 
     it('a given-up take profit is read against the account, held, and re-armed once covered', async () => {
@@ -367,7 +600,9 @@ describe('spec 298 — spot close refused, account holds less than the deal', ()
       expect(rec.rearmed).to.equal(0)
       // The SHORT leg's take profit buys the coins back.
       o.free = 44.35
-      expect(await b.checkSpotBaseShortfall('d1', 'recheck')).to.equal('covered')
+      expect(await b.checkSpotBaseShortfall('d1', 'recheck')).to.equal(
+        'covered',
+      )
       expect(rec.rearmed).to.equal(1)
       expect(await b.holdForSpotShortfall('d1')).to.equal(false)
     })
