@@ -34,7 +34,7 @@
 
 ### Fixed
 
-- Archiving or restoring a bot looks the bot up first and answers "Bot not found" when it is not in the account
+- Archiving or restoring a bot that cannot be found now answers "Bot not found"
 
 ## [1.159.2] - 2026-12-21
 
