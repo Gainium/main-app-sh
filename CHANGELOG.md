@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.159.6] - 2026-12-22
+
+### Fixed
+
+- A reduce-funds take profit that filled while the bot was stopped or reconnecting is booked as a reduce again, instead of closing the DCA deal with the rest of the position still held; every such reduce is booked, not only the first
+
 ## [1.159.5] - 2026-12-21
 
 ### Fixed
