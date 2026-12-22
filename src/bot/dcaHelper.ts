@@ -38191,7 +38191,12 @@ function createDCABotHelper<
                   )
                 : Math.max(
                     acc.get(symbol) ?? 0,
-                    deal?.deal.bestPrice ?? Infinity,
+                    // 0 is "no best price yet": a DCA order fill resets it
+                    // so the trail starts again from the next price. Taken as
+                    // a price, it kept a short from being checked until its
+                    // old stop was reached, and that check then moved the
+                    // stop further away instead of closing.
+                    deal?.deal.bestPrice || Infinity,
                   ),
             )
             return acc
