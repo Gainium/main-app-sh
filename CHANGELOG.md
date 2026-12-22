@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.159.16] - 2026-12-22
+
+### Fixed
+
+- A closed futures deal's funding is now included in its close event, alert, bot statistics, close-after-X limits and hourly account profit, not only in the stored profit
+
 ## [1.159.15] - 2026-12-22
 
 ### Fixed
