@@ -305,7 +305,7 @@ import {
 } from './dca/canceledRegularFill'
 import { venueCanceledDcaLevel } from './venueCancelReplace'
 import { balanceRefusalGaveUpNotice } from './marketClosedRetry'
-import { closeOrderQuoteMinimum } from './closeOrderMinValue'
+import { closeOrderQuoteMinimum, reachesMinimumLot } from './closeOrderMinValue'
 import {
   baseEntryCancelSettleAttempts,
   baseEntryCancelSettleDelayMs,
@@ -5329,6 +5329,66 @@ function createDCABotHelper<
         { orders, base: 0, quote: 0 },
       )
     }
+    /** Spec `466`: what the deal's DCA orders have filled so far. */
+    private entryFilledQty(dealId: string): number {
+      return this.getOrdersByStatusAndDealId({
+        dealId,
+        status: ['FILLED', 'CANCELED'],
+      })
+        .filter((o) => o.typeOrder === TypeOrderEnum.dealRegular)
+        .reduce((acc, o) => acc + executedFillQty(o), 0)
+    }
+    /**
+     * Spec `466` §1.1. A placement sends the DCA orders first and the take
+     * profit last, at the size planned before any of them was sent. The
+     * re-plan of a DCA order that filled meanwhile waits for this placement to
+     * end, and an undersized take profit can fill first and close the deal
+     * with that fill still held. So the take profit is sized again here when
+     * an entry filled after the plan: during this placement
+     * (`filledAtPlan`), or before it with the booking still queued.
+     *
+     * Written to `order` itself: the deal's current orders hold the same
+     * object, and a later re-plan finds the order to cancel by price and size.
+     */
+    private async coverFillsSincePlan(
+      symbol: string,
+      dealId: string,
+      order: Grid,
+      filledAtPlan: number,
+    ): Promise<void> {
+      if (
+        order.sl ||
+        order.tpSlTarget ||
+        (this.entryFilledQty(dealId) <= filledAtPlan &&
+          !this.queuedEntryFills(dealId).orders.length)
+      ) {
+        return
+      }
+      const live = this.getDeal(dealId)
+      if (!live) {
+        return
+      }
+      const sized = await this.getTPOrder(
+        symbol,
+        live.deal.lastPrice,
+        live.initialOrders,
+        live.deal.settings?.avgPrice || live.deal.avgPrice,
+        live.deal.initialPrice,
+        dealId,
+        live.deal,
+        false,
+        false,
+        order.price,
+      )
+      const grids = [sized ?? []].flat()
+      if (grids.length !== 1 || !(grids[0].qty > order.qty)) {
+        return
+      }
+      this.handleLog(
+        `Deal ${dealId}: a DCA order filled after ${order.newClientOrderId} was planned. Take profit sized ${grids[0].qty} instead of ${order.qty}`,
+      )
+      order.qty = grids[0].qty
+    }
     /**
      * Spec `449`. A take profit can sell more than the ledger holds when the
      * venue (or the user there) enlarged it to the whole position, which also
@@ -5775,7 +5835,7 @@ function createDCABotHelper<
             Number.isFinite(preRemainder) &&
             !(preLedger.base === 0 && preLedger.quote === 0) &&
             !!sweepEd &&
-            preRemainder > sweepEd.baseAsset.minAmount
+            reachesMinimumLot(preRemainder, sweepEd.baseAsset.minAmount)
           // Spec `399`: owed base of at least one lot step, whatever the
           // minimums; less is rounding.
           const remainderOverStep =
@@ -6016,7 +6076,7 @@ function createDCABotHelper<
             const unbought = Math.min(preRemainder, leftQuote / lastPrice)
             if (
               lastPrice > 0 &&
-              unbought > sweepEd.baseAsset.minAmount &&
+              reachesMinimumLot(unbought, sweepEd.baseAsset.minAmount) &&
               unbought * lastPrice >
                 closeOrderQuoteMinimum(
                   this.data?.exchange,
@@ -6632,7 +6692,7 @@ function createDCABotHelper<
             // not sent again; it is stamped and reported above.
             (!unaffordableShort &&
               ed &&
-              remainder > ed.baseAsset.minAmount &&
+              reachesMinimumLot(remainder, ed.baseAsset.minAmount) &&
               remainder * findDeal.deal.avgPrice >
                 closeOrderQuoteMinimum(
                   this.data?.exchange,
@@ -26824,6 +26884,12 @@ function createDCABotHelper<
     ): Promise<void | Order> {
       const _id = this.startMethod('placeOrders')
       const deal = this.getDeal(dealId)
+      // Spec `466`: what had filled when this placement was planned.
+      const entryFilledAtPlan =
+        this.botType === BotType.dca &&
+        orders.new.some((o) => o.type === TypeOrderEnum.dealTP)
+          ? this.entryFilledQty(dealId)
+          : 0
       // `symbol` arrives here in two different alphabets. Callers holding a
       // deal pass the platform pair (`ETH-EUR`); callers that take it off an
       // exchange ORDER pass whatever the venue calls it — on Kraken that is
@@ -27342,6 +27408,21 @@ function createDCABotHelper<
           if (get && get.status !== 'CANCELED') {
             this.handleLog(`Order duplicate: ${order.newClientOrderId}`)
             continue
+          }
+          if (
+            deal &&
+            this.botType === BotType.dca &&
+            order.type === TypeOrderEnum.dealTP &&
+            !settings.useMultiTp
+          ) {
+            // Before the closing checks below: it awaits, and they have to
+            // see what happened meanwhile.
+            await this.coverFillsSincePlan(
+              symbol,
+              dealId,
+              order,
+              entryFilledAtPlan,
+            )
           }
           if (
             this.botType === BotType.dca &&

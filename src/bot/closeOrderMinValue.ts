@@ -54,3 +54,15 @@ export function closeOrderQuoteMinimum(
   }
   return quoteMinAmount
 }
+
+/**
+ * Spec `466` §1.2: what a take profit leaves reaches the venue's minimum
+ * quantity, so it can be swept. A remainder of exactly one minimum lot counts,
+ * within the rounding a ledger subtraction leaves.
+ */
+export function reachesMinimumLot(
+  remainder: number,
+  baseMinAmount: number,
+): boolean {
+  return remainder > 0 && remainder >= baseMinAmount * (1 - 1e-9)
+}

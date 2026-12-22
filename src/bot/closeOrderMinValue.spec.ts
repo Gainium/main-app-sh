@@ -10,7 +10,7 @@ process.env.NODE_ENV = 'testing'
 import { describe, it } from 'mocha'
 import { expect } from 'chai'
 import { ExchangeEnum } from '../../types'
-import { closeOrderQuoteMinimum } from './closeOrderMinValue'
+import { closeOrderQuoteMinimum, reachesMinimumLot } from './closeOrderMinValue'
 
 const MIN = 5
 
@@ -68,5 +68,20 @@ describe('closeOrderQuoteMinimum (spec 162)', () => {
 
   it('an unknown exchange keeps the minimum', () => {
     expect(closeOrderQuoteMinimum(undefined, true, MIN)).to.equal(MIN)
+  })
+})
+
+describe('spec 466 §1.2 a remainder that reaches the minimum quantity', () => {
+  it('exactly the minimum counts, rounding of a subtraction included', () => {
+    expect(reachesMinimumLot(1, 1)).to.equal(true)
+    // 0.09999999999999998
+    expect(reachesMinimumLot(0.3 - 0.2, 0.1)).to.equal(true)
+    expect(reachesMinimumLot(1.5, 1)).to.equal(true)
+  })
+
+  it('less than the minimum, nothing, or an oversell does not', () => {
+    expect(reachesMinimumLot(0.99, 1)).to.equal(false)
+    expect(reachesMinimumLot(0, 0)).to.equal(false)
+    expect(reachesMinimumLot(-1, 0)).to.equal(false)
   })
 })

@@ -79,12 +79,15 @@ type Venue = {
   quoteMin: number
   /** The venue's minimum order quantity. */
   baseMin?: number
+  /** What the closing take-profit filled; 7.2 unless set. */
+  tpQty?: number
 }
 
 let Helper: any
 
 const makeBot = (venue: Venue) => {
   const deal = makeDeal()
+  if (venue.tpQty) deal.tpHistory[1].qty = venue.tpQty
   const sent: any[] = []
   const logs: string[] = []
   class TestBot extends Helper {
@@ -219,9 +222,14 @@ const makeBot = (venue: Venue) => {
 }
 
 /** The three ways the engine closes a remainder, each driven for real. */
+const filledTp = (venue: Venue) => ({
+  ...FILLED_TP,
+  executedQty: `${venue.tpQty ?? FILLED_TP.executedQty}`,
+})
+
 const closeBySweep = async (venue: Venue) => {
   const t = makeBot(venue)
-  await t.bot.closeDeal(BOT_ID, DEAL_ID, { ...FILLED_TP })
+  await t.bot.closeDeal(BOT_ID, DEAL_ID, filledTp(venue))
   return t
 }
 const closeBySellRemainder = async (venue: Venue) => {
@@ -257,7 +265,7 @@ const closeByLostLedgerSweep = async (venue: Venue) => {
       executedQty: '10',
     },
   ]
-  await t.bot.closeDeal(BOT_ID, DEAL_ID, { ...FILLED_TP })
+  await t.bot.closeDeal(BOT_ID, DEAL_ID, filledTp(venue))
   return t
 }
 
@@ -478,6 +486,22 @@ describe('a reduce-only close is held to the opening-order minimum (spec 162)', 
     it('closeDeal with a lost ledger does not sweep below the minimum quantity', async () => {
       const { sent } = await closeByLostLedgerSweep(tooFew)
       expect(sent).to.deep.equal([])
+    })
+  })
+
+  describe('spec 466 §1.2 a remainder of exactly the minimum quantity is swept', () => {
+    // Whole lots: 10 less 2 and 7 leaves 1, with no floating-point excess.
+    const exact: Venue = { ...BYBIT_ONE_WAY, quoteMin: 0, baseMin: 1, tpQty: 7 }
+    const swept = [{ side: 'SELL', qty: 1, type: 'MARKET', reduceOnly: true }]
+
+    it('closeDeal sweeps it before the close is booked', async () => {
+      const { sent, logs } = await closeBySweep(exact)
+      expect(sent, logs.join('\n')).to.deep.equal(swept)
+    })
+
+    it('closeDeal with a lost ledger sweeps it after the rebuild', async () => {
+      const { sent, logs } = await closeByLostLedgerSweep(exact)
+      expect(sent, logs.join('\n')).to.deep.equal(swept)
     })
   })
 })
