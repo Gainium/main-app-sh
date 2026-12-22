@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.159.13] - 2026-12-22
+
+### Fixed
+
+- Short DCA deals: the trailing stop loss now also restarts right after a DCA order fills while the bot is running, and after a refused close
+
 ## [1.159.12] - 2026-12-22
 
 ### Fixed
