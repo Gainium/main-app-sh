@@ -10567,6 +10567,18 @@ function createDCABotHelper<
       return this.isErrorNotEnoughBalance(typeof e === 'string' ? e : e?.message)
     }
 
+    /**
+     * Spec `298` §3.6. The deal to name on a refused close that is reported
+     * from a hand-built order: without it the refusal never starts the
+     * missing-coins check. None for the deals that check never covers, whose
+     * reports stay as they are.
+     */
+    protected refusedCloseDealId(dealId: string): string | undefined {
+      return this.futures || !this.isLong || this.combo
+        ? undefined
+        : `${dealId}`
+    }
+
     override async handleOrderErrors(
       e: Error | string,
       order: Order,
@@ -10726,8 +10738,8 @@ function createDCABotHelper<
      * a held deal reads the account again first and is skipped while the coins
      * are still missing: the venue would refuse it, and every refusal puts the
      * bot in error. Coins back: the hold ends and the close runs. An unreadable
-     * balance lets it run too, as without a hold. The indicator-PnL close is
-     * not gated: its trigger does not say whether it is a stop loss.
+     * balance lets it run too, as without a hold. Callers whose own trigger
+     * does not say take profit (trailing, indicator PnL) work that out first.
      *
      * Runs under the deal lock, so it only reads and releases; settling stays
      * with the detached check.
@@ -10770,6 +10782,38 @@ function createDCABotHelper<
         )
       }
       return false
+    }
+
+    /**
+     * Spec `298` §3.7. A trailing take profit that was not sent because the
+     * coins are missing: disarm it, so it re-arms above the take profit, and
+     * hand the deal back to the stop-loss check its close had latched off.
+     */
+    protected async releaseHeldTrailingTp(d: FullDeal<ExcludeDoc<Deal>>) {
+      const dealId = `${d.deal._id}`
+      await this.clearTrailingRetry(d)
+      d.closeBySl = false
+      d.notCheckSl = false
+      await this.disarmTrailing(d)
+      this.dealsForStopLoss.delete(dealId)
+      await this.setDealForStopLoss(d)
+    }
+
+    /**
+     * Spec `298` §3.7. Whether an indicator-PnL close at `last` is the take
+     * profit alone: the upper level was crossed and only the take-profit
+     * indicator sets it. A level the stop loss shares counts as a stop loss.
+     */
+    protected isIndicatorUnpnlTakeProfit(
+      last: number,
+      { min, max }: DealIndicatorUnpnlVal,
+    ): boolean {
+      if (!this.isLong || last < max || last <= min) {
+        return false
+      }
+      const { foundInSl, foundInTp, slConditionGt, tpConditionGt } =
+        this.getIndicatorUnpnlValues()
+      return !!foundInTp && tpConditionGt && !(foundInSl && slConditionGt)
     }
 
     /**
@@ -12025,14 +12069,23 @@ function createDCABotHelper<
         this.endMethod(_id)
         return
       }
-      // Spec 298 §3.7: not a cancel, a liquidation or a stop loss.
+      // Spec 298 §3.7: not a cancel, a liquidation or a stop loss. A trailing
+      // take profit is sent as a stop loss; its trailing mode tells them apart.
+      const trailingTp =
+        !!findDeal &&
+        this.trailingCloseStage(findDeal.deal, closeTrigger) === 'tp'
       if (
         closeType !== CloseDCATypeEnum.cancel &&
         !liquidationPrice &&
-        !sl &&
-        !slSource &&
-        (await this.skipCloseForSpotShortfall(dealId, closeTrigger))
+        (trailingTp || (!sl && !slSource)) &&
+        (await this.skipCloseForSpotShortfall(
+          dealId,
+          trailingTp ? DCACloseTriggerEnum.tp : closeTrigger,
+        ))
       ) {
+        if (trailingTp && findDeal) {
+          await this.releaseHeldTrailingTp(findDeal)
+        }
         if (this.closeReplacements?.has(dealId)) {
           this.endCloseExecution(dealId)
         }
@@ -12748,6 +12801,7 @@ function createDCABotHelper<
                             exchangeUUID: this.data.exchangeUUID,
                             botId: this.botId,
                             userId: this.userId,
+                            dealId: this.refusedCloseDealId(dealId),
                             origPrice: `${tpOrder.price}`,
                           },
                           'limitOrders()',
@@ -27889,6 +27943,7 @@ function createDCABotHelper<
                     exchangeUUID: this.data.exchangeUUID,
                     botId: this.botId,
                     userId: this.userId,
+                    dealId: this.refusedCloseDealId(dealId),
                     origPrice: `${realFeeOrder.price}`,
                   },
                   'placeOrders()',
@@ -27963,6 +28018,7 @@ function createDCABotHelper<
                     exchangeUUID: this.data.exchangeUUID,
                     botId: this.botId,
                     userId: this.userId,
+                    dealId: this.refusedCloseDealId(dealId),
                     origPrice: `${order.price}`,
                   },
                   'placeOrders()',
@@ -39911,27 +39967,43 @@ function createDCABotHelper<
           (this.isLong && (last >= max || last <= min)) ||
           (!this.isLong && (last <= max || last >= min))
         if (close) {
-          this.handleLog(
-            `Close deal by indicator unpnl required min: ${min}, required max: ${max}, current price: ${last}`,
-          )
-        }
-        if (close) {
+          const send = () => {
+            this.handleLog(
+              `Close deal by indicator unpnl required min: ${min}, required max: ${max}, current price: ${last}`,
+            )
+            this.saveDeal(d)
+            this.closeDealById(
+              this.botId,
+              dealId,
+              CloseDCATypeEnum.closeByMarket,
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              DCACloseTriggerEnum.indicator,
+            )
+          }
           d.closeBySl = true
           d.notCheckSl = true
-          this.saveDeal(d)
-          this.closeDealById(
-            this.botId,
-            dealId,
-            CloseDCATypeEnum.closeByMarket,
-            undefined,
-            undefined,
-            undefined,
-            undefined,
-            undefined,
-            undefined,
-            undefined,
-            DCACloseTriggerEnum.indicator,
-          )
+          if (!this.isIndicatorUnpnlTakeProfit(last, { min, max })) {
+            send()
+            continue
+          }
+          // Spec 298 §3.7. Not awaited: the check may read the account, and
+          // `lockSLCheck` holds back every other deal's stop loss.
+          void this.skipCloseForSpotShortfall(dealId, DCACloseTriggerEnum.tp)
+            .catch(() => false)
+            .then((skip) => {
+              if (!skip) {
+                send()
+                return
+              }
+              d.closeBySl = false
+              d.notCheckSl = false
+            })
         }
       }
       this.lockSLCheck = false
@@ -43168,6 +43240,7 @@ function createDCABotHelper<
       // from the verdict because it is also what decides whether an earlier
       // probe's window may be cleared below.
       let answered = false
+      let baseMinAmount = 0
       let verdict: PositionReconcileVerdict
       if (this.futures) {
         const positions = await this.exchange.futures_getPositions(symbol)
@@ -43186,6 +43259,7 @@ function createDCABotHelper<
           this.getBalancesFromExchange(),
         )
         answered = balances?.status === StatusEnum.ok
+        baseMinAmount = Number(ed?.baseAsset.minAmount) || 0
         verdict = reconcileSpotDealAgainstVenue(
           answered && balances?.data
             ? { kind: 'balances', balances: balances.data }
@@ -43218,6 +43292,25 @@ function createDCABotHelper<
         }
         this.handleDebug(
           `Deal ${dealId} TP level close ${outcome}; ${verdict.verdict} — leaving the deal open`,
+        )
+        return false
+      }
+      const remaining =
+        this.futures || this.combo || settle
+          ? 0
+          : this.dealOwnBasePosition(deal)
+      if (remaining > 0 && remaining >= baseMinAmount) {
+        // Spec `298` §3.8: the account is empty but the deal still has coins
+        // to sell, so closing it here would book it with no price. The
+        // missing-coins check settles it at the outside sales' price or holds
+        // it. Not awaited: its settle takes the deal lock this may run under.
+        this.handleLog(
+          `Deal ${dealId} TP level close ${outcome}: ${verdict.verdict}, but the deal still has ${remaining} to sell — checking for sales made outside the bot instead of closing it`,
+        )
+        this.checkSpotBaseShortfall(dealId, 'refusal').catch((err: unknown) =>
+          this.handleWarn(
+            `Deal ${dealId} spot shortfall check after an empty balance failed: ${err}`,
+          ),
         )
         return false
       }
@@ -43472,6 +43565,19 @@ function createDCABotHelper<
                 false,
                 false,
               )
+            }
+            // Spec 298 §3.7: this path never reaches `closeDealById`'s gate.
+            if (
+              await this.skipCloseForSpotShortfall(
+                `${deal.deal._id}`,
+                DCACloseTriggerEnum.tp,
+              )
+            ) {
+              await tpCloseBackoff.record(
+                [this.botId, `${deal.deal._id}`],
+                'the account does not hold the coins',
+              )
+              continue
             }
             deal.closeByTp = true
             this.saveDeal(deal)
