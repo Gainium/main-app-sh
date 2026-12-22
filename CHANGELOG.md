@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.159.10] - 2026-12-22
+
+### Fixed
+
+- A stopped hedge bot could come back as running after a service restart, with its hedge-wide take profit and stop loss active again
+- A hedge bot shown as running while none of its legs runs is set to stopped at the next service restart
+
 ## [1.159.9] - 2026-12-22
 
 ### Fixed
