@@ -44,6 +44,8 @@ const SETTINGS = {
   useMultiSl: false,
   multiSl: [],
   moveSL: false,
+  indicators: [],
+  indicatorGroups: [],
 }
 
 class FakeBase {
@@ -63,7 +65,7 @@ class FakeBase {
   highestLow = new Map<string, number>()
   lowestHigh = new Map<string, number>()
   data: any = {
-    settings: {},
+    settings: { indicators: [], indicatorGroups: [] },
     status: 'open',
     deals: { active: 1 },
     exchange: ExchangeEnum.binanceUsdm,
@@ -100,7 +102,15 @@ const openBot = (long: boolean, best: number, level: number) => {
         lastPrice: 100,
         settings: {},
         tpSlTargetFilled: [],
+        currentBalances: { base: 1, quote: 100 },
+        initialBalances: { base: 0, quote: 100 },
+        levels: { complete: 1, all: 5 },
+        funds: [],
+        createTime: 1,
       },
+      initialOrders: [],
+      currentOrders: [],
+      previousOrders: [],
     }
     getDeal(id: string) {
       return id === DEAL_ID ? this.full : undefined
@@ -117,10 +127,38 @@ const openBot = (long: boolean, best: number, level: number) => {
     async getAggregatedSettings() {
       return SETTINGS
     }
-    /** Copy-on-write, like the real `saveDeal`. */
-    async saveDeal(d: any, fields?: Record<string, unknown>) {
-      this.full = { ...d, deal: { ...this.full.deal, ...fields } }
+    /** The map `saveDeal` reads and replaces; `saveDeal` itself is real. */
+    setDeal(d: any) {
+      this.full = d
     }
+    dealsDb = { updateData: async () => ({ status: 'OK' }) }
+    shouldProceed() {
+      return true
+    }
+    emit() {}
+    ordersInBetweenUpdates = new Set<string>()
+    dealUpdateOrders = new Map<string, Set<string>>()
+    startMethod() {
+      return 'm'
+    }
+    endMethod() {}
+    async computeObservedFeeLedger() {
+      return { feeByAsset: [], feePaid: { base: 0, quote: 0 } }
+    }
+    async getAvgPrice() {
+      return { avg: 100, display: 100 }
+    }
+    async createCurrentDealOrders() {
+      return []
+    }
+    async placeOrders() {}
+    findDiff() {
+      return []
+    }
+    updateUsage() {}
+    updateDealLastPrices() {}
+    updateAssets() {}
+    sendDcaOrderFilledAlert() {}
     async trailingGuardMode() {
       return 'shadow'
     }
@@ -142,7 +180,13 @@ const openBot = (long: boolean, best: number, level: number) => {
     handleErrors() {}
   }
   const bot = new TestBot() as any
-  let time = 0
+  /** The state a running worker is in before the fill. */
+  bot.watch = async () => {
+    await bot.setDealForTrailing(bot.full)
+    await bot.setDealForStopLoss(bot.full)
+    bot.checkDealsPriceExtremum()
+  }
+  let time = 1
   /** One price from the exchange, through the real handler. */
   bot.feed = async (price: number) => {
     bot.lastPriceCheck.clear()
@@ -153,12 +197,23 @@ const openBot = (long: boolean, best: number, level: number) => {
     })
     return bot.full.deal
   }
-  /** What `updateDeal` does to the trail when a DCA order fills. */
+  let fills = 0
+  /** A DCA order fills, through the real `updateDeal`. */
   bot.fill = async () => {
-    bot.full.deal.bestPrice = 0
-    await bot.setDealForTrailing(bot.full)
-    await bot.setDealForStopLoss(bot.full)
-    bot.checkDealsPriceExtremum()
+    await bot.updateDeal(BOT_ID, {
+      dealId: DEAL_ID,
+      clientOrderId: `D-RO-test${++fills}`,
+      botId: BOT_ID,
+      symbol: SYMBOL,
+      side: long ? 'BUY' : 'SELL',
+      price: '100',
+      origPrice: '100',
+      executedQty: '1',
+      typeOrder: 'dealRegular',
+      status: 'FILLED',
+      updateTime: 1,
+    })
+    expect(bot.full.deal.bestPrice).to.equal(0)
   }
   return bot
 }
@@ -176,6 +231,7 @@ for (const long of [true, false]) {
 
     it('starts again from the next price and follows it', async () => {
       const bot = openBot(long, at(2), stopFrom(at(2)))
+      await bot.watch()
       await bot.fill()
 
       const first = await bot.feed(at(-4))
@@ -191,6 +247,7 @@ for (const long of [true, false]) {
 
     it('closes at the stop instead of moving it away', async () => {
       const bot = openBot(long, at(2), stopFrom(at(2)))
+      await bot.watch()
       await bot.fill()
       await bot.feed(at(0))
       const stop = stopFrom(at(0))
@@ -201,8 +258,18 @@ for (const long of [true, false]) {
       expect(hit.trailingLevel).to.be.closeTo(stop, 1e-9)
     })
 
+    it('starts again after a refused close cleared the trail', async () => {
+      const bot = openBot(long, at(2), stopFrom(at(2)))
+      await bot.watch()
+      await bot.disarmTrailing(bot.full)
+      const deal = await bot.feed(at(-4))
+      expect(deal.trailingMode).to.equal(TrailingModeEnum.tsl)
+      expect(deal.trailingLevel).to.be.closeTo(stopFrom(at(-4)), 1e-9)
+    })
+
     it('sets a stop on a deal that was left with none', async () => {
       const bot = openBot(long, 0, 0)
+      await bot.watch()
       await bot.fill()
       const deal = await bot.feed(at(0))
       expect(deal.trailingLevel).to.be.closeTo(stopFrom(at(0)), 1e-9)

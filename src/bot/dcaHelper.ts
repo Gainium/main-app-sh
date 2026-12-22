@@ -4399,6 +4399,12 @@ function createDCABotHelper<
         }
         fullResult = result
         this.setDeal(fullResult)
+        if (!this.combo && deal && 'bestPrice' in deal && !deal.bestPrice) {
+          // The trail starts again from the next price, so the next price has
+          // to reach `checkTrailing`. The extremes read the best price from
+          // the live deal, which holds this reset only from here on.
+          this.checkDealsPriceExtremum()
+        }
       }
 
       if (deal && Object.entries(deal).length && this.shouldProceed()) {
