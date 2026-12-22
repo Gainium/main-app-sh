@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.159.12] - 2026-12-22
+
+### Fixed
+
+- Orders canceled or placed from the Orders and Positions pages on a Hyperliquid sub-account now go to that sub-account
+
 ## [1.159.11] - 2026-12-22
 
 ### Fixed
