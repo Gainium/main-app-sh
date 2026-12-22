@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.159.11] - 2026-12-22
+
+### Fixed
+
+- Short DCA deals: a trailing stop loss or trailing take profit keeps following the price after a DCA order fills. It could stay at its old level, and move further away instead of closing when price reached it
+
 ## [1.159.10] - 2026-12-22
 
 ### Fixed
