@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.159.7] - 2026-12-22
+
+### Changed
+
+- Combo bot log now states the exchange's answer when a grid sell level is taken off the book because the deal does not hold enough for it
+
 ## [1.159.6] - 2026-12-22
 
 ### Fixed
