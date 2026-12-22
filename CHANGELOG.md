@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.159.9] - 2026-12-22
+
+### Fixed
+
+- DCA bots: a take profit sent just after a DCA order filled now covers that fill, so the deal no longer closes with part of the position left open
+- A remainder of exactly the exchange's minimum order quantity is now closed with the deal
+
 ## [1.159.8] - 2026-12-22
 
 ### Fixed
