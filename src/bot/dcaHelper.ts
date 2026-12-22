@@ -4426,7 +4426,7 @@ function createDCABotHelper<
             unset[key] = 1
           }
         }
-        this.dealsDb
+        const write = this.dealsDb
           .updateData({ _id: dealId }, {
             $set: set,
             ...(Object.keys(unset).length ? { $unset: unset } : {}),
@@ -4443,6 +4443,7 @@ function createDCABotHelper<
               )
             }
           })
+        this.trackDealWrite(`${dealId}`, write)
         if (send) {
           this.emit('bot deal update', {
             ...fullResult.deal,
@@ -4452,6 +4453,43 @@ function createDCABotHelper<
         }
       }
     }
+
+    /**
+     * Deal writes sent and not answered yet, per futures deal. Optional so a
+     * prototype-built instance works.
+     */
+    private dealWrites?: Map<string, Promise<unknown>>
+
+    private trackDealWrite(dealId: string, write: Promise<unknown>) {
+      if (!this.futures) {
+        return
+      }
+      const writes = (this.dealWrites ??= new Map())
+      const pending: Promise<unknown> = Promise.all([
+        writes.get(dealId),
+        write.catch(() => undefined),
+      ]).then(() => {
+        if (writes.get(dealId) === pending) {
+          writes.delete(dealId)
+        }
+      })
+      writes.set(dealId, pending)
+    }
+
+    /**
+     * The deal's unanswered writes. Takes `saveDeal`'s lock, so every
+     * `saveDeal` called before this one has sent its write. Returned inside an
+     * object: a bare promise would be awaited with the lock still held.
+     */
+    @IdMute(
+      mutex,
+      (fullDeal: FullDeal<ExcludeDoc<Deal>>) =>
+        `${fullDeal.deal._id}@${fullDeal.deal.botId}saveDeal`,
+    )
+    private async pendingDealWrites(fullDeal: FullDeal<ExcludeDoc<Deal>>) {
+      return { settled: this.dealWrites?.get(`${fullDeal.deal._id}`) }
+    }
+
     /**
      * Create deal record in db
      *
@@ -6750,6 +6788,7 @@ function createDCABotHelper<
               true,
             )
           }
+          await this.settleClosedDealFunding(findDeal)
           stop = await this.processDealClose(
             this.botId,
             dealId,
@@ -6837,6 +6876,7 @@ function createDCABotHelper<
           })
           this.updateData({ profit: { ...this.data.profit } })
           this.emit('bot settings update', { profit: this.data.profit })
+          await this.settleClosedDealFunding(findDeal)
           stop = await this.processDealClose(
             this.botId,
             dealId,
@@ -6893,6 +6933,7 @@ function createDCABotHelper<
             profit: findDeal.deal.profit,
             commission: findDeal.deal.commission,
           })
+          await this.settleClosedDealFunding(findDeal)
           stop = await this.processDealClose(
             this.botId,
             dealId,
@@ -6905,8 +6946,6 @@ function createDCABotHelper<
             tpOrder,
           )
         }
-
-        await this.foldClosedDealFunding(findDeal)
 
         if (stop) {
           this.stop()
@@ -6946,8 +6985,39 @@ function createDCABotHelper<
     }
 
     /**
+     * Fold the funding of a deal `closeDeal` has just booked, before
+     * `processDealClose` reads its profit: the close event, the alert, the bot
+     * statistics and the close-after-X limits all take the deal as it is then.
+     *
+     * The close's own writes carry the profit without funding and are not
+     * awaited where they are sent, so they are waited for first; one landing
+     * after the fold would put that profit back. Nothing here may stop the
+     * close: on any failure it goes on with the profit it has.
+     */
+    private async settleClosedDealFunding(
+      findDeal: FullDeal<ExcludeDoc<Deal>>,
+    ) {
+      if (!this.futures) {
+        return
+      }
+      try {
+        await (
+          await this.pendingDealWrites(findDeal)
+        ).settled
+        await this.foldClosedDealFunding(findDeal)
+      } catch (e) {
+        this.handleWarn(
+          `Funding fold for deal ${findDeal.deal._id} failed: ${
+            (e as Error)?.message ?? e
+          }`,
+        )
+      }
+    }
+
+    /**
      * Fold a closed deal's settled funding into its realized profit, so the
-     * headline profit (deal + bot aggregate) is net of funding. `funding.total`
+     * headline profit (deal + bot aggregate + hourly account profit) is net of
+     * funding. `funding.total`
      * stays as the breakdown line; the UI must not add it again for closed
      * deals.
      *
@@ -7000,11 +7070,13 @@ function createDCABotHelper<
         return
       }
       const base = findDeal.deal.profit
-      let profit = {
+      // Built when it is used, not before the writes below: a combo grid fill
+      // booked while they are awaited adds to `base` in place.
+      const folded = () => ({
         ...base,
         total: base.total + fundingTotal,
         totalUsd: base.totalUsd + fundingTotalUsd,
-      }
+      })
       if (stored && this.shouldProceed()) {
         const write = (f: { total: number; totalUsd: number }) =>
           this.dealsDb.updateData(
@@ -7033,11 +7105,6 @@ function createDCABotHelper<
             stored = again
             fundingTotal = again.total ?? 0
             fundingTotalUsd = again.totalUsd ?? 0
-            profit = {
-              ...base,
-              total: base.total + fundingTotal,
-              totalUsd: base.totalUsd + fundingTotalUsd,
-            }
             res = await write({
               total: fundingTotal,
               totalUsd: fundingTotalUsd,
@@ -7057,12 +7124,21 @@ function createDCABotHelper<
         findDeal.deal.funding = stored
       } else {
         // No stored copy to match on: the in-memory one is all there is.
-        this.saveDeal(findDeal, { profit }, false)
+        this.saveDeal(findDeal, { profit: folded() }, false)
       }
+      const profit = folded()
       findDeal.deal.profit = profit
       this.data.profit.total += fundingTotal
       this.data.profit.totalUsd += fundingTotalUsd
       this.updateData({ profit: this.data.profit })
+      // `closeDeal` booked the trade result into the hour; this is the rest.
+      this.saveProfitToDb(
+        fundingTotalUsd,
+        findDeal.deal.closeTime ?? +new Date(),
+        this.coinm
+          ? undefined
+          : { asset: findDeal.deal.symbol.quoteAsset, amount: fundingTotal },
+      )
       const live = this.getDeal(dealId)
       if (live) {
         live.deal.profit = profit
@@ -14394,6 +14470,7 @@ function createDCABotHelper<
                     )
                   }
                 })
+              this.trackDealWrite(dealId, written)
             }
             // Spec `226` §3.2: the close path's sweep of a spot LONG deal. What
             // the venue reports for it after this answer is booked by

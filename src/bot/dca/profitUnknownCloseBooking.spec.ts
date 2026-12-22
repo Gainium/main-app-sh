@@ -178,8 +178,9 @@ describe('spec 282 — a "profit unknown" close books no invented profit', () =>
     await bot.closeDeal(bot.botId, DEAL_ID)
     expect(deal.deal.profit.total).to.be.closeTo(FUNDING - ENTRY_FEES, 1e-12)
     expect(bot.data.profit.total).to.be.closeTo(FUNDING - ENTRY_FEES, 1e-12)
+    // Spec 441 §6.1: the close is processed with the funding folded in.
     expect(bot.closeEvents[0]).to.equal(
-      `Deal closed, id: ${DEAL_ID}, profit: ${-ENTRY_FEES}$`,
+      `Deal closed, id: ${DEAL_ID}, profit: ${deal.deal.profit.totalUsd}$`,
     )
   })
 })
