@@ -106,6 +106,7 @@ import {
   redactBotCredentials,
   redactBotListResult,
 } from './redactBotCredentials'
+import { hedgeLegProjection, noLegRunning } from './hedgeLegs'
 import { ProjectionFields, Types, type PipelineStage } from 'mongoose'
 import ExchangeChooser from '../exchange/exchangeChooser'
 import {
@@ -9385,6 +9386,22 @@ class Bot<T extends UserSchema = UserSchema> {
     }
   }
 
+  /** False when a leg is missing or unreadable: the hedge then stays as is. */
+  private async hedgeLegsStopped(
+    botType: BotType.hedgeDca | BotType.hedgeCombo,
+    metaBots: { id: string }[],
+  ): Promise<boolean> {
+    const filter = {
+      _id: { $in: metaBots.map((b) => new Types.ObjectId(b.id)) },
+    }
+    const legs =
+      botType === BotType.hedgeDca
+        ? await this.dcaBotDb.readData(filter, hedgeLegProjection, {}, true)
+        : await this.comboBotDb.readData(filter, hedgeLegProjection, {}, true)
+    const found = legs.data?.result
+    return found?.length === metaBots.length && noLegRunning(found)
+  }
+
   protected async handleBotRestartFromServiceStart(
     botId: string,
     botType: BotType,
@@ -9401,6 +9418,16 @@ class Bot<T extends UserSchema = UserSchema> {
     // loading again: signals for it wait again rather than reach a bot that
     // is not there yet.
     if (this.restartWindowOpen) this.restartFinishedIds.delete(botId)
+    if (
+      status === BotStatusEnum.open &&
+      (botType === BotType.hedgeDca || botType === BotType.hedgeCombo) &&
+      (await this.hedgeLegsStopped(botType, metaBots))
+    ) {
+      this.handleLog(
+        `Hedge bot ${botId} is open with no running leg, resuming it as closed`,
+      )
+      status = BotStatusEnum.closed
+    }
     if (botType === BotType.dca) {
       await this.createNewBot(
         botId,

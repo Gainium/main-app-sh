@@ -283,12 +283,33 @@ function createHedgeBotHelper<
       if (status === BotStatusEnum.closed) {
         this.resetTimers()
       }
-      super.setStatus(_botId, status, closeType, serverRestart)
+      // Awaited, so a `closed` that follows an `open` clears the timer the
+      // `open` arms, not the other way round.
+      await super.setStatus(_botId, status, closeType, serverRestart)
+    }
+
+    /**
+     * The legs were stopped one by one, not through the hedge. Their open deals
+     * stay with them, so this is a `leave` stop that sends the legs nothing.
+     */
+    public async stopWithLegs(_botId: string) {
+      await this.setStatus(
+        this.options.id,
+        BotStatusEnum.closed,
+        CloseDCATypeEnum.leave,
+        true,
+      )
+    }
+
+    override async stopFromChildBot(botId: string) {
+      await super.stopFromChildBot(botId)
+      this.resetTimers()
     }
 
     @IdMute(mutex, (botId: string) => `setStatusBot${botId}`)
     public async reload(_botId: string) {
       this.resetTimers()
+      // Not awaited: it calls setStatus, which waits for this lock.
       super.reload(_botId)
     }
   }

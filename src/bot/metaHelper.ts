@@ -255,7 +255,11 @@ class MetaBot<Schema extends HedgeBotSchema, T extends CleanMainBot> {
     )
   }
 
-  protected updateBotData(data: Record<string, unknown>) {
+  /**
+   * Await this for a status: two writes in flight at once can be applied in
+   * either order, and a restart sends `open` right before `closed`.
+   */
+  protected async updateBotData(data: Record<string, unknown>) {
     // A hedge bot's engine must never demote a user-set `archive` status back
     // to a runtime status. Archiving a just-stopped hedge bot races with the
     // post-stop child-bot stop signals (`stopFromChildBot`/`setStatus` →
@@ -267,8 +271,9 @@ class MetaBot<Schema extends HedgeBotSchema, T extends CleanMainBot> {
     if ('status' in data && data.status !== BotStatusEnum.archive) {
       filter.status = { $ne: BotStatusEnum.archive }
     }
-    this.db.updateData(filter as any, { $set: data })
+    const write = this.db.updateData(filter as any, { $set: data })
     this.emit('bot settings update', data)
+    await write
   }
 
   async afterSuccessStart() {
@@ -326,7 +331,7 @@ class MetaBot<Schema extends HedgeBotSchema, T extends CleanMainBot> {
 
     // `statusAt` dates the start, so a Signal Bot side that never came up can
     // be told from one still starting (signal/legProblem.ts).
-    this.updateBotData({ status, statusAt: Date.now() })
+    await this.updateBotData({ status, statusAt: Date.now() })
     if (
       status === BotStatusEnum.closed &&
       closeType !== CloseDCATypeEnum.leave
@@ -366,9 +371,9 @@ class MetaBot<Schema extends HedgeBotSchema, T extends CleanMainBot> {
     }
   }
   @IdMute(mutex, (botId: string) => `stopFromChildBot${botId}`)
-  public stopFromChildBot(_botId: string) {
+  public async stopFromChildBot(_botId: string) {
     this.handleLog(`Stop from child bot`)
-    this.updateBotData({ status: BotStatusEnum.closed })
+    await this.updateBotData({ status: BotStatusEnum.closed })
     this.sendBotClosed()
   }
 
