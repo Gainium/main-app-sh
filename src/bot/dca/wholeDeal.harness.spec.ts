@@ -286,6 +286,36 @@ describe('DCA whole deals: faults found', () => {
       },
     ],
     [
+      'a reduce filled while stopped is booked as a reduce, not as the close',
+      {
+        ...plain,
+        events: [
+          { do: 'reduce', share: 0.5, limit: 0.4 },
+          { do: 'entry', share: 0.6 },
+          { do: 'stopStart', down: 85, move: 'profit' },
+        ],
+      },
+    ],
+    [
+      'two reduces filled while stopped are both booked at start',
+      {
+        ...plain,
+        count: 0,
+        events: [
+          { do: 'reduce', share: 0.3, limit: 0.4 },
+          { do: 'reduce', share: 0.3, limit: 0.4 },
+          {
+            do: 'restart',
+            after: 500,
+            move: 'profit',
+            share: 1,
+            down: 120,
+            redis: true,
+          },
+        ],
+      },
+    ],
+    [
       'an added-funds fill the process stopped before booking is booked at start',
       {
         ...plain,

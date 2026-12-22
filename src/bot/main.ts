@@ -9582,6 +9582,16 @@ class MainBot<T extends IMainBot> {
       minigridBudget: o.minigridBudget,
       dcaLevel: o.dcaLevel,
       addFundsId: o.addFundsId,
+      // A reduce-funds order is told apart from a closing one only by this id
+      // — no venue payload carries it. Dropping it here re-books a reduce that
+      // filled while the bot was away as a deal close, stranding the rest of
+      // the position.
+      reduceFundsId: o.reduceFundsId,
+      // Placement stamps a venue never echoes: the DCA order's ladder level
+      // (spec 233 — its fill names its level) and a stop-loss target's flag
+      // (decides which configured target list its fill counts against).
+      ladderLevel: o.ladderLevel,
+      sl: o.sl,
       positionEntry: o.positionEntry,
       liquidation: o.liquidation,
     }
