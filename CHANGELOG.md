@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.159.8] - 2026-12-22
+
+### Fixed
+
+- Orders sent to add or reduce a deal's funds now record the amount, asset and type that were requested, so an order the exchange refuses can be traced back to its request. Order sizing is unchanged.
+
 ## [1.159.7] - 2026-12-22
 
 ### Changed
