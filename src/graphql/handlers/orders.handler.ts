@@ -525,6 +525,7 @@ export const cancelOrderOnExchange = async (
     exchange.keysType,
     exchange.okxSource,
     exchange.bybitHost,
+    exchange.subaccount,
   )
   const result = await exchangeInstance.cancelOrderByOrderIdAndSymbol({
     orderId,
@@ -637,7 +638,7 @@ export const placeOrderOnExchange = async (
     exchange.keysType,
     exchange.okxSource,
     exchange.bybitHost,
-    undefined,
+    exchange.subaccount,
     // A close from the Positions page on a free builder-fee connection pays
     // the builder fee like the bot's own orders do.
     carriesBuilderCode(exchange),
