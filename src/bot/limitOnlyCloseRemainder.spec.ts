@@ -24,6 +24,7 @@ import { ExchangeEnum, StatusEnum } from '../../types'
 import { MathHelper } from '../utils/math'
 import { matchesNotEnoughBalance } from './main'
 import { createRequire } from 'module'
+import RedisClient from '../db/redis'
 
 const DEAL_ID = 'aaaaaaaaaaaaaaaaaaaa0157'
 const BOT_ID = 'bbbbbbbbbbbbbbbbbbbb0157'
@@ -299,7 +300,8 @@ describe('limit-only book refuses the close remainder sweep (spec 157)', () => {
 
     it('§1.3 hands what the refused sweep carried to the LIMIT re-close', async () => {
       const { reclose, closeByIdCalls } = await drive()
-      expect(reclose).to.deep.equal([[BOT_ID, DEAL_ID, 72699924]])
+      // No market refusal passed on: this book takes no market order.
+      expect(reclose).to.deep.equal([[BOT_ID, DEAL_ID, 72699924, undefined]])
       expect(closeByIdCalls).to.have.length(0)
     })
   })
@@ -362,6 +364,83 @@ describe('limit-only book refuses the close remainder sweep (spec 157)', () => {
       ])
     })
 
+    describe('spec 470 §2.3 the remainder of a stop loss', () => {
+      const stopLoss = (answer: any) => {
+        const t = makeBot(answer, REAL)
+        const full: any = {
+          deal: Object.assign(t.deal, { closeTrigger: 'sl' }),
+          initialOrders: [],
+          currentOrders: [],
+          closeBySl: true,
+          notCheckSl: false,
+        }
+        t.bot.getDeal = () => full
+        const { getInstance } = RedisClient as any
+        ;(RedisClient as any).getInstance = async () => ({
+          get: async () => null,
+          set: async () => undefined,
+          del: async () => undefined,
+        })
+        const done = () => {
+          ;(RedisClient as any).getInstance = getInstance
+        }
+        return { ...t, full, done }
+      }
+
+      it('a refused limit re-arms the stop loss', async () => {
+        const { bot, full, done } = stopLoss('EOrder:Insufficient funds')
+        await bot.closeRemainderByLimit(BOT_ID, DEAL_ID, 72699924).finally(done)
+        expect(full.closeBySl).to.equal(false)
+        expect(full.deal.slRefusedAt.attempt).to.equal(1)
+      })
+
+      it('coins locked elsewhere: the limit rests and the stop loss may ask again', async () => {
+        const { bot, full, sent, done } = stopLoss({ status: 'NEW' })
+        await bot
+          .closeRemainderByLimit(
+            BOT_ID,
+            DEAL_ID,
+            72699924,
+            'EOrder:Insufficient funds',
+          )
+          .finally(done)
+        expect(sent).to.have.length(1)
+        expect(full.closeBySl).to.equal(false)
+      })
+
+      it('a retry sized as nothing to close sells what is left, never twice', async () => {
+        const { bot, full, reclose, done } = stopLoss({ status: 'NEW' })
+        await bot
+          .closeRemainderByLimit(
+            BOT_ID,
+            DEAL_ID,
+            72699924,
+            'Insufficient balance',
+          )
+          .finally(done)
+        reclose.length = 0
+        bot.closeRemainderByLimit = (...args: any[]) => void reclose.push(args)
+        // The resting limit sold 400 before the retry cancelled it.
+        full.deal.tpHistory = [
+          ...full.deal.tpHistory,
+          { id: 'D-TP-rest', qty: 400, price: 1 },
+        ]
+        expect(bot.closeRefusedRemainder(full)).to.equal(true)
+        expect(reclose).to.deep.equal([
+          [BOT_ID, DEAL_ID, 72699524, 'Insufficient balance'],
+        ])
+        full.deal.tpHistory.push({ id: 'D-TP-rest-2', qty: 72699524, price: 1 })
+        expect(bot.closeRefusedRemainder(full)).to.equal(false)
+        expect(reclose).to.have.length(1)
+      })
+
+      it('a limit-only book keeps its resting limit', async () => {
+        const { bot, full, done } = stopLoss({ status: 'NEW' })
+        await bot.closeRemainderByLimit(BOT_ID, DEAL_ID, 72699924).finally(done)
+        expect(full.closeBySl).to.equal(true)
+      })
+    })
+
     it('does nothing for a deal that is no longer open', async () => {
       const { bot, deal, sent } = makeBot({ status: 'NEW' }, REAL)
       deal.status = 'closed'
@@ -400,16 +479,14 @@ describe('limit-only book refuses the close remainder sweep (spec 157)', () => {
   })
 
   it('§1.4 a sweep the venue fills closes the deal and is sent once', async () => {
-    const { bot, deal, sent, closes, reclose } = makeBot(
-      (grid: any) => ({
-        clientOrderId: grid.newClientOrderId,
-        side: 'SELL',
-        status: 'FILLED',
-        price: '0.0000151',
-        executedQty: `${grid.qty}`,
-        updateTime: 1791893804000,
-      }),
-    )
+    const { bot, deal, sent, closes, reclose } = makeBot((grid: any) => ({
+      clientOrderId: grid.newClientOrderId,
+      side: 'SELL',
+      status: 'FILLED',
+      price: '0.0000151',
+      executedQty: `${grid.qty}`,
+      updateTime: 1791893804000,
+    }))
     await bot.closeDeal(BOT_ID, DEAL_ID, { ...PROMOTED_TP })
     expect(sent).to.have.length(1)
     expect(deal.status).to.equal('closed')
@@ -453,7 +530,10 @@ describe('limit-only book refuses the close remainder sweep (spec 157)', () => {
 
     it('hands the remainder to the re-close, which cancels the resting take-profit first', async () => {
       const { reclose } = await drive([RESTING_TP])
-      expect(reclose).to.deep.equal([[BOT_ID, DEAL_ID, 72699924]])
+      // The refusal goes along: a stop loss may ask at market again (spec 470).
+      expect(reclose).to.deep.equal([
+        [BOT_ID, DEAL_ID, 72699924, 'Insufficient balance'],
+      ])
     })
 
     it('the closing take-profit itself resting does not count', async () => {

@@ -755,7 +755,7 @@ describe('trailing take profit close retry (spec 050)', () => {
         marker,
         'the close-rejection branch still exists',
       ).to.be.greaterThan(-1)
-      const branch = src.slice(marker, marker + 2000)
+      const branch = src.slice(marker, marker + 3000)
       expect(branch).to.contain('handleTrailingCloseRefusal')
       // 049s disarm must still be what happens when the retry declines.
       expect(branch).to.contain('disarmTrailing')

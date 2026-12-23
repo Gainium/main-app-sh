@@ -426,14 +426,14 @@ describe('a Hyperliquid close refused under its $10 minimum keeps the deal manag
     expect(bot.sent).to.have.length(1)
   })
 
-  it('§3.5 another venue refusing for value is unchanged', async () => {
+  it('§3.5 another venue refusing for value takes the ordinary stop-loss retry (spec 470)', async () => {
     const { bot, full } = buildBot({
       exchange: ExchangeEnum.binanceUsdm,
       shared: false,
     })
     await tick(bot)
     await clock.tickAsync(20_000)
-    expect(full.closeBySl).to.equal(true)
+    expect(full.closeBySl).to.equal(false)
     expect(bot.orderErrors).to.have.length(1)
     expect(bot.orderErrors[0].setError).to.equal(true)
     expect([...store.keys()].filter((k) => k.startsWith('hmv:'))).to.deep.equal(

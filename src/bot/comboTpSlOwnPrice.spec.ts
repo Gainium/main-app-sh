@@ -13,9 +13,10 @@ process.env.NODE_ENV = 'testing'
  *
  * Run: `npm test` (mocha) from core/.
  */
-import { describe, it, before } from 'mocha'
+import { describe, it, before, after } from 'mocha'
 import { expect } from 'chai'
 import { createRequire } from 'module'
+import RedisClient from '../db/redis'
 import { StatusEnum } from '../../types'
 
 const BOT_ID = '000000000000000000000b40'
@@ -254,6 +255,50 @@ describe('combo take profit / stop loss reads each deal its own price (spec 140)
       bot.checkDealsPriceExtremum()
       expect(bot.lowestHigh.get(LOW)).to.equal(0.0095)
       expect(bot.highestLow.get(LOW)).to.equal(0.0085)
+    })
+  })
+
+  describe('a refused combo stop loss is asked again (spec 470 §2.5)', () => {
+    const store = new Map<string, string>()
+    let previous: any
+    before(() => {
+      previous = (RedisClient as any).getInstance
+      ;(RedisClient as any).getInstance = async () => ({
+        get: async (k: string) => store.get(k) ?? null,
+        set: async (k: string, v: string) => void store.set(k, v),
+        del: async (k: string) => void store.delete(k),
+      })
+    })
+    after(() => {
+      ;(RedisClient as any).getInstance = previous
+    })
+
+    it('the refusal releases the deal, and it waits out the retry window', async () => {
+      const bot = buildBot({
+        pair: [HIGH],
+        deals: [twoDeals[0]],
+        prices: { [HIGH]: 0.27 },
+      })
+      const full = bot.getDeal(DEAL_HIGH)
+      full.closeBySl = true
+      full.notCheckSl = true
+      // Combo sends its stop loss with no close trigger.
+      await bot.releaseRefusedStopLoss(DEAL_HIGH, 'EOrder:Insufficient funds')
+      expect(full.closeBySl).to.equal(false)
+      expect(full.notCheckSl).to.equal(false)
+      await bot.unrealizedProfit()
+      expect(bot.closed, 'inside the window').to.deep.equal([])
+      store.clear()
+      await bot.unrealizedProfit()
+      expect(bot.closed).to.deep.equal([{ id: DEAL_HIGH, sl: true, tp: false }])
+    })
+
+    it('a refused manual close releases nothing', async () => {
+      const bot = buildBot({ pair: [HIGH], deals: [twoDeals[0]], prices: {} })
+      const full = bot.getDeal(DEAL_HIGH)
+      full.closeBySl = true
+      await bot.releaseRefusedStopLoss(DEAL_HIGH, 'refused', 'manual')
+      expect(full.closeBySl).to.equal(true)
     })
   })
 })

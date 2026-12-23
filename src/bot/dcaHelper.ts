@@ -840,6 +840,11 @@ export type FullDeal<Deal extends CleanDCADealsSchema> = {
   previousOrders: Grid[]
   closeBySl: boolean
   notCheckSl: boolean
+  /**
+   * Spec 470 §2.3. What a stop loss still had to sell when the venue refused
+   * it, and how much `tpHistory` held then. In memory only.
+   */
+  refusedRemainder?: { qty: number; sold: number; reason: string }
   closeByTp: boolean
 }
 
@@ -909,14 +914,15 @@ const tpCloseBackoff = new RetryBackoff({
 })
 
 /**
- * Spec 375. The stop loss's twin of `tpCloseBackoff`: a spot SHORT stop loss
- * whose market buy-back the venue refused for balance is released and asked
- * again on the same 1 → 15 min ladder, never once a tick and never only after
- * a worker restart.
+ * Specs 375 / 470. The stop loss's twin of `tpCloseBackoff`: a stop loss whose
+ * close the venue refused is released and asked again, 10 s after the first
+ * refusal and doubling to 15 min, never once a tick and never only after a
+ * worker restart. The first waits are short because a stop loss is losing
+ * money while it waits.
  */
 const slCloseBackoff = new RetryBackoff({
   namespace: 'slc',
-  minMs: 60 * 1000,
+  minMs: 10 * 1000,
   maxMs: 15 * 60 * 1000,
   memoryMs: 60 * 60 * 1000,
 })
@@ -1028,6 +1034,8 @@ const MAX_LOST_CLOSE_ORDERS = 5
  * before the bot cancels it and lets the stop loss fire again.
  */
 const STUCK_SL_CLOSE_CHECK_MS = 45_000
+/** Spec 470 §2.4. The longest wait between checks of an unconfirmed close. */
+const UNCONFIRMED_SL_CLOSE_MAX_CHECK_MS = 15 * 60 * 1000
 /** A run or close nothing has worked for this long is not resumed. */
 const EXECUTION_STALE_MS = 60 * 60 * 1000
 
@@ -2714,32 +2722,30 @@ function createDCABotHelper<
     }
 
     /**
-     * Spec 375. A spot SHORT's stop loss buys its coins back at market:
-     * `triggerStopLoss` sets `closeBySl` (or `notCheckSl` for a partial multi
-     * stop loss) and hands the close to `closeDealById`. Both flags live in
-     * memory only and `checkDealsStopLoss` skips a deal while either is set, so
-     * a buy-back the venue refused for balance left the deal open with no
-     * order and its stop loss off until a worker restart.
+     * Specs 375 / 470. A stop loss that fires sets `closeBySl` (and / or
+     * `notCheckSl`) and hands the close to `closeDealById`. Both flags live in
+     * memory only and the stop-loss check skips a deal while either is set, so
+     * a close the venue refused left the deal open with its stop loss off
+     * until a worker restart.
      *
      * Release them where the refusal is final, after recording it in
-     * `slCloseBackoff`, which `checkDealsStopLoss` asks before it fires again.
-     * The account's quote balance moves (other deals, the user), so the stop
-     * loss keeps being retried rather than the deal being closed on one
-     * reading. The first refusal of a run that the free quote cannot pay for
-     * tells the user how much is needed.
+     * `slCloseBackoff`, which the stop-loss checks ask before they fire again.
+     * The cause can clear at any time (coins locked by another deal's order, a
+     * rate limit, the account's balance), so the stop loss keeps being retried.
+     *
+     * Only for a close a stop-loss check started. Combo sends its stop loss
+     * and take profit with no trigger; both set the same flags.
      */
-    protected async releaseRefusedShortStopLoss(
+    protected async releaseRefusedStopLoss(
       dealId: string,
       reason: string,
       closeTrigger?: DCACloseTriggerEnum,
     ) {
       if (
-        (closeTrigger !== DCACloseTriggerEnum.sl &&
-          closeTrigger !== DCACloseTriggerEnum.trailing) ||
-        this.isLong ||
-        this.futures ||
-        this.combo ||
-        !this.isErrorNotEnoughBalance(reason)
+        closeTrigger !== DCACloseTriggerEnum.sl &&
+        closeTrigger !== DCACloseTriggerEnum.trailing &&
+        closeTrigger !== DCACloseTriggerEnum.indicator &&
+        !(this.combo && !closeTrigger)
       ) {
         return
       }
@@ -2751,24 +2757,20 @@ function createDCABotHelper<
       ) {
         return
       }
-      const state = await slCloseBackoff.record([this.botId, dealId], reason)
-      live.closeBySl = false
-      live.notCheckSl = false
-      // Spec 375 §1.5: persisted so the invariant sentinel can tell a stop
-      // loss that is waiting on its retry from one whose retry never ran.
-      const slRefusedAt = {
-        at: Date.now(),
-        next: state.until,
-        attempt: state.attempt,
-      }
-      live.deal.slRefusedAt = slRefusedAt
-      this.saveDeal(live, { slRefusedAt }, false)
+      const state = await this.rearmStopLossAfter(live, reason)
       this.handleLog(
-        `Deal ${dealId} stop loss buy-back refused (${reason}) — released closeBySl; next attempt after ${new Date(
+        `Deal ${dealId} stop loss close refused (${reason}) — released closeBySl; next attempt after ${new Date(
           state.until,
         ).toISOString()} (attempt ${state.attempt})`,
       )
-      if (state.attempt !== 1) {
+      // The rest is about a spot SHORT the free quote cannot buy back.
+      if (
+        state.attempt !== 1 ||
+        this.isLong ||
+        this.futures ||
+        this.combo ||
+        !this.isErrorNotEnoughBalance(reason)
+      ) {
         return
       }
       const { symbol, initialBalances, currentBalances } = live.deal
@@ -2792,6 +2794,164 @@ function createDCABotHelper<
           }),
         )
       }
+    }
+
+    /**
+     * Release the stop-loss flags behind `slCloseBackoff`. The marker lets the
+     * invariant sentinel tell a stop loss waiting on its retry from one whose
+     * retry never ran (spec 375 §1.5); combo deals do not carry it.
+     */
+    private async rearmStopLossAfter(
+      live: FullDeal<ExcludeDoc<Deal>>,
+      reason: string,
+    ) {
+      const state = await slCloseBackoff.record(
+        [this.botId, `${live.deal._id}`],
+        reason,
+      )
+      live.closeBySl = false
+      live.notCheckSl = false
+      if (!this.combo) {
+        const slRefusedAt = {
+          at: Date.now(),
+          next: state.until,
+          attempt: state.attempt,
+        }
+        live.deal.slRefusedAt = slRefusedAt
+        this.saveDeal(live, { slRefusedAt }, false)
+      }
+      return state
+    }
+
+    /** Spec 470. Is this deal's refused stop loss still waiting its turn? */
+    protected async stopLossRetryWaiting(dealId: string): Promise<boolean> {
+      return (await slCloseBackoff.check([this.botId, dealId])).suppressed
+    }
+
+    /**
+     * Spec 470 §2.4. The answer to a stop loss's market close was lost and the
+     * venue could not say yet whether it has the order. Sending another could
+     * sell twice, so ask again, and re-arm the stop loss only once the venue
+     * says the order does not exist. An order it does have is the close.
+     */
+    protected armUnconfirmedStopLossCheck(
+      dealId: string,
+      orderId: string,
+      closeTrigger?: DCACloseTriggerEnum,
+      attempt = 0,
+    ) {
+      this.setCloseTimer(
+        dealId,
+        Math.min(
+          STUCK_SL_CLOSE_CHECK_MS * 2 ** attempt,
+          UNCONFIRMED_SL_CLOSE_MAX_CHECK_MS,
+        ),
+        () =>
+          this.checkUnconfirmedStopLossClose(
+            dealId,
+            orderId,
+            closeTrigger,
+            attempt,
+          ).catch((e) => {
+            this.handleWarn(
+              `Deal ${dealId} cannot check stop loss close ${orderId}: ${
+                (e as Error)?.message ?? e
+              }`,
+            )
+            this.armUnconfirmedStopLossCheck(
+              dealId,
+              orderId,
+              closeTrigger,
+              attempt + 1,
+            )
+          }),
+      )
+    }
+
+    protected async checkUnconfirmedStopLossClose(
+      dealId: string,
+      orderId: string,
+      closeTrigger?: DCACloseTriggerEnum,
+      attempt = 0,
+    ) {
+      const live = this.getDeal(dealId)
+      if (
+        !live ||
+        live.deal.status !== DCADealStatusEnum.open ||
+        (!live.closeBySl && !live.notCheckSl)
+      ) {
+        return
+      }
+      const isUnconfirmed = () => {
+        const o = this.getOrderFromMap(orderId)
+        return o?.status === 'NEW' && `${o.orderId}` === '-1'
+      }
+      if (!isUnconfirmed()) {
+        // Answered meanwhile (the stream or the reconcile path).
+        return
+      }
+      const settled = await this._handleUnknownOrder(
+        orderId,
+        live.deal.symbol.symbol,
+        true,
+      )
+      if (isUnconfirmed()) {
+        this.armUnconfirmedStopLossCheck(
+          dealId,
+          orderId,
+          closeTrigger,
+          attempt + 1,
+        )
+        return
+      }
+      if (
+        !this.getOrderFromMap(orderId) &&
+        (!settled || this.isUnfilledDeadOrder(settled))
+      ) {
+        await this.releaseRefusedStopLoss(
+          dealId,
+          `close ${orderId} never reached the exchange`,
+          closeTrigger,
+        )
+      }
+    }
+
+    private soldInTpHistory(deal: ExcludeDoc<Deal>) {
+      return (deal.tpHistory ?? []).reduce((acc, h) => acc + (+h.qty || 0), 0)
+    }
+
+    /**
+     * Spec 470 §2.3. The retried stop loss was sized as "nothing to close"
+     * while the refused remainder is still held (spec `157` §1.3: the sizing
+     * and the ledger can disagree). Closing the deal then would leave those
+     * coins unsold, so sell the remainder instead. Returns whether it did.
+     */
+    private closeRefusedRemainder(live: FullDeal<ExcludeDoc<Deal>>): boolean {
+      const refused = live.refusedRemainder
+      if (!refused) {
+        return false
+      }
+      const left =
+        refused.qty - (this.soldInTpHistory(live.deal) - refused.sold)
+      if (!(left > 0)) {
+        return false
+      }
+      // Not awaited: it queues behind this close on the per-deal mutex.
+      void this.closeRemainderByLimit(
+        this.botId,
+        `${live.deal._id}`,
+        left,
+        refused.reason,
+      )
+      return true
+    }
+
+    /** An order that ended without filling anything. */
+    private isUnfilledDeadOrder(order: Order) {
+      return (
+        (order.status === 'CANCELED' || order.status === 'EXPIRED') &&
+        !(+order.executedQty > 0)
+      )
     }
 
     /**
@@ -6030,7 +6190,14 @@ function createDCABotHelper<
               // Not awaited: it shares the per-deal mutex with a close request
               // that may still be running (the one whose cancel promoted this
               // take-profit), so it queues behind it.
-              this.closeRemainderByLimit(this.botId, dealId, sweep.qty)
+              // Spec 470 §2.3: a stop loss does not wait on a resting limit
+              // where the venue still takes market orders.
+              this.closeRemainderByLimit(
+                this.botId,
+                dealId,
+                sweep.qty,
+                isLimitOnlyReason(refusal) ? undefined : refusal,
+              )
               return
             }
             // Spec `369` §1.1.1. A spot SHORT's sweep is a market BUY, paid in
@@ -7176,7 +7343,13 @@ function createDCABotHelper<
       mutex,
       (botId: string, dealId: string) => `${botId}${dealId ?? 'closeById'}`,
     )
-    async closeRemainderByLimit(_botId: string, dealId: string, qty: number) {
+    async closeRemainderByLimit(
+      _botId: string,
+      dealId: string,
+      qty: number,
+      /** Why the market sweep was refused, when a stop loss may ask again. */
+      marketRefusal?: string,
+    ) {
       const _id = this.startMethod('closeRemainderByLimit')
       const findDeal = this.getDeal(dealId)
       const symbol = findDeal?.deal.symbol?.symbol
@@ -7283,6 +7456,20 @@ function createDCABotHelper<
         }
         // Same recovery a refused close gets in `closeDealById`.
         await this.restoreOrReportRefusedClose(dealId, ed.pair, result)
+      }
+      const stopLossReason =
+        typeof result === 'string' ? result : marketRefusal
+      if (stopLossReason) {
+        findDeal.refusedRemainder = {
+          qty: toSell,
+          sold: this.soldInTpHistory(findDeal.deal),
+          reason: stopLossReason,
+        }
+        await this.releaseRefusedStopLoss(
+          dealId,
+          stopLossReason,
+          findDeal.deal.closeTrigger,
+        )
       }
       this.endMethod(_id)
     }
@@ -12393,6 +12580,10 @@ function createDCABotHelper<
                 await closeBuy()
               }
               this.handleDebug(`Tp order qty less than 0 ${tpOrder.qty}`)
+              if (this.closeRefusedRemainder(findDeal)) {
+                this.endMethod(_id)
+                return
+              }
               return await this.closeDeal(this.botId, dealId)
             }
             if (this.combo && count === this.slippageRetry) {
@@ -12913,8 +13104,20 @@ function createDCABotHelper<
                         `${result}`,
                         closeTrigger,
                       )
+                      // Spec 470 §2.2: a trailing STOP LOSS keeps its level.
+                      // It is retried, and a disarmed one would arm again
+                      // from the current price, further away.
+                      const keepsTrailingSl =
+                        !minValueRefusal &&
+                        !heldAgainstSide &&
+                        this.trailingCloseStage(
+                          findDeal.deal,
+                          closeTrigger,
+                        ) === 'sl'
                       const trailingDisarmed =
-                        !retrying && !!findDeal?.deal.trailingMode
+                        !retrying &&
+                        !keepsTrailingSl &&
+                        !!findDeal?.deal.trailingMode
                       if (trailingDisarmed) {
                         await this.disarmTrailing(findDeal)
                       }
@@ -12984,24 +13187,52 @@ function createDCABotHelper<
                           `${result}`,
                           closeTrigger,
                         )
-                        await this.releaseRefusedShortStopLoss(
-                          dealId,
-                          `${result}`,
-                          closeTrigger,
-                        )
                         if (minValueRefusal) {
                           await this.releaseMinValueRefusedClose(
                             dealId,
                             `${result}`,
                             trailingDisarmed,
                           )
+                        } else if (!heldAgainstSide) {
+                          // Held against: the account's net position is on
+                          // the other side, only the user can settle that.
+                          await this.releaseRefusedStopLoss(
+                            dealId,
+                            `${result}`,
+                            closeTrigger,
+                          )
                         }
                       }
                     }
                   } else {
+                    // Spec 470 §2.4: the answer was lost and the venue then
+                    // said it has no such order. Nothing was accepted.
+                    const neverPlaced =
+                      sendOptions.type === OrderTypeEnum.market &&
+                      this.isUnfilledDeadOrder(result)
+                    if (neverPlaced) {
+                      await this.releaseRefusedStopLoss(
+                        dealId,
+                        `close ${result.clientOrderId} was not placed`,
+                        closeTrigger,
+                      )
+                    } else if (
+                      sendOptions.type === OrderTypeEnum.market &&
+                      result.status === 'NEW' &&
+                      `${result.orderId}` === '-1' &&
+                      (this.getDeal(dealId)?.closeBySl ||
+                        this.getDeal(dealId)?.notCheckSl)
+                    ) {
+                      this.armUnconfirmedStopLossCheck(
+                        dealId,
+                        result.clientOrderId,
+                        closeTrigger,
+                      )
+                    }
                     // Spec 375 §1.5: the venue took the stop-loss close, so
                     // no refused retry is pending any more.
                     if (
+                      !neverPlaced &&
                       (closeTrigger === DCACloseTriggerEnum.sl ||
                         closeTrigger === DCACloseTriggerEnum.trailing) &&
                       this.getDeal(dealId)?.deal.slRefusedAt
@@ -13115,6 +13346,10 @@ function createDCABotHelper<
           } else {
             if (fastClose) {
               await closeBuy()
+            }
+            if (this.closeRefusedRemainder(findDeal)) {
+              this.endMethod(_id)
+              return
             }
             this.handleDebug(`No tp order. Close without order`)
             this.carrySkippedShortClose(findDeal)
@@ -35662,18 +35897,9 @@ function createDCABotHelper<
       reason: string,
     ) {
       const dealId = `${live.deal._id}`
-      // Same back-off and marker as a refused stop loss (spec 375).
-      const state = await slCloseBackoff.record([this.botId, dealId], reason)
       this.endCloseExecution(dealId)
-      live.closeBySl = false
-      live.notCheckSl = false
-      const slRefusedAt = {
-        at: Date.now(),
-        next: state.until,
-        attempt: state.attempt,
-      }
-      live.deal.slRefusedAt = slRefusedAt
-      this.saveDeal(live, { slRefusedAt }, false)
+      // Same back-off and marker as a refused stop loss (spec 375).
+      const state = await this.rearmStopLossAfter(live, reason)
       this.handleLog(
         `Deal ${dealId} stop loss close ${id} did not fill, cancelled it and released closeBySl (${reason}); next attempt after ${new Date(
           state.until,
@@ -39803,7 +40029,7 @@ function createDCABotHelper<
         // opens if the price is still past the level.
         if (
           close &&
-          ((await slCloseBackoff.check([this.botId, `${dealId}`])).suppressed ||
+          ((await this.stopLossRetryWaiting(`${dealId}`)) ||
             (await minValueCloseBackoff.check([this.botId, `${dealId}`]))
               .suppressed)
         ) {
@@ -40067,7 +40293,8 @@ function createDCABotHelper<
         const close =
           (this.isLong && (last >= max || last <= min)) ||
           (!this.isLong && (last <= max || last >= min))
-        if (close) {
+        // Spec 470: a refused close waits out its retry window.
+        if (close && !(await this.stopLossRetryWaiting(`${dealId}`))) {
           const send = () => {
             this.handleLog(
               `Close deal by indicator unpnl required min: ${min}, required max: ${max}, current price: ${last}`,

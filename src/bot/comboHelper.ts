@@ -10882,6 +10882,10 @@ function createComboBotHelper<
           await this.disarmComboTrail(d)
         }
         const close = slTrigger || tpTrigger
+        // Spec 470: a refused close waits out its retry window.
+        if (close && (await this.stopLossRetryWaiting(`${d.deal._id}`))) {
+          continue
+        }
         if (!isNaN(sl) && isFinite(sl) && useSl && slTrigger && !d.closeBySl) {
           this.handleLog(
             `Deal: ${deal} closing by stop loss. SL set: ${sl}, SL last : ${price}`,

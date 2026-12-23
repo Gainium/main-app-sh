@@ -1,7 +1,8 @@
 process.env.NODE_ENV = 'testing'
 
 /**
- * Regression tests for spec `375.spot-short-stop-loss-buyback-refused-latched`.
+ * Regression tests for specs `375.spot-short-stop-loss-buyback-refused-latched`
+ * and `470.refused-stop-loss-is-retried`.
  *
  * A spot SHORT's stop loss buys its coins back at market: `checkDealsStopLoss`
  * sees the level, `triggerStopLoss` sets `closeBySl` and calls
@@ -35,6 +36,8 @@ const SL_LEVEL = 100
 const PRICE = 101
 const REFUSAL = 'Account has insufficient balance for requested action.'
 const MIN = 60 * 1000
+/** Spec 470 §2.1: the first wait of the stop-loss retry ladder. */
+const FIRST_WAIT = 10 * 1000
 
 const store = new Map<string, { v: string; exp: number }>()
 let previousGetInstance: any
@@ -82,7 +85,11 @@ class FakeBase {
 
 let Dca: any
 
-type Answer = 'refuse' | 'accept'
+/**
+ * `neverPlaced` / `unconfirmed`: the answer was lost. `sendOrderToExchange`
+ * hands back the order it settled as CANCELED, or the held `'-1'` row.
+ */
+type Answer = 'refuse' | 'accept' | 'neverPlaced' | 'unconfirmed'
 
 const buildBot = (
   opts: {
@@ -100,6 +107,10 @@ const buildBot = (
     slCondition?: string
     /** A fixed stop-loss price (`useFixedSLPrices` + `fixedSlPrice`). */
     fixedSl?: number
+    /** The venue's refusal (default: not enough balance). */
+    reason?: string
+    /** The level is a trailing stop loss. */
+    trailingSl?: boolean
   } = {},
 ) => {
   const deal: any = {
@@ -113,6 +124,9 @@ const buildBot = (
     initialBalances: { base: 10, quote: 0 },
     currentBalances: { base: 8, quote: 190 },
     ...(opts.movedSl ? { moveSlActivated: true, moveSlArmed: false } : {}),
+    ...(opts.trailingSl
+      ? { trailingMode: 'tsl', trailingLevel: SL_LEVEL, bestPrice: 110 }
+      : {}),
   }
   const full: any = {
     deal,
@@ -178,7 +192,10 @@ const buildBot = (
             ]
           : [],
         useMultiTp: false,
-        ...(opts.movedSl ? { moveSL: true, slPerc: '1', moveSLValue: '1' } : {}),
+        ...(opts.trailingSl ? { trailingSl: true } : {}),
+        ...(opts.movedSl
+          ? { moveSL: true, slPerc: '1', moveSLValue: '1' }
+          : {}),
         // The bot-level view (no deal) still carries the pre-move stop loss.
         ...(opts.movedSl && !deal ? { slPerc: opts.botSlPerc } : {}),
       }
@@ -236,13 +253,48 @@ const buildBot = (
     async sendGridToExchange(grid: any, additional: any) {
       this.sent.push({ ...grid, orderType: additional.type })
       if (this.answer === 'refuse') {
-        return REFUSAL
+        return opts.reason ?? REFUSAL
+      }
+      if (this.answer === 'neverPlaced') {
+        return {
+          clientOrderId: grid.newClientOrderId,
+          orderId: '-1',
+          status: 'CANCELED',
+          type: 'MARKET',
+          executedQty: '0',
+        }
+      }
+      if (this.answer === 'unconfirmed') {
+        this.held = {
+          clientOrderId: grid.newClientOrderId,
+          orderId: '-1',
+          status: 'NEW',
+          type: 'MARKET',
+          symbol: PAIR,
+          dealId: DEAL_ID,
+          executedQty: '0',
+        }
+        return this.held
       }
       return {
         clientOrderId: grid.newClientOrderId,
         status: 'NEW',
         type: 'MARKET',
       }
+    }
+    held: any
+    /** Unknown-fate order: undefined = no answer, else whether it exists. */
+    venueHas: boolean | undefined
+    getOrderFromMap(id: string) {
+      return this.held?.clientOrderId === id ? this.held : undefined
+    }
+    async _handleUnknownOrder() {
+      if (this.venueHas === true) {
+        this.held = { ...this.held, orderId: '77' }
+      } else if (this.venueHas === false) {
+        this.held = undefined
+      }
+      return this.held
     }
     async sharedPositionCloseRefusal() {
       return null
@@ -273,7 +325,7 @@ const buildBot = (
   return { bot, full, warnings }
 }
 
-describe('a refused spot SHORT stop-loss buy-back is retried without a restart (spec 375)', () => {
+describe('a refused stop loss is retried without a restart (specs 375, 470)', () => {
   let clock: sinon.SinonFakeTimers
 
   before(function () {
@@ -318,7 +370,7 @@ describe('a refused spot SHORT stop-loss buy-back is retried without a restart (
   it('§4.2 ticks inside the retry window send nothing', async () => {
     const { bot } = buildBot()
     await tick(bot)
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < 5; i++) {
       await tick(bot)
     }
     expect(bot.sent).to.have.length(1)
@@ -344,8 +396,8 @@ describe('a refused spot SHORT stop-loss buy-back is retried without a restart (
       await tick(bot)
       await clock.tickAsync(9_500)
     }
-    // 1 → 2 → 4 → 8 → 15 → 15 … minutes: about 12 sends in 2 h.
-    expect(bot.sent.length).to.be.within(10, 13)
+    // 10 s doubling to 15 min: about 14 sends in 2 h.
+    expect(bot.sent.length).to.be.within(12, 16)
   })
 
   it('§4.4 one warning per run when the free quote cannot pay for the buy-back', async () => {
@@ -378,15 +430,97 @@ describe('a refused spot SHORT stop-loss buy-back is retried without a restart (
     expect(bot.sent).to.have.length(2)
   })
 
-  it('§4.6 a LONG stop loss is unchanged', async () => {
+  it('spec 470 §2.1 a refused LONG stop loss is released and fires again, no restart', async () => {
     const { bot, full, warnings } = buildBot({ long: true })
     await tick(bot)
     expect(bot.sent).to.have.length(1)
-    expect(full.closeBySl).to.equal(true)
-    expect([...store.keys()].filter((k) => k.startsWith('slc:'))).to.deep.equal(
-      [],
-    )
+    expect(full.closeBySl).to.equal(false)
+    expect(full.deal.slRefusedAt.attempt).to.equal(1)
+    // The buy-back warning is about a short's missing quote.
     expect(warnings).to.deep.equal([])
+    await clock.tickAsync(FIRST_WAIT)
+    bot.answer = 'accept'
+    await tick(bot)
+    expect(bot.sent).to.have.length(2)
+    expect(bot.sent[1].side).to.equal('SELL')
+    expect(full.deal.slRefusedAt).to.equal(undefined)
+  })
+
+  it('spec 470 §2.1 any other refusal is retried too, on the same ladder', async () => {
+    const { bot, full } = buildBot({
+      long: true,
+      reason: 'EOrder:Rate limit exceeded',
+    })
+    await tick(bot)
+    expect(full.closeBySl).to.equal(false)
+    await clock.tickAsync(FIRST_WAIT)
+    await tick(bot)
+    expect(bot.sent).to.have.length(2)
+  })
+
+  it('spec 470 §2.2 a refused trailing stop keeps its level', async () => {
+    const { bot, full } = buildBot({ long: true, trailingSl: true })
+    await tick(bot)
+    expect(full.closeBySl).to.equal(false)
+    expect(full.deal.trailingMode).to.equal('tsl')
+    expect(full.deal.trailingLevel).to.equal(SL_LEVEL)
+  })
+
+  it('spec 470 §2.3 a retry with nothing to size does not close the deal over unsold coins', async () => {
+    const { bot, full } = buildBot({ long: true })
+    full.refusedRemainder = { qty: 1, sold: 0, reason: REFUSAL }
+    const remainder: any[] = []
+    const closes: any[] = []
+    bot.prepareComboCloseAfterSweep = async () => undefined
+    bot.closeRemainderByLimit = (...args: any[]) => void remainder.push(args)
+    bot.closeDeal = async (...args: any[]) => void closes.push(args)
+    await tick(bot)
+    expect(closes).to.deep.equal([])
+    expect(remainder).to.have.length(1)
+  })
+
+  it('spec 470 §2.4 a close the venue never received is sent again', async () => {
+    const { bot, full } = buildBot({ long: true })
+    bot.answer = 'neverPlaced'
+    await tick(bot)
+    expect(full.closeBySl).to.equal(false)
+    await clock.tickAsync(FIRST_WAIT)
+    bot.answer = 'accept'
+    await tick(bot)
+    expect(bot.sent).to.have.length(2)
+  })
+
+  it('spec 470 §2.4 a close whose fate is unknown is not sent again until the venue answers', async () => {
+    const { bot, full } = buildBot({ long: true })
+    bot.answer = 'unconfirmed'
+    bot.venueHas = undefined
+    await tick(bot)
+    for (let i = 0; i < 12; i++) {
+      await clock.tickAsync(MIN)
+      await tick(bot)
+    }
+    expect(bot.sent).to.have.length(1)
+    expect(full.closeBySl).to.equal(true)
+    // Now the venue says it never had it.
+    bot.venueHas = false
+    await clock.tickAsync(16 * MIN)
+    expect(full.closeBySl).to.equal(false)
+    await clock.tickAsync(FIRST_WAIT)
+    await tick(bot)
+    expect(bot.sent.length).to.be.greaterThan(1)
+  })
+
+  it('spec 470 §2.4 a close the venue turns out to hold is never sent twice', async () => {
+    const { bot, full } = buildBot({ long: true })
+    bot.answer = 'unconfirmed'
+    bot.venueHas = true
+    await tick(bot)
+    for (let i = 0; i < 12; i++) {
+      await clock.tickAsync(MIN)
+      await tick(bot)
+    }
+    expect(bot.sent).to.have.length(1)
+    expect(full.closeBySl).to.equal(true)
   })
 
   const markerSaves = (bot: any) =>
@@ -400,7 +534,9 @@ describe('a refused spot SHORT stop-loss buy-back is retried without a restart (
     expect(saves).to.have.length(1)
     expect(saves[0].slRefusedAt.attempt).to.equal(1)
     expect(saves[0].slRefusedAt.at).to.be.at.least(t0)
-    expect(saves[0].slRefusedAt.next).to.equal(saves[0].slRefusedAt.at + MIN)
+    expect(saves[0].slRefusedAt.next).to.equal(
+      saves[0].slRefusedAt.at + FIRST_WAIT,
+    )
     expect(full.deal.slRefusedAt).to.deep.equal(saves[0].slRefusedAt)
   })
 
@@ -431,20 +567,16 @@ describe('a refused spot SHORT stop-loss buy-back is retried without a restart (
     expect(full.deal.slRefusedAt).to.equal(undefined)
   })
 
-  it('§4.7 a LONG stop loss never writes slRefusedAt', async () => {
-    const { bot } = buildBot({ long: true })
-    await tick(bot)
-    expect(markerSaves(bot)).to.deep.equal([])
-  })
-
-  it('§4.6 a futures SHORT stop loss is unchanged', async () => {
-    const { bot, full } = buildBot({ futures: true })
-    await tick(bot)
-    expect(bot.sent).to.have.length(1)
-    expect(full.closeBySl).to.equal(true)
-    expect([...store.keys()].filter((k) => k.startsWith('slc:'))).to.deep.equal(
-      [],
-    )
+  it('spec 470 §2.1 a refused futures stop loss is released and fires again', async () => {
+    for (const long of [true, false]) {
+      const { bot, full } = buildBot({ long, futures: true })
+      await tick(bot)
+      expect(full.closeBySl).to.equal(false)
+      await clock.tickAsync(FIRST_WAIT)
+      await tick(bot)
+      expect(bot.sent).to.have.length(2)
+      store.clear()
+    }
   })
 })
 
@@ -573,7 +705,11 @@ describe('a refused stop loss that moveSL moved into profit (spec 397)', () => {
   })
 
   it('§2.1 a deal already stuck that way (marker set, disarmed, price past) waits for the original stop loss', async () => {
-    const { bot, full } = buildBot({ movedSl: true, botSlPerc: '-10', avg: AVG })
+    const { bot, full } = buildBot({
+      movedSl: true,
+      botSlPerc: '-10',
+      avg: AVG,
+    })
     // As the worker reloads it: refused long ago, moveSlArmed false, past.
     full.deal.slRefusedAt = { at: 1, next: 2, attempt: 3 }
     bot.price = AVG * 1.068
