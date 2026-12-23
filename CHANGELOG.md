@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.159.22] - 2026-12-23
+
+### Fixed
+
+- Column filters on the hedge bot deal lists are now always combined with the list's own scope
+
 ## [1.159.21] - 2026-12-23
 
 ### Fixed
