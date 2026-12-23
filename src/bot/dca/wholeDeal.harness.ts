@@ -45,6 +45,11 @@ export type Event =
       repeats?: number
       /** Repeats whose entry was lost since: they are in the counts only. */
       lost?: number
+      /**
+       * The saved deal, but not its Redis copy, has the balances of before
+       * this many of the last additions.
+       */
+      stale?: number
     }
   /** the user stops the bot, leaving the deal, and starts it again */
   | { do: 'stopStart'; down: number; move?: 'entry' | 'profit' }
@@ -69,6 +74,8 @@ export type DealCase = {
   count: number
   step: number
   tp: number
+  /** spot: the profit is taken in the coin */
+  coinProfit?: boolean
   /** take-profit ladder shares in percent; empty for a single target */
   targets: number[]
   sl: number
@@ -113,7 +120,7 @@ const botSettings = (c: DealCase, long: boolean) => ({
   dealCloseCondition: 'tp',
   dealCloseConditionSL: 'tp',
   closeDealType: 'closeByMarket',
-  profitCurrency: 'quote',
+  profitCurrency: c.coinProfit ? 'base' : 'quote',
   maxNumberOfOpenDeals: '1',
   indicators: [],
   indicatorGroups: [],
@@ -336,9 +343,23 @@ export class Play {
     saved?.set('deals', JSON.stringify(deals))
   }
 
+  /** Takes the last additions out of the saved balances. */
+  private staleBalances(leg: Leg, additions: number) {
+    const deal = leg.dealRow!
+    const last = leg.rows
+      .filter((o) => o.addFundsId && o.status === 'FILLED')
+      .slice(-additions)
+    for (const o of last) {
+      const qty = +o.executedQty * (o.side === 'BUY' ? 1 : -1)
+      const { base, quote } = deal.currentBalances
+      deal.currentBalances = { base: base - qty, quote: quote + qty * +o.price }
+    }
+  }
+
   /** What a restart that no fill came with must leave as it was. */
   private books(leg: Leg) {
     const { funds, levels, usage, size, positionEntries } = leg.dealRow!
+    const { initialBalances: initial, currentBalances: current } = leg.dealRow!
     const near = (n: number) => +(+n).toFixed(6)
     return {
       filled: `${leg.venueOrders.map((o) => o.executed)}`,
@@ -349,6 +370,7 @@ export class Play {
       maxUsage: `${near(usage.max.base)}/${near(usage.max.quote)}`,
       usage: `${near(usage.current.base)}/${near(usage.current.quote)}`,
       size: `${near(size)}`,
+      moved: `${near(current.base - initial.base)}/${near(current.quote - initial.quote)}`,
       positionEntries: `${positionEntries ?? 1}`,
       resting: [...leg.resting('entry'), ...leg.resting('close')]
         .map((o) => `${o.side} ${near(o.origQty)}@${near(o.price)}`)
@@ -394,6 +416,7 @@ export class Play {
         }
         await this.restart(leg, e.down, () => {
           if (e.repeats !== undefined) this.ageBooks(leg, e.repeats, e.lost)
+          if (e.stale) this.staleBalances(leg, e.stale)
         })
         break
       }
@@ -677,8 +700,10 @@ export class Play {
     const bought = leg.venueOrders
       .filter((o) => o.side === leg.entrySide)
       .reduce((a, o) => a.plus(o.executed), new Big(0))
+    // Profit taken in the coin stays unsold, or is bought on top.
+    const inCoin = this.c.coinProfit ? (this.c.tp * 2) / 100 : 0
     const loose = bought
-      .times(this.c.futures ? 0 : this.c.fee * 2)
+      .times(this.c.futures ? 0 : this.c.fee * 2 + inCoin)
       .plus(m.step * (2 + this.c.targets.length))
     // a spot buyer pays the fee in the coin, so a short buys back a bit more
     const feeIn = !this.c.futures && !leg.long

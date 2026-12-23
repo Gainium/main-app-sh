@@ -465,6 +465,61 @@ describe('DCA whole deals: added funds over restarts', () => {
       })
     }
   }
+
+  // §4.3: the older engine's bookings overlapped, and the balances it saved
+  // last could lack additions. The deal is then closed by hand, which has to
+  // close all of it.
+  const moved = (long: boolean): Event[] => [
+    add(0.5),
+    { do: 'drift', perc: long ? -0.8 : 0.8 },
+    add(1),
+  ]
+  const stale = { repeats: 13, stale: 1 }
+  const balances: [string, Event[]][] = [
+    ['control, balances complete', [restart(false, { repeats: 13 })]],
+    ['stale balances, start from Mongo', [restart(false, stale)]],
+    ['stale balances, start from Redis', [restart(true, stale)]],
+    [
+      'stale balances, start from Redis, then from Mongo',
+      [restart(true, stale), restart(false)],
+    ],
+  ]
+  for (const futures of [true, false]) {
+    for (const long of [true, false]) {
+      for (const [name, events] of balances) {
+        it(`${futures ? 'futures' : 'spot'} ${long ? 'long' : 'short'}: ${name}`, async function () {
+          this.timeout(0)
+          await expectFine({
+            ...base,
+            futures,
+            long,
+            count: 0,
+            events: [...moved(long), ...events],
+          })
+        })
+      }
+    }
+  }
+  for (const long of [true, false]) {
+    it(`spot ${long ? 'long' : 'short'} with profit in the coin, part sold: balances rebuilt`, async function () {
+      this.timeout(0)
+      await expectFine({
+        ...base,
+        long,
+        count: 0,
+        targets: [50, 50],
+        coinProfit: true,
+        events: [
+          ...moved(long),
+          { do: 'profit', share: 1 },
+          // the size on the deal is that of before the sale until the next fill
+          add(0.5),
+          restart(false, stale),
+          restart(false),
+        ],
+      })
+    })
+  }
 })
 
 describe('DCA whole deals: generated', () => {

@@ -110,6 +110,7 @@ const ledgerOf = (rows: any[]) =>
 
 const makeBot = (opts: {
   book: any[]
+  deal?: Record<string, unknown>
   ledger: { base: number; quote: number }
 }) => {
   const deal: any = {
@@ -131,6 +132,7 @@ const makeBot = (opts: {
     settings: { avgPrice: 53000 },
     usage: {},
     createTime: 1,
+    ...opts.deal,
   }
   const book = opts.book.map((o) => ({ ...o }))
   const warnings: string[] = []
@@ -345,6 +347,128 @@ describe('spec 367: a FILLED DCA order the ledger lacks is booked on load', () =
     await bot.drain()
     expect(bot.live().currentBalances).to.deep.equal(ledger)
     expect(warnings.filter((m) => m.includes(DEAL_ID))).to.have.length(1)
+  })
+
+  describe('spec 589 §4: with repeats of added funds taken out at the same start', () => {
+    const add = (id: string, qty: string, price: string, time: number) =>
+      row(`D-ROA-${id}`, 'dealRegular', qty, price, time, { addFundsId: id })
+    const ADD = add('589', '0.0005', '53500.5', 2500)
+    const entry = (o: any) => ({ qty: +o.executedQty, price: +o.price })
+    const sum = (rows: any[]) => ({
+      base: rows.reduce((a, o) => a - +o.executedQty, 0),
+      quote: rows.reduce((a, o) => a + +o.executedQty * +o.price, 0),
+    })
+    const movedBy = ({ currentBalances: c, initialBalances: i }: any) => ({
+      base: c.base - i.base,
+      quote: c.quote - i.quote,
+    })
+    const expectMoved = (bot: any, rows: any[]) => {
+      const got = movedBy(bot.live())
+      expect(got.base).to.be.closeTo(sum(rows).base, 1e-12)
+      expect(got.quote).to.be.closeTo(sum(rows).quote, 1e-6)
+    }
+
+    it('§4.4 a DCA order that was never booked is still booked, once', async () => {
+      const rows = [BO, SO_1, ADD, SO_2]
+      const { bot, logs } = makeBot({
+        book: rows,
+        ledger: ledgerOf([BO, ADD, SO_2]),
+        deal: {
+          funds: [entry(ADD), entry(ADD), entry(ADD)],
+          levels: { complete: 5, all: 7 },
+        },
+      })
+      await bot.load()
+      await bot.drain()
+      expect(
+        logs.some((m) => /never booked/.test(m) && m.includes('D-RO-367a')),
+      ).to.equal(true)
+      expectMoved(bot, rows)
+      const avg =
+        rows.reduce((a, o) => a + +o.executedQty * +o.price, 0) /
+        rows.reduce((a, o) => a + +o.executedQty, 0)
+      expect(bot.live().avgPrice).to.be.closeTo(avg, 1e-6)
+      expect(bot.live().levels.complete).to.equal(4)
+      expect(bot.live().funds).to.deep.equal([{ ...entry(ADD), id: '589' }])
+    })
+
+    it('§4.6 one log line has every old value', async () => {
+      const deal = {
+        funds: [entry(ADD), entry(ADD)],
+        levels: { complete: 4, all: 6 },
+        usage: { relative: 0.25 },
+        size: 0.0012,
+        cost: 63,
+        value: 64,
+      }
+      const ledger = ledgerOf([BO])
+      const { bot, logs } = makeBot({
+        book: [BO, ADD],
+        ledger,
+        deal: structuredClone(deal),
+      })
+      await bot.load()
+      const line = logs.find((m) => m.includes('booked again, taken out'))!
+      const old = JSON.parse(line.split('Before ')[1].split(', now ')[0])
+      expect(old).to.deep.equal({
+        ...deal,
+        initialBalances: INITIAL,
+        currentBalances: ledger,
+      })
+      await bot.drain()
+      expectMoved(bot, [BO, ADD])
+      const first = structuredClone(bot.live())
+      const lines = logs.length
+      bot.loadingComplete = false
+      await bot.load()
+      await bot.drain()
+      expect(bot.live()).to.deep.equal(first)
+      expect(logs).to.have.length(lines)
+    })
+
+    it('§4.5 entries that match no order: the balances stay, and the log says so', async () => {
+      const ledger = ledgerOf([BO])
+      const { bot, logs } = makeBot({
+        book: [BO, ADD],
+        ledger,
+        deal: {
+          funds: [entry(ADD), entry(ADD), { qty: 0.002, price: 41000 }],
+          levels: { complete: 4, all: 7 },
+        },
+      })
+      await bot.load()
+      await bot.drain()
+      expect(bot.live().funds).to.have.length(2)
+      expect(bot.live().currentBalances).to.deep.equal(ledger)
+      expect(logs.some((m) => m.includes('balances not rebuilt'))).to.equal(
+        true,
+      )
+    })
+
+    it('§4.3 a merged deal keeps the entry of the deals it was made of', async () => {
+      const BO_2 = row('D-BO-589', 'dealStart', '0.00031', '52900.5', 1100)
+      const price = 52600.25
+      // Its base order is all of theirs, at the price of the merge.
+      const merged = [
+        { executedQty: +BO.executedQty + +BO_2.executedQty, price },
+        ADD,
+      ]
+      const { bot } = makeBot({
+        book: [BO, BO_2, ADD],
+        ledger: ledgerOf([merged[0]]),
+        deal: {
+          parent: true,
+          initialPrice: price,
+          funds: [entry(ADD), entry(ADD)],
+          levels: { complete: 3, all: 6 },
+        },
+      })
+      await bot.load()
+      await bot.drain()
+      expectMoved(bot, merged)
+      expect(bot.live().size).to.be.closeTo(0.001, 1e-12)
+      expect(bot.live().levels.complete).to.equal(2)
+    })
   })
 
   it('§5.3 a combo bot is not touched', async () => {

@@ -5568,7 +5568,8 @@ function createDCABotHelper<
         const processed = this.processedFilled.get(dealId)
         // An added-funds fill is booked into `funds`, not the ledger, so the
         // gap below never shows one the process stopped before booking.
-        const addFills = (await this.settleAddedFunds(dealId)).filter(
+        const { unbooked, stored } = await this.settleAddedFunds(dealId)
+        const addFills = unbooked.filter(
           (o) =>
             o.status === 'FILLED' &&
             !booked?.has(o.clientOrderId) &&
@@ -5582,8 +5583,9 @@ function createDCABotHelper<
           await this.processFilledOrder({ ...o })
         }
         const found = findUnbookedEntryFills({
-          initial: deal.initialBalances,
-          ledger: deal.currentBalances,
+          // A rebuilt ledger holds the fill of a DCA order that is not booked.
+          initial: (stored ?? deal).initialBalances,
+          ledger: (stored ?? deal).currentBalances,
           rows: this.getOrdersByStatusAndDealId({
             dealId,
             status: ['FILLED', 'CANCELED'],
@@ -5595,15 +5597,16 @@ function createDCABotHelper<
           time: (o) => +o.updateTime || 0,
           stableQuote: USD_PEGGED.has(`${deal.symbol?.quoteAsset ?? ''}`),
         })
+        const outcome = stored ? 'Rebuilt from them' : 'Left as is'
         if (found.kind === 'quoteDrift') {
           this.handleDebug(
-            `Deal ${dealId} balance ledger differs from its filled orders by quote ${found.gap.quote} only, within price rounding. Left as is`,
+            `Deal ${dealId} balance ledger differs from its filled orders by quote ${found.gap.quote} only, within price rounding. ${outcome}`,
           )
           continue
         }
         if (found.kind === 'unexplained') {
           this.handleWarn(
-            `Deal ${dealId} balance ledger differs from its filled orders by base ${found.gap.base}, quote ${found.gap.quote}, and no unbooked DCA order explains it. Left as is`,
+            `Deal ${dealId} balance ledger differs from its filled orders by base ${found.gap.base}, quote ${found.gap.quote}, and no unbooked DCA order explains it. ${outcome}`,
           )
           continue
         }
@@ -41348,12 +41351,16 @@ function createDCABotHelper<
      * orders and returns the orders that ended with a fill and have no entry.
      * Entries an older engine wrote get the id of their order. The ones it
      * booked again at each start are taken out, along with what each of them
-     * added to the levels, the position's entries and the maximum usage.
+     * added to the levels, the position's entries and the maximum usage, and
+     * the balances are rebuilt from the orders. `stored`: what those were.
      */
-    private async settleAddedFunds(dealId: string): Promise<Order[]> {
+    private async settleAddedFunds(dealId: string): Promise<{
+      unbooked: Order[]
+      stored?: Pick<Deal, 'initialBalances' | 'currentBalances'>
+    }> {
       const full = this.getDeal(dealId)
       if (!full) {
-        return []
+        return { unbooked: [] }
       }
       const { deal } = full
       const before = deal.funds ?? []
@@ -41374,9 +41381,10 @@ function createDCABotHelper<
           deal.funds = funds
           await this.saveDeal(full, { funds })
         }
-        return unbooked
+        return { unbooked }
       }
-      const { levels, positionEntries, usage } = deal
+      const { levels, positionEntries, usage, size, cost, value } = deal
+      const { initialBalances, currentBalances } = deal
       deal.funds = funds
       // Each repeat added one, and one whose entry was lost since left its one
       // behind. So the count is held to what the orders make it: at most every
@@ -41415,23 +41423,47 @@ function createDCABotHelper<
             rows.filter((o) => o.positionEntry && +o.executedQty > 0).length,
         )
       }
-      // The old values stay in the log: nothing else keeps them.
-      this.handleLog(
-        `Deal ${dealId}: ${repeats.length} added funds entries were booked again, taken out. Before ${JSON.stringify(
-          { funds: before, levels, positionEntries, usage },
-        )}, now ${JSON.stringify({
-          funds,
-          levels: deal.levels,
-          positionEntries: deal.positionEntries,
-        })}`,
-      )
-      await this.saveDeal(full, {
+      // The bookings of the repeats overlapped, and the balances saved last can
+      // be the ones of halfway. Each start rebuilt them by booking repeats; with
+      // none to book, nothing else does. Entries without an order are not in
+      // the orders, so those deals keep what is stored.
+      const rebuild = !unknown.length
+      if (rebuild) {
+        await this.updateDealBalances(full, true)
+      } else {
+        this.handleLog(
+          `Deal ${dealId}: balances not rebuilt, ${unknown.length} added funds entries match no order`,
+        )
+      }
+      const now = {
         funds,
         levels: deal.levels,
         ...(positionEntries ? { positionEntries: deal.positionEntries } : {}),
-      })
+        initialBalances: deal.initialBalances,
+        currentBalances: deal.currentBalances,
+      }
+      // The old values stay in the log: nothing else keeps them.
+      this.handleLog(
+        `Deal ${dealId}: ${repeats.length} added funds entries were booked again, taken out. Before ${JSON.stringify(
+          {
+            funds: before,
+            levels,
+            positionEntries,
+            initialBalances,
+            currentBalances,
+            usage,
+            size,
+            cost,
+            value,
+          },
+        )}, now ${JSON.stringify(now)}`,
+      )
+      await this.saveDeal(full, now)
       this.runAfterLoadingQueue.push(() => this.updateUsage(dealId))
-      return unbooked
+      return {
+        unbooked,
+        ...(rebuild ? { stored: { initialBalances, currentBalances } } : {}),
+      }
     }
 
     /**
