@@ -223,6 +223,67 @@ describe('DCA whole deals: each kind of event', () => {
 describe('DCA whole deals: faults found', () => {
   const plain = { ...base, fee: 0, count: 1, tp: 1.5 }
   const pinned: [string, DealCase, boolean?][] = [
+    // Spec 468: a close by limit after a part bought DCA order.
+    ...[true, false].map((long): [string, DealCase] => [
+      `a limit close after a part bought DCA order is the only close sent (futures ${long ? 'long' : 'short'})`,
+      {
+        ...plain,
+        futures: true,
+        long,
+        value: 20,
+        events: [
+          { do: 'entry', share: 0.6 },
+          { do: 'reduce', share: 1, limit: 2 },
+        ],
+      },
+    ]),
+    [
+      'a limit reduce that closes a hedge leg with a part bought DCA order is the only close sent',
+      {
+        ...plain,
+        futures: true,
+        value: 20,
+        events: [
+          { do: 'venueCancel', which: 'close' },
+          { do: 'entry', share: 0.6 },
+          { do: 'save' },
+          { do: 'reduce', share: 0.5, limit: 2 },
+          { do: 'stopStart', down: 9, move: 'entry' },
+          { do: 'reduce', share: 0.5, limit: 2 },
+        ],
+      },
+      true,
+    ],
+    [
+      'a futures target left below the venue minimum is sent at the minimum',
+      {
+        ...plain,
+        market: {
+          tickDecimals: 5,
+          step: 0.01,
+          minQty: 0.1,
+          minNotional: 1,
+          price: 0.98081,
+        },
+        futures: true,
+        long: false,
+        value: 20,
+        count: 5,
+        targets: [50, 50],
+        sl: 45,
+        events: [
+          { do: 'venueCancel', which: 'close' },
+          { do: 'entry', share: 0.6 },
+          { do: 'save' },
+          { do: 'reduce', share: 0.5, limit: 2 },
+          { do: 'stopStart', down: 9, move: 'entry' },
+          { do: 'reduce', share: 0.5, limit: 2 },
+          { do: 'edit', patch: { step: '2.6' } },
+          { do: 'save' },
+        ],
+      },
+      true,
+    ],
     [
       'a take profit filled while the bot was down does not leave a part bought DCA order behind',
       {

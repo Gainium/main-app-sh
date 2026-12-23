@@ -707,7 +707,21 @@ export class Play {
       .plus(m.step * (2 + this.c.targets.length))
     // a spot buyer pays the fee in the coin, so a short buys back a bit more
     const feeIn = !this.c.futures && !leg.long
-    const most = feeIn ? held.plus(loose) : held
+    // A futures target below the venue minimum is sent at the minimum: the
+    // order is reduce-only, so the venue cuts it to the position.
+    const raised =
+      this.c.futures &&
+      leg
+        .resting('close')
+        .some(
+          (o) =>
+            rows.get(o.clientOrderId)?.tpSlTarget && +o.origQty === m.minQty,
+        )
+    const most = feeIn
+      ? held.plus(loose)
+      : raised
+        ? held.plus(m.minQty).minus(m.step)
+        : held
     if (closes.gt(most)) out.push(`close orders for ${closes} on ${held} held`)
     // the take profit takes in a DCA order once that order is complete
     const partial = leg

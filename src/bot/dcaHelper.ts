@@ -11662,7 +11662,13 @@ function createDCABotHelper<
             const inBooking =
               this.botType === BotType.dca &&
               rows.some((o) => this.bookingFills?.has(o.clientOrderId))
-            const ledgerQuote = findDeal.deal.currentBalances.quote + queued.quote
+            // A booking that ended since `findDeal` was read replaced the deal
+            // in memory, and is in none of the three (spec `468`).
+            const ledger = (
+              (this.combo ? undefined : this.getDeal(`${findDeal.deal._id}`)) ??
+              findDeal
+            ).deal.currentBalances
+            const ledgerQuote = ledger.quote + queued.quote
             const soldFor = rows
               .filter((o) =>
                 [
@@ -11714,7 +11720,7 @@ function createDCABotHelper<
               if (refused && dcaShortCarry && !this.combo) {
                 const owed = this.math.round(
                   findDeal.deal.initialBalances.base -
-                    (findDeal.deal.currentBalances.base + queued.base),
+                    (ledger.base + queued.base),
                   precision,
                   true,
                 )
@@ -15506,8 +15512,8 @@ function createDCABotHelper<
             this.updateDealLastPrices(this.botId)
           })
 
-          // A rebuild that books this fill places the deal's orders itself.
-          if (!this.rebuildBookings?.has(clientOrderId)) {
+          // A rebuild or a close that books this fill sends the deal's orders.
+          if (!this.bookedByCaller?.has(clientOrderId)) {
             this.placeOrders(
               this.botId,
               order.symbol,
@@ -15848,7 +15854,7 @@ function createDCABotHelper<
             )
           })
 
-          if (!this.rebuildBookings?.has(clientOrderId)) {
+          if (!this.bookedByCaller?.has(clientOrderId)) {
             await this.placeOrders(
               this.botId,
               order.symbol,
@@ -27078,8 +27084,11 @@ function createDCABotHelper<
     }
     /** DCA orders and additions whose fill `updateDeal` has not finished with. */
     protected bookingFills?: Map<string, Promise<unknown>>
-    /** Of those, the ones a rebuild of the deal books and places for. */
-    protected rebuildBookings?: Set<string>
+    /**
+     * Of those, the ones whose caller sends the deal's next orders: a rebuild
+     * of the deal, or its close (spec `468`). `updateDeal` places nothing.
+     */
+    protected bookedByCaller?: Set<string>
     isOrderExistInDeal(n: Grid, type: TypeOrderEnum, dealId: string): boolean {
       if (this.orders && this.orders.size > 0) {
         const newOrder = Boolean(
@@ -36780,12 +36789,19 @@ function createDCABotHelper<
               : await this.cancelOrderOnExchange(order)
             if (result?.status === 'FILLED') {
               filled.push(result)
-              // A rebuild books its DCA fills itself, before it plans again.
-              if (
-                !resize ||
-                this.botType !== BotType.dca ||
-                result.typeOrder !== TypeOrderEnum.dealRegular
-              ) {
+              const dcaFill =
+                this.botType === BotType.dca &&
+                result.typeOrder === TypeOrderEnum.dealRegular
+              if (dcaFill && beforeClose) {
+                // Spec `468`: the close that follows is sized with what this
+                // order bought. Not awaited: the close does not wait for it.
+                void this.bookWithoutPlacing(result).catch((e) =>
+                  this.handleWarn(
+                    `Deal ${dealId}: booking ${result.clientOrderId}, cancelled for a close, failed: ${(e as Error)?.message ?? e}`,
+                  ),
+                )
+              } else if (!dcaFill || !resize) {
+                // A rebuild books its DCA fills itself, before it plans again.
                 this.handleUnknownOrder(result)
               }
             }
@@ -45415,6 +45431,20 @@ function createDCABotHelper<
       return result
     }
     /**
+     * Book the fill of a DCA order the caller cancelled, with `updateDeal`
+     * placing nothing for it: the caller sends the deal's next orders itself.
+     */
+    private async bookWithoutPlacing(order: Order) {
+      const ids = (this.bookedByCaller ??= new Set())
+      ids.add(order.clientOrderId)
+      try {
+        await this.handleUnknownOrder(order)
+        await this.bookingFills?.get(order.clientOrderId)
+      } finally {
+        ids.delete(order.clientOrderId)
+      }
+    }
+    /**
      * Book the DCA orders a rebuild cancelled with a part filled (or found
      * filled) before it plans the deal again. Booked alongside, `updateDeal`
      * planned from the ladder of before the edit and the last plan written
@@ -45439,15 +45469,8 @@ function createDCABotHelper<
         }
         return findDeal
       }
-      const ids = (this.rebuildBookings ??= new Set())
       for (const o of fills) {
-        ids.add(o.clientOrderId)
-        try {
-          await this.handleUnknownOrder(o)
-          await this.bookingFills?.get(o.clientOrderId)
-        } finally {
-          ids.delete(o.clientOrderId)
-        }
+        await this.bookWithoutPlacing(o)
       }
       const live = this.getDeal(`${findDeal.deal._id}`)
       if (!live || live === findDeal) {
