@@ -6,7 +6,11 @@ import {
   startFailedMessage,
   userFeeMissingStopMessage,
 } from './userNotice'
-import type { StartContext, StartOutcome } from './startHooks'
+import {
+  reportRestartFinished,
+  type StartContext,
+  type StartOutcome,
+} from './startHooks'
 import { isKeyPermissionRefusal } from './authGuard'
 import { isPositionAlreadyClosedReason } from './positionAlreadyClosed'
 import { RetryBackoff } from './retryBackoff'
@@ -3547,6 +3551,8 @@ function createBotHelper<
         skipAvailable: false,
         serviceRestart: false,
         ignoreRestartStats: false,
+        // The bot service builds the bot with `restart`; a reload sets it too.
+        byService: this.restart && !restart && !this.restartProcess,
         startedAt: +new Date(),
         loadMs: 0,
       }
@@ -4298,10 +4304,13 @@ function createBotHelper<
 
     /** The start is over. Called exactly once per `start()`. */
     protected async onStartEnd(
-      _ctx: StartContext,
-      _outcome: StartOutcome,
+      ctx: StartContext,
+      outcome: StartOutcome,
     ): Promise<void> {
-      return
+      // A bot whose load threw is inert: signals must not reach it.
+      if (ctx.byService && outcome !== 'loadError') {
+        reportRestartFinished(this.botId)
+      }
     }
 
     /**

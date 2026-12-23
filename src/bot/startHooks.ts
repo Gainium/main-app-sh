@@ -1,3 +1,5 @@
+import { parentPort } from 'worker_threads'
+
 /**
  * The extension points of a bot's `start()`.
  *
@@ -11,6 +13,12 @@ export type StartContext = {
   skipAvailable: boolean
   /** `serviceRestart` as it was when the start began. */
   serviceRestart: boolean
+  /**
+   * The bot service asked for this start to bring the bot back. Unlike
+   * `serviceRestart`, also true for a full restart (`FULL_RESTART`), and false
+   * when the user starts the same bot again later.
+   */
+  byService: boolean
   /** The start is a settings reload that must not count as a restart. */
   ignoreRestartStats: boolean
   /** When the start began. */
@@ -41,3 +49,10 @@ export type StartOutcome =
   | 'pairsMissing'
   | 'failed'
   | 'started'
+
+/**
+ * Tell the bot service that a bot is back after a restart. Until then webhook
+ * signals for the bot wait for it (spec 469).
+ */
+export const reportRestartFinished = (botId: string) =>
+  parentPort?.postMessage({ event: 'restartFinished', botId })

@@ -27,6 +27,7 @@ import type { DataResponse, ErrorResponse } from '../db/crud'
 import type DB from '../db'
 import { eventMap } from './main'
 import { getErrorSubType } from './utils'
+import { reportRestartFinished } from './startHooks'
 
 export type MetaBotOptions = {
   botType: BotType
@@ -332,6 +333,9 @@ class MetaBot<Schema extends HedgeBotSchema, T extends CleanMainBot> {
     // `statusAt` dates the start, so a Signal Bot side that never came up can
     // be told from one still starting (signal/legProblem.ts).
     await this.updateBotData({ status, statusAt: Date.now() })
+    if (status === BotStatusEnum.open && serverRestart) {
+      reportRestartFinished(this.options.id)
+    }
     if (
       status === BotStatusEnum.closed &&
       closeType !== CloseDCATypeEnum.leave

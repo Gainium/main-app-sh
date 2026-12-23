@@ -271,7 +271,11 @@ import {
   closedExitAverage,
   reduceFundsTotals,
 } from './dealClosedFacts'
-import type { StartContext, StartOutcome } from './startHooks'
+import {
+  reportRestartFinished,
+  type StartContext,
+  type StartOutcome,
+} from './startHooks'
 import { isTimerRunAllowed, shiftToAllowedWeekday } from './timerWeekdays'
 import { dealRefPrice, withoutUnusableAvgPrice } from './dealRefPrice'
 import DCAUtils from './dca/utils'
@@ -39065,6 +39069,9 @@ function createDCABotHelper<
         skipAvailable: !!skipAvailable,
         serviceRestart: false,
         ignoreRestartStats: false,
+        // Only the bot service passes `reload`; a settings reload passes
+        // `restart`.
+        byService: reload,
         startedAt: +new Date(),
         loadMs: 0,
       }
@@ -39394,10 +39401,13 @@ function createDCABotHelper<
 
     /** The start is over. Called exactly once per `start()`. */
     protected async onStartEnd(
-      _ctx: StartContext,
-      _outcome: StartOutcome,
+      ctx: StartContext,
+      outcome: StartOutcome,
     ): Promise<void> {
-      return
+      // A bot whose load threw is inert: signals must not reach it.
+      if (ctx.byService && outcome !== 'loadError') {
+        reportRestartFinished(this.botId)
+      }
     }
 
     async afterBotStop() {

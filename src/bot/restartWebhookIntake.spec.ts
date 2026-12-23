@@ -12,8 +12,9 @@ process.env.NODE_ENV = 'testing'
  *
  * Run: `cd core && npm test`
  */
-import { describe, it } from 'mocha'
+import { afterEach, beforeEach, describe, it } from 'mocha'
 import { expect } from 'chai'
+import { createRequire } from 'module'
 import Bot, { webhookIntakeQueue, webhookReplayQueue } from './index'
 import {
   WEBHOOK_SIGNAL_MAX_AGE_MS,
@@ -25,7 +26,10 @@ import {
 import { restartResumeOrder, restartResumeTier } from './restartResumeOrder'
 import {
   BotStartTypeEnum,
+  BotStatusEnum,
+  BotType,
   CloseConditionEnum,
+  CloseDCATypeEnum,
   StartConditionEnum,
   StatusEnum,
 } from '../../types'
@@ -283,6 +287,105 @@ describe('signals during a restart', () => {
     // harness answers "not running"), neither dropped nor refused on the wait.
     expect(res?.reason ?? '').to.not.match(/arrived/)
     expect(bot.warnings.join('\n')).to.not.match(/still re-loading|dropped/)
+  })
+})
+
+describe('a bot reports back after a restart (spec 469)', function () {
+  // The first load of the hedge class is slow under ts-node.
+  this.timeout(120000)
+  const loadModule = createRequire(__filename)
+  const workerThreads = loadModule('worker_threads')
+  const realPort = workerThreads.parentPort
+  let service: any
+  let posted: any[] = []
+  before(() => {
+    loadModule('./hedgeHelper')
+  })
+  beforeEach(() => {
+    posted = []
+    service = harness().bot
+    openWindow(service, [{ id: BOT_ID, uuid: UUID }])
+    workerThreads.parentPort = {
+      postMessage: (m: any) => {
+        posted.push(m)
+        service.processWorkerMessage(m)
+      },
+    }
+  })
+  afterEach(() => {
+    workerThreads.parentPort = realPort
+  })
+
+  const hedge = (botType: BotType) => {
+    const HedgeBot: any = loadModule('./hedgeHelper').default()
+    const bot: any = Object.create(HedgeBot.prototype)
+    Object.assign(bot, {
+      options: { id: BOT_ID, botType, bots: [] },
+      bots: new Map(),
+      queueAfterInit: [],
+      initDone: false,
+      handleLog: () => undefined,
+      afterSuccessStart: async () => undefined,
+      resetTimers: () => undefined,
+      sendBotClosed: async () => undefined,
+      // What was already reported when the status was written.
+      reportedAtWrite: [] as number[],
+    })
+    bot.updateBotData = async () => {
+      bot.reportedAtWrite.push(posted.length)
+    }
+    return bot
+  }
+  const report = { event: 'restartFinished', botId: BOT_ID }
+
+  for (const botType of [BotType.hedgeDca, BotType.hedgeCombo]) {
+    it(`hedge (${botType}): once, after its status is written`, async () => {
+      const bot = hedge(botType)
+      await bot.setStatus(BOT_ID, BotStatusEnum.open, undefined, true)
+      expect(posted).to.deep.equal([])
+      bot.initDone = true
+      for (const queued of bot.queueAfterInit) await queued()
+      // A closed hedge gets a second call.
+      await bot.setStatus(
+        BOT_ID,
+        BotStatusEnum.closed,
+        CloseDCATypeEnum.leave,
+        true,
+      )
+      expect(bot.reportedAtWrite).to.deep.equal([0, 1])
+      expect(posted).to.deep.equal([report])
+    })
+
+    it(`hedge (${botType}): does not report a start by the user`, async () => {
+      const bot = hedge(botType)
+      bot.initDone = true
+      await bot.setStatus(BOT_ID, BotStatusEnum.open)
+      expect(posted).to.deep.equal([])
+    })
+  }
+
+  it("a bot's own report lets a waiting signal through", async () => {
+    const bot = hedge(BotType.hedgeDca)
+    bot.initDone = true
+    setTimeout(
+      () => bot.setStatus(BOT_ID, BotStatusEnum.open, undefined, true),
+      300,
+    )
+    // The first step past the wait; nothing after it is needed here.
+    const pastWait: string[] = []
+    service.claimWebhookSignal = async (id: string) => {
+      pastWait.push(id)
+      return false
+    }
+    await service.singleWebhookProcess({
+      action: 'startDeal',
+      uuid: UUID,
+      signalId: 'sig-restart',
+      // 3s of budget left.
+      receivedAt: Date.now() - WEBHOOK_SIGNAL_MAX_AGE_MS + 3000,
+    })
+    expect(pastWait).to.deep.equal(['sig-restart'])
+    expect(service.restartWindowOpen).to.equal(false)
   })
 })
 

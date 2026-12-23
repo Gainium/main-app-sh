@@ -1,7 +1,7 @@
 process.env.NODE_ENV = 'testing'
 
 import { expect } from 'chai'
-import { describe, it, before } from 'mocha'
+import { describe, it, before, beforeEach, afterEach } from 'mocha'
 import { createRequire } from 'module'
 import { BotStatusEnum, BotType, MessageTypeEnum } from '../../types'
 import type { StartContext, StartOutcome } from './startHooks'
@@ -335,4 +335,118 @@ describe('start() hooks', function () {
     expect(during).to.equal(true)
     expect(bot.restartProcess).to.equal(false)
   })
+})
+
+/**
+ * Spec 469: a bot tells the bot service it is back after a restart. The base
+ * `onStartEnd`, not the recorder the tests above install.
+ */
+describe('reports back after a service restart', function () {
+  this.timeout(120000)
+  const workerThreads = loadModule('worker_threads')
+  const realPort = workerThreads.parentPort
+  let createCombo: any
+  let posted: any[] = []
+
+  before(() => {
+    createDca = loadModule('./dcaHelper').default
+    createGrid = loadModule('./helper').default
+    createCombo = loadModule('./comboHelper').default
+  })
+  beforeEach(() => {
+    posted = []
+    workerThreads.parentPort = { postMessage: (m: any) => posted.push(m) }
+  })
+  afterEach(() => {
+    workerThreads.parentPort = realPort
+  })
+
+  const report = [{ event: 'restartFinished', botId: 'bot' }]
+  const combo = () => {
+    const data = dca().data
+    const bot = wire(createCombo(createDca(Base)), BotType.combo)
+    bot.data = data
+    return bot
+  }
+  const types: [string, () => any, (b: any) => Promise<void>][] = [
+    ['DCA', dca, (b) => b.start(true, undefined, BotStatusEnum.open)],
+    ['combo', combo, (b) => b.start(true, undefined, BotStatusEnum.open)],
+    ['grid', grid, (b) => b.start()],
+  ]
+  for (const [name, make, startByService] of types) {
+    describe(name, () => {
+      /** As the bot service builds it for a restart. */
+      const restarted = (full = false) => {
+        const bot = make()
+        delete bot.onStartEnd
+        bot.restart = name === 'grid'
+        bot.serviceRestart = !full
+        return bot
+      }
+
+      for (const full of [false, true]) {
+        it(`once, after loading (full restart ${full})`, async () => {
+          const bot = restarted(full)
+          let atRestore: number | undefined
+          const mark = async () => {
+            atRestore = posted.length
+          }
+          bot.restoreWork = mark
+          bot.swapAssets = mark
+          await startByService(bot)
+          expect(atRestore).to.equal(0)
+          expect(posted).to.deep.equal(report)
+        })
+      }
+
+      it('when the start was refused or failed after loading', async () => {
+        for (const setup of [
+          (b: any) => (b.loadData = async () => true),
+          (b: any) =>
+            (b.runAfterLoading = b.fillExchangeInfo =
+              async () => {
+                throw new Error('x')
+              }),
+        ]) {
+          posted = []
+          const bot = restarted()
+          setup(bot)
+          await startByService(bot)
+          expect(posted, setup.toString()).to.deep.equal(report)
+        }
+      })
+
+      it('a load error is not reported', async () => {
+        const bot = restarted()
+        bot.loadData = async () => {
+          throw new Error('db down')
+        }
+        await startByService(bot)
+        expect(posted).to.deep.equal([])
+      })
+
+      it('does not report a start by the user or a settings reload', async () => {
+        const bot = restarted()
+        await startByService(bot)
+        posted = []
+        await bot.start()
+        if (name === 'grid') {
+          bot.restart = true
+          await bot.start(true)
+        } else {
+          bot.serviceRestart = true
+          bot.ignoreRestartStats = true
+          await bot.start(false, true)
+        }
+        expect(posted).to.deep.equal([])
+      })
+
+      it('an edition with its own hook sends no second report', async () => {
+        const bot = restarted()
+        bot.onStartEnd = async () => undefined
+        await startByService(bot)
+        expect(posted).to.deep.equal([])
+      })
+    })
+  }
 })
