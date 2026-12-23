@@ -1,7 +1,7 @@
 import bodyParser from 'body-parser'
 import type express from 'express'
 
-import { StatusEnum } from '../../types'
+import { BotType, StatusEnum } from '../../types'
 
 /**
  * `/trade_signal` is the only endpoint whose callers are third-party alert
@@ -167,6 +167,35 @@ export function webhookBotNotRunningReason(
   }
   return `Bot is restarting on our side, so "${action}" was not executed.`
 }
+
+/**
+ * Why a signal sent to a hedge bot's own address is refused, or undefined. A
+ * hedge holds no deals or pairs itself: its long and short side do, and each
+ * takes these actions on its own address. `startDeal` on a hedge combo bot is
+ * not refused: it opens a deal on both sides.
+ */
+export function hedgeWebhookRefusal(
+  botType: BotType | undefined,
+  action: string,
+): string | undefined {
+  if (botType !== BotType.hedgeDca && botType !== BotType.hedgeCombo) {
+    return undefined
+  }
+  const refused =
+    hedgeRefusedActions.includes(action) ||
+    (action === 'startDeal' && botType === BotType.hedgeDca)
+  return refused
+    ? `A hedge bot can't run "${action}" itself. Send it to the long or short side's own webhook address.`
+    : undefined
+}
+
+const hedgeRefusedActions = [
+  'closeDeal',
+  'closeDealSl',
+  'addFunds',
+  'reduceFunds',
+  'changePairs',
+]
 
 /** Longest `action` / `uuid` / `signalId` a signal may carry; a bot uuid is 36. */
 export const WEBHOOK_TEXT_FIELD_MAX_CHARS = 64

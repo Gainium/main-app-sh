@@ -29,6 +29,7 @@ import {
   webhookBotNotRunningReason,
   WEBHOOK_SIGNAL_MAX_AGE_MS,
   formatSignalCap,
+  hedgeWebhookRefusal,
   lateCloseNoticeReason,
   webhookCloseOpenedBefore,
   webhookSignalMaxAgeMs,
@@ -5744,6 +5745,7 @@ class Bot<T extends UserSchema = UserSchema> {
       [this.dcaBots, this.dcaBotDb],
       [this.comboBots, this.comboBotDb],
       [this.hedgeComboBots, hedgeComboBotDb],
+      [this.hedgeDcaBots, hedgeDCABotDb],
     ] as unknown as [
       { id: string; uuid: string }[],
       { readData: (f: unknown, p: unknown) => Promise<any> },
@@ -5765,6 +5767,17 @@ class Bot<T extends UserSchema = UserSchema> {
       }
     }
     return undefined
+  }
+
+  /** The hedge type a stored, ordinary hedge bot's webhook uuid belongs to. */
+  private async hedgeTypeForUuid(uuid: string): Promise<BotType | undefined> {
+    const filter = { uuid, isDeleted: { $ne: true } }
+    if ((await hedgeComboBotDb.readData(filter, { _id: 1 }))?.data?.result) {
+      return BotType.hedgeCombo
+    }
+    const dca = (await hedgeDCABotDb.readData(filter, { _id: 1, kind: 1 }))
+      ?.data?.result
+    return dca && dca.kind !== 'signal' ? BotType.hedgeDca : undefined
   }
 
   /**
@@ -12332,18 +12345,30 @@ class Bot<T extends UserSchema = UserSchema> {
     bot: { id: string; type: BotType },
     symbol?: string,
   ): Promise<void> {
-    const filter = {
-      botId: `${bot.id}`,
-      status: DCADealStatusEnum.open,
-      isDeleted: { $ne: true },
-      ...(symbol ? { 'symbol.symbol': symbol } : {}),
-    }
+    const combo = bot.type === BotType.combo || bot.type === BotType.hedgeCombo
+    const hedge =
+      bot.type === BotType.hedgeDca || bot.type === BotType.hedgeCombo
     const settled = await awaitDealsClosed(
       async () => {
-        const res =
-          bot.type === BotType.combo
-            ? await this.comboDealsDb.countData(filter)
-            : await this.dcaDealsDb.countData(filter)
+        // A hedge's deals belong to its two sides, not to the hedge.
+        const parentBotId = `${bot.id}`
+        const sides = !hedge
+          ? undefined
+          : combo
+            ? await this.comboBotDb.readData({ parentBotId }, { _id: 1 }, {}, true)
+            : await this.dcaBotDb.readData({ parentBotId }, { _id: 1 }, {}, true)
+        if (sides && sides.status !== StatusEnum.ok) return undefined
+        const filter = {
+          botId: sides
+            ? { $in: sides.data.result.map((b) => `${b._id}`) }
+            : `${bot.id}`,
+          status: DCADealStatusEnum.open,
+          isDeleted: { $ne: true },
+          ...(symbol ? { 'symbol.symbol': symbol } : {}),
+        }
+        const res = combo
+          ? await this.comboDealsDb.countData(filter)
+          : await this.dcaDealsDb.countData(filter)
         return res.status === StatusEnum.ok ? res.data.result : undefined
       },
       { ...CLOSE_SETTLE, sleep: utils.sleep },
@@ -12512,6 +12537,35 @@ class Bot<T extends UserSchema = UserSchema> {
         )
         return { status: StatusEnum.notok as const, reason, data: null }
       }
+      // Spec 591: before the running/stopped check, so a stopped hedge gets
+      // the same answer.
+      const hedgeRefusal =
+        hedgeWebhookRefusal(BotType.hedgeDca, action) &&
+        hedgeWebhookRefusal(
+          findBot ? findBot.type : await this.hedgeTypeForUuid(uuid),
+          action,
+        )
+      if (hedgeRefusal) {
+        this.handleWarn(
+          `Webhook ${action} for ${uuid} refused: ${hedgeRefusal}`,
+        )
+        this.noticeWebhookSignal({
+          uuid,
+          action,
+          kind: 'refused',
+          reason: hedgeRefusal,
+          receivedAt: data.receivedAt,
+        })
+        return {
+          status: StatusEnum.notok as const,
+          reason: hedgeRefusal,
+          data: null,
+        }
+      }
+      // A hedge's `setStatus` takes other arguments than a DCA or combo bot's:
+      // there the 4th means "service restart, leave both sides alone".
+      const isHedge = (type: BotType) =>
+        type === BotType.hedgeDca || type === BotType.hedgeCombo
       const event: Omit<CleanBotEventSchema, '_id'> = {
         botId: '',
         botType: BotType.dca,
@@ -12531,7 +12585,9 @@ class Bot<T extends UserSchema = UserSchema> {
               botType: findBot.type,
               botId: findBot.id,
               method: 'setStatus',
-              args: [findBot.id, BotStatusEnum.open, undefined, true],
+              args: isHedge(findBot.type)
+                ? [findBot.id, BotStatusEnum.open]
+                : [findBot.id, BotStatusEnum.open, undefined, true],
             })
         } else {
           let combo = false
@@ -12638,7 +12694,9 @@ class Bot<T extends UserSchema = UserSchema> {
                         botType: type,
                         botId: id,
                         method: 'setStatus',
-                        args: [id, BotStatusEnum.open, undefined, true],
+                        args: isHedge(type)
+                          ? [id, BotStatusEnum.open]
+                          : [id, BotStatusEnum.open, undefined, true],
                       })
                       resolve([])
                     },
@@ -12812,6 +12870,14 @@ class Bot<T extends UserSchema = UserSchema> {
         ) {
           event.metadata = JSON.stringify({ action })
           this.handleDebug(`Received ${action} signal for ${uuid}`)
+          const dealsCloseType =
+            closeType === 'limit'
+              ? CloseDCATypeEnum.closeByLimit
+              : closeType === 'market'
+                ? CloseDCATypeEnum.closeByMarket
+                : closeType === 'cancel'
+                  ? CloseDCATypeEnum.cancel
+                  : CloseDCATypeEnum.leave
           call = () =>
             findBot &&
             this.getWorkerById(findBot.worker)?.postMessage({
@@ -12819,21 +12885,17 @@ class Bot<T extends UserSchema = UserSchema> {
               botType: findBot.type,
               botId: findBot.id,
               method: 'setStatus',
-              args: [
-                findBot.id,
-                BotStatusEnum.closed,
-                undefined,
-                true,
-                undefined,
-                undefined,
-                closeType === 'limit'
-                  ? CloseDCATypeEnum.closeByLimit
-                  : closeType === 'market'
-                    ? CloseDCATypeEnum.closeByMarket
-                    : closeType === 'cancel'
-                      ? CloseDCATypeEnum.cancel
-                      : CloseDCATypeEnum.leave,
-              ],
+              args: isHedge(findBot.type)
+                ? [findBot.id, BotStatusEnum.closed, dealsCloseType]
+                : [
+                    findBot.id,
+                    BotStatusEnum.closed,
+                    undefined,
+                    true,
+                    undefined,
+                    undefined,
+                    dealsCloseType,
+                  ],
             })
         }
         if (

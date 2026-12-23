@@ -149,6 +149,7 @@ const harness = (row: Record<string, unknown>) => {
   bot.dcaBots = []
   bot.comboBots = []
   bot.hedgeComboBots = []
+  bot.hedgeDcaBots = []
   return { bot, events, writes, row }
 }
 
