@@ -271,7 +271,10 @@ import RetryBackoff from './retryBackoff'
 import {
   RefusalGiveUp,
   type CloseFunds,
+  type RefusalSpell,
   isClosingOrder,
+  sellsDealCoins,
+  waitsForFunds,
   classifyRefusal,
   isGiveUpTracked,
   refusalGiveUpNotice,
@@ -2695,6 +2698,11 @@ class MainBot<T extends IMainBot> {
    */
   protected balanceHeldLevels?: Set<string>
   /**
+   * Spot combo grid sells given up for lack of coins (spec 434 §2), by level.
+   * They have no timer: the balance change that pays for one sends it.
+   */
+  protected fundsWaitingLevels?: Map<string, Order>
+  /**
    * The venue's own balance refusal of an order the in-call balance retry
    * (Bybit, KuCoin, Coinbase) is re-asking, by client id. The cooldown that
    * refusal armed usually answers the retry, and without this the venue's
@@ -2714,6 +2722,8 @@ class MainBot<T extends IMainBot> {
     order: Order,
     reason: string,
     subType: string,
+    /** The balance cooldown answered, not the venue. */
+    local = false,
   ): Promise<boolean> {
     if (!isGiveUpTracked(order)) {
       return false
@@ -2745,7 +2755,8 @@ class MainBot<T extends IMainBot> {
       return false
     }
     const funds =
-      cls === 'balance' && isClosingOrder(order)
+      cls === 'balance' &&
+      (isClosingOrder(order) || (!local && sellsDealCoins(order)))
         ? await this.spotCloseFunds(order)
         : null
     const res = await RefusalGiveUp.record(this.botId, order, {
@@ -2759,6 +2770,12 @@ class MainBot<T extends IMainBot> {
     }
     const { spell, changed } = res
     const givenUp = spell.stage === 'givenUp'
+    // Prices of the deal's sells short of coins, read before this one leaves
+    // the held levels.
+    const waitingSells =
+      givenUp && this.waitForDealCoins(order, spell)
+        ? this.sellsShortOfCoins(order)
+        : undefined
     if (!changed) {
       return givenUp
     }
@@ -2787,6 +2804,7 @@ class MainBot<T extends IMainBot> {
       sinceIso: new Date(spell.firstAt).toISOString(),
       reason: reason.slice(0, 160),
       fundsRelease: !this.futures && spell.cls === 'balance',
+      waitingSells,
     })
     if (
       givenUp &&
@@ -2816,6 +2834,38 @@ class MainBot<T extends IMainBot> {
       )
     }
     return givenUp
+  }
+
+  /** Keep a given-up spot grid sell for the balance change that pays for it. */
+  protected waitForDealCoins(order: Order, spell: RefusalSpell): boolean {
+    if (
+      this.futures ||
+      !sellsDealCoins(order) ||
+      !waitsForFunds(spell, Date.now(), order)
+    ) {
+      return false
+    }
+    ;(this.fundsWaitingLevels ??= new Map()).set(
+      marketClosedLevelKey(order),
+      order,
+    )
+    return true
+  }
+
+  /** The deal's grid sells held or given up for lack of coins, by price. */
+  protected sellsShortOfCoins(order: Order): string[] {
+    const held = [...(this.marketClosedOrders ?? [])]
+      .filter(([key]) => this.balanceHeldLevels?.has(key))
+      .map(([, o]) => o)
+    const prices = [...held, ...(this.fundsWaitingLevels?.values() ?? [])]
+      .filter(
+        (o) =>
+          sellsDealCoins(o) &&
+          o.dealId === order.dealId &&
+          o.symbol === order.symbol,
+      )
+      .map((o) => +o.origPrice || +o.price)
+    return [...new Set(prices)].sort((a, b) => a - b).map((p) => `${p}`)
   }
 
   /**
@@ -6015,6 +6065,9 @@ class MainBot<T extends IMainBot> {
    *    spends `asset` and that `free` can pay for is made due now, and the
    *    retry pass runs at once instead of at the level's own back-off.
    *
+   * 3. A spot combo grid sell given up for lack of coins (spec 434 §2) is
+   *    sent the same way, nearest the price first, as far as `free` reaches.
+   *
    * Only the windows move. The counter, the refused sizes and
    * `thresholdPassed` stay until an order actually succeeds, exactly as
    * before. A signal-driven close is not sent from here: it waits for its
@@ -6095,6 +6148,7 @@ class MainBot<T extends IMainBot> {
     const held = this.marketClosedOrders
     const balanceHeld = this.balanceHeldLevels
     let due = 0
+    let committed = 0
     if (held?.size && balanceHeld?.size) {
       for (const [levelKey, order] of held) {
         if (!balanceHeld.has(levelKey)) {
@@ -6119,8 +6173,45 @@ class MainBot<T extends IMainBot> {
         }
         this.balanceChangeClearedAt.set(`level:${levelKey}`, now)
         ;(this.marketClosedDueAt ??= new Map()).set(levelKey, now)
+        committed += this.requiredForOrder(order)
         due++
       }
+    }
+
+    // Grid sells given up for lack of coins (spec 434 §2).
+    const waiting = [...(this.fundsWaitingLevels ?? [])]
+      .filter(
+        ([, o]) =>
+          this.spendsAsset(o.side, o.baseAsset, o.quoteAsset) === asset,
+      )
+      .sort(([, a], [, b]) => +a.origPrice - +b.origPrice)
+    for (const [levelKey, order] of waiting) {
+      const available = await spendable()
+      const required = this.requiredForOrder(order)
+      const nbKey = this.getNotEnoughOrdersIdByOrder(order)
+      if (
+        !(committed + required <= available) ||
+        !this.clearsRefusedConstraint(nbKey, available)
+      ) {
+        await RefusalGiveUp.lowerFree(this.botId, order, available)
+        continue
+      }
+      committed += required
+      if (nb?.orders?.[nbKey] !== undefined) {
+        await clearKey(nbKey)
+      }
+      // No timer to fall back on, so a level sent moments ago is put off to
+      // the end of the gap instead of skipped.
+      const levelId = `level:${levelKey}`
+      const at = recent(levelId)
+        ? (this.balanceChangeClearedAt.get(levelId) ?? 0) +
+          balanceChangeClearMinGapMs
+        : now
+      this.balanceChangeClearedAt.set(levelId, at)
+      this.fundsWaitingLevels?.delete(levelKey)
+      ;(this.marketClosedOrders ??= new Map()).set(levelKey, order)
+      ;(this.marketClosedDueAt ??= new Map()).set(levelKey, at)
+      due++
     }
     if (stamped && nb) {
       this.updateData({ notEnoughBalance: nb })
@@ -12702,8 +12793,21 @@ class MainBot<T extends IMainBot> {
             order,
             authUUID,
             undefined,
-            () => this.spotCloseFunds(order),
+            () => {
+              // Kept before the balance is read: a balance change landing in
+              // between must find the level.
+              if (!this.futures && sellsDealCoins(order)) {
+                ;(this.fundsWaitingLevels ??= new Map()).set(
+                  marketClosedLevelKey(order),
+                  order,
+                )
+              }
+              return this.spotCloseFunds(order)
+            },
           )
+          if (gate.send) {
+            this.fundsWaitingLevels?.delete(marketClosedLevelKey(order))
+          }
           refusalSpellSeen = !!gate.exists
           if (!gate.send) {
             givenUpShortCircuit = true
@@ -13647,6 +13751,7 @@ class MainBot<T extends IMainBot> {
                   order,
                   `${request.reason ?? ''}`,
                   this.getErrorSubType(`${request.reason ?? ''}`),
+                  true,
                 )
               }
             }

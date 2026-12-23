@@ -22,7 +22,9 @@ import { TypeOrderEnum } from '../../types'
  *   not given up at the limit: it drops to one re-send every 6 h, and after
  *   30 days it stops; the position stays open and the user is told to close
  *   it by hand. A close refused for balance does not wait the 6 h out once
- *   the account can pay for it: see {@link closeFunded}.
+ *   the account can pay for it: see {@link closeFunded}. Neither does a spot
+ *   combo grid sell given up for balance: it sells coins the deal bought, so
+ *   it is sent again once they are free ({@link sellsDealCoins}).
  *
  * Fixing the cause from Gainium (new API key, builder fee re-approved) clears
  * every spell of the account at once through {@link clearAccount}.
@@ -122,6 +124,17 @@ export const isClosingOrder = (o: RefusalOrder): boolean =>
   o.typeOrder === TypeOrderEnum.liquidation
 
 /**
+ * A combo grid sell: it opens nothing, it sells coins the deal already holds.
+ * Short of coins it waits for them like a close does. Futures grid sells spend
+ * no wallet balance: the caller has no funds to report for those.
+ */
+export const sellsDealCoins = (o: RefusalOrder): boolean =>
+  o.typeOrder === TypeOrderEnum.dealGrid &&
+  o.side === 'SELL' &&
+  !o.reduceOnly &&
+  !!o.dealId
+
+/**
  * The order's identity across re-sends: each re-send gets a new client id, and
  * a close is re-priced, so neither can key the spell.
  */
@@ -206,13 +219,17 @@ export const nextSpell = (
   }
 }
 
-/** Pure: is this spell a close held only because the account was short? */
+/**
+ * Pure: is this spell a close, or a grid sell of the deal's own coins, held
+ * only because the account was short?
+ */
 export const waitsForFunds = (
   spell: RefusalSpell | null | undefined,
   now: number,
+  order?: RefusalOrder,
 ): spell is RefusalSpell =>
   !!spell &&
-  spell.close &&
+  (spell.close || (!!order && sellsDealCoins(order))) &&
   spell.cls === 'balance' &&
   now - spell.firstAt < REFUSAL_STOP_AFTER_MS
 
@@ -292,7 +309,8 @@ const parse = (raw: unknown): RefusalSpell | null => {
 export class RefusalGiveUp {
   /**
    * Pre-send gate. Fail-open: any Redis error lets the order go. `funds` is
-   * asked only for a close this gate would hold for balance.
+   * asked only for an order this gate would hold for balance and that is sent
+   * once the money is there ({@link waitsForFunds}).
    */
   static async decide(
     botId: string,
@@ -310,13 +328,13 @@ export class RefusalGiveUp {
       ])
       const spell = parse(rawSpell)
       let decision = decideSend(spell, now, Number(rawCleared) || undefined)
-      if (
-        !decision.send &&
-        funds &&
-        waitsForFunds(spell, now) &&
-        closeFunded(spell, await funds().catch(() => null))
-      ) {
-        decision = { send: true, spell }
+      if (!decision.send && funds && waitsForFunds(spell, now, order)) {
+        const seen = await funds().catch(() => null)
+        if (closeFunded(spell, seen)) {
+          decision = { send: true, spell }
+        } else if (seen && sellsDealCoins(order)) {
+          await RefusalGiveUp.lowerFree(botId, order, seen.free)
+        }
       }
       if (decision.send && decision.spell) {
         // Let one probe through and remember it, so sibling workers and the
@@ -374,6 +392,30 @@ export class RefusalGiveUp {
     }
   }
 
+  /**
+   * The balance was seen lower than at the last refusal. A refusal can be
+   * stored next to a balance the previous order had already spent; left there,
+   * the order would wait for more than it needs.
+   */
+  static async lowerFree(
+    botId: string,
+    order: RefusalOrder,
+    free: number,
+  ): Promise<void> {
+    try {
+      const redis = await RedisClient.getInstance()
+      const key = spellKey(refusalIdentity(botId, order))
+      const spell = parse(await redis.get(key))
+      if (spell && Number.isFinite(free) && free < (spell.free ?? 0)) {
+        await redis.set(key, JSON.stringify({ ...spell, free }), ttlSec)
+      }
+    } catch (e) {
+      logger.error(
+        `${logPrefix} lowerFree error: ${(e as Error)?.message ?? e}`,
+      )
+    }
+  }
+
   /** The venue took the order: its spell is over. */
   static async clear(botId: string, order: RefusalOrder): Promise<void> {
     try {
@@ -412,8 +454,15 @@ export const refusalGiveUpNotice = (input: {
   reason: string
   /** Arriving funds send it before the next probe. */
   fundsRelease?: boolean
+  /** Grid sells of the deal that wait for its coins, by price. */
+  waitingSells?: string[]
 }): string => {
-  const what = input.close ? 'a closing order' : 'an order'
+  const sells = input.waitingSells ?? []
+  const what = input.close
+    ? 'a closing order'
+    : sells.length
+      ? `the grid sell${sells.length === 1 ? '' : 's'} at ${sells.join(', ')}`
+      : 'an order'
   const since = `The exchange has refused ${what} on ${input.symbol} since ${input.sinceIso} (${input.reason}).`
   if (input.stage === 'probing') {
     return `${since} The bot now re-sends it once every 6 hours, for up to 30 days from the first refusal${
@@ -424,6 +473,9 @@ export const refusalGiveUpNotice = (input: {
   }
   if (input.close) {
     return `${since} The bot stopped re-sending it and the position stays open: close it from the deal when the cause is fixed.`
+  }
+  if (sells.length) {
+    return `${since} ${sells.length === 1 ? 'It is' : 'They are'} sent again as soon as the account has enough free balance, for up to 30 days from the first refusal.`
   }
   return `${since} The bot stopped re-sending it.`
 }

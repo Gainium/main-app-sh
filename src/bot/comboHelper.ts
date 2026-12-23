@@ -5722,7 +5722,7 @@ function createComboBotHelper<
             exitsOverHoldingsMessage({
               pair: symbol,
               dealId,
-              held: heldLines.length + pulled.length,
+              held: [...heldLines, ...pulled].map((g) => g.price),
               asked: plan.asked,
               capacity: plan.capacity,
               step,

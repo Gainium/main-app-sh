@@ -176,6 +176,9 @@ describe('combo grid sells kept within the deal holdings (whole-lot pair)', func
       .sort((a, b) => a - b)
     expect(resting).to.deep.equal([53.16, 53.83, 54.51, 55.19, 58.81])
     expect(bot.notices).to.have.length(1)
+    // Names the levels off the book, and claims nothing about the others.
+    expect(bot.notices[0]).to.contain('(64.69)')
+    expect(bot.notices[0]).to.not.contain('are on the exchange')
 
     // The next refused level: 58.81 is pulled for 55.87, 64.69 stays held.
     const placedBack2 = await bot.replaceVenueCanceled({

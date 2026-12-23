@@ -96,11 +96,12 @@ export function planExitsWithinHoldings(input: {
 export const exitsOverHoldingsMessage = (input: {
   pair: string
   dealId: string
-  held: number
+  /** Prices of the levels not placed. */
+  held: number[]
   asked: number
   capacity: number
   step: number
 }): string =>
-  `${input.held} grid sell level${input.held === 1 ? '' : 's'} of deal ${input.dealId} on ${input.pair} not placed: ` +
+  `${input.held.length} grid sell level${input.held.length === 1 ? '' : 's'} (${[...input.held].sort((a, b) => a - b).join(', ')}) of deal ${input.dealId} on ${input.pair} not placed: ` +
   `at the exchange's smallest order size${input.step > 0 ? ` (${input.step})` : ''} the grid's sell levels need ${+input.asked.toFixed(8)} and the deal holds ${+input.capacity.toFixed(8)}. ` +
-  `The levels nearest the price are on the exchange; the others are placed when the deal holds enough for them.`
+  `The deal's coins go to the levels nearest the price first; the others are placed when the deal holds enough for them.`
