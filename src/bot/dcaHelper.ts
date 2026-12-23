@@ -11096,7 +11096,6 @@ function createDCABotHelper<
             asset,
             total: verdict.total,
             remaining,
-            hedge: !!this.data?.parentBotId,
           }),
           paperContext: !!this.data?.paperContext,
           deal: dealId,

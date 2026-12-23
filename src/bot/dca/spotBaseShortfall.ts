@@ -60,32 +60,27 @@ export const spotShortfallVerdict = ({
   return { kind: 'short', total: venueTotal, missing: remaining - venueTotal }
 }
 
-/** What the user reads, once, when a deal is held for a shortfall. */
+/**
+ * What the user reads, once, when a deal is held for a shortfall. The same on
+ * every bot, hedge legs included: nothing here reads who sold the coins, so no
+ * one bot or leg is named.
+ */
 export const spotShortfallHeldMessage = ({
   dealId,
   symbol,
   asset,
   total,
   remaining,
-  hedge = false,
 }: {
   dealId: string
   symbol: string
   asset: string
   total: number
   remaining: number
-  /**
-   * A leg of a spot hedge bot. Both legs trade one coin from one account, so
-   * the coins can also have gone to the hedge's own SHORT side's sells — bot
-   * orders, which the outside-trades evidence rightly ignores.
-   */
-  hedge?: boolean
 }): string =>
   `Deal ${dealId} (${symbol}): the exchange account holds ${total} ${asset}, ` +
   `less than the ${remaining} ${asset} this deal still has to sell, and the exchange ` +
   `did not report trades outside the bot that account for the difference. ` +
-  (hedge
-    ? `The short side of this hedge bot sells the same coin from the same account, and the missing coins may have been sold by it, by another bot or order on this account, or moved off the account, so this deal is short by ${+(remaining - total).toPrecision(12)} ${asset} and its take profit cannot be placed. `
-    : `The missing coins may have been sold by another bot or order on this account, or moved off the account, so its take profit cannot be placed. `) +
+  `The missing coins may have been sold by another bot or order on this account, or moved off the account, so this deal is short by ${+(remaining - total).toPrecision(12)} ${asset} and its take profit cannot be placed. ` +
   `New take-profit and DCA orders and automatic take-profit closes for this deal are paused; its stop loss and manual close still work. ` +
   `The deal resumes on its own once the account holds the deal's amount again, or close it manually.`

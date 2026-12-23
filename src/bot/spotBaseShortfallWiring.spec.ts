@@ -572,7 +572,13 @@ describe('spec 298 — spot close refused, account holds less than the deal', ()
       expect(rec.settled).to.have.length(0)
       expect(rec.events).to.have.length(1)
       const msg = rec.events[0].description
-      expect(msg).to.contain('short side of this hedge bot')
+      // The fills are not read against the SHORT leg, so it is not named.
+      expect(msg).to.not.match(/short side|hedge/i)
+      expect(msg).to.contain(
+        'may have been sold by another bot or order on this account, or moved off the account',
+      )
+      expect(msg).to.contain('holds 10 DOT')
+      expect(msg).to.contain('less than the 44.35 DOT')
       expect(msg).to.contain('short by 34.35 DOT')
       expect(msg).to.contain('resumes on its own')
     })
