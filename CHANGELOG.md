@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.159.19] - 2026-12-23
+
+### Fixed
+
+- The new-deal approval path gained a coin blacklist check tha
+
 ## [1.159.18] - 2026-12-23
 
 ### Fixed
