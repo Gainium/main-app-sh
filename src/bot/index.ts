@@ -2374,6 +2374,10 @@ class Bot<T extends UserSchema = UserSchema> {
     } else {
       s = { ...s, ...filter }
     }
+    // Spec 467: list scope.
+    s.userId = userId
+    s.paperContext = paperContext ? { $eq: true } : { $ne: true }
+    s.type = { $ne: DCATypeEnum.terminal }
     if (botId) {
       s.botId = botId
     }
@@ -2452,6 +2456,9 @@ class Bot<T extends UserSchema = UserSchema> {
     } else {
       s = { ...s, ...filter }
     }
+    // Spec 467: list scope.
+    s.userId = userId
+    s.paperContext = paperContext ? { $eq: true } : { $ne: true }
     if (botId) {
       s.botId = botId
     }
