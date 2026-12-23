@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.159.26] - 2026-12-23
+
+### Fixed
+
+- DCA: when a take profit was partly filled and the position then grew by the same amount, the take profit is now resized to cover the whole position
+
 ## [1.159.25] - 2026-12-23
 
 ### Fixed
