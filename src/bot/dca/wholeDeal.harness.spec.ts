@@ -18,6 +18,7 @@ import { describe, it } from 'mocha'
 import { checkRules } from '../orderMathRules.harness'
 import {
   DealCase,
+  Event,
   drawDeal,
   playDeal,
   simplerDeal,
@@ -376,6 +377,93 @@ describe('DCA whole deals: faults found', () => {
       this.timeout(0)
       await expectFine(c, hedge)
     })
+  }
+})
+
+// Main-app spec `589`: an addition is booked once, however often the bot starts.
+describe('DCA whole deals: added funds over restarts', () => {
+  const add = (share: number, more = {}) =>
+    ({ do: 'add', share, ...more }) as const
+  const restart = (redis: boolean, more = {}) =>
+    ({
+      do: 'restart',
+      after: 60000,
+      share: 1,
+      down: 20,
+      redis,
+      ...more,
+    }) as const
+  const deals: [string, Partial<DealCase>][] = [
+    ['spot long', {}],
+    ['spot short', { long: false }],
+    ['futures long', { futures: true }],
+    ['futures short', { futures: true, long: false }],
+    ['spot long without a ladder', { count: 0 }],
+    ['futures long without a ladder', { futures: true, count: 0 }],
+  ]
+  const starts: [string, Event[]][] = [
+    [
+      'three restarts book nothing again',
+      [
+        add(0.3),
+        add(0.5),
+        restart(true),
+        restart(false),
+        restart(true),
+        { do: 'entry', share: 1 },
+        restart(false),
+      ],
+    ],
+    [
+      'entries without an id are not booked again',
+      [add(0.3), add(0.3), restart(true, { repeats: 0 }), restart(false)],
+    ],
+    [
+      'repeats an older engine left are taken out, once',
+      [
+        add(0.3),
+        add(0.5),
+        restart(true, { repeats: 13 }),
+        restart(false),
+        restart(false, { repeats: 1 }),
+        { do: 'entry', share: 1 },
+      ],
+    ],
+    [
+      'entries of a single position are counted once',
+      [
+        add(1, { entry: true }),
+        add(0.5),
+        add(0.5, { entry: true }),
+        restart(true),
+        restart(true, { repeats: 3, lost: 5 }),
+        restart(false),
+      ],
+    ],
+    [
+      'additions that filled while the bot was down are each booked once',
+      [
+        add(0.3, { limit: 0.4 }),
+        add(0.5, { limit: 0.4 }),
+        {
+          do: 'restart',
+          after: 60000,
+          move: 'entry',
+          share: 1,
+          down: 20,
+          redis: true,
+        },
+        restart(false),
+      ],
+    ],
+  ]
+  for (const [deal, patch] of deals) {
+    for (const [name, events] of starts) {
+      it(`${deal}: ${name}`, async function () {
+        this.timeout(0)
+        await expectFine({ ...base, ...patch, events })
+      })
+    }
   }
 })
 

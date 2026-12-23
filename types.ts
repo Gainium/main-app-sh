@@ -2110,7 +2110,7 @@ export interface DCADealsSchema extends SchemaI {
   funds?: {
     price: number
     qty: number
-    /** Spec 165: the add-funds entry id of a base-order remainder fill. */
+    /** The `addFundsId` of the order; not on entries of older engines. */
     id?: string
     /** Spec 165: this fill is the rest of a part-filled base order. */
     baseRemainder?: boolean

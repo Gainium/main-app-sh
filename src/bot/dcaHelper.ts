@@ -294,6 +294,7 @@ import {
   sizeStillHoldsReduceFunds,
 } from './dca/baseOrderQty'
 import { bookReduceFundsFill, mergedReduceFunds } from './dca/reduceFundsFill'
+import { matchAddedFunds } from './dca/addedFunds'
 import { sweepBaseFeesPaid } from './dca/sweepBaseFee'
 import { executedFillQty } from './dca/executedFill'
 import { overCloseCap, type CapRow } from './dca/overCloseCap'
@@ -5567,16 +5568,9 @@ function createDCABotHelper<
         const processed = this.processedFilled.get(dealId)
         // An added-funds fill is booked into `funds`, not the ledger, so the
         // gap below never shows one the process stopped before booking.
-        const addedIds = new Set((deal.funds ?? []).map((f) => f.id))
-        const addFills = this.getOrdersByStatusAndDealId({
-          dealId,
-          status: 'FILLED',
-        }).filter(
+        const addFills = (await this.settleAddedFunds(dealId)).filter(
           (o) =>
-            o.typeOrder === TypeOrderEnum.dealRegular &&
-            !!o.addFundsId &&
-            +o.executedQty > 0 &&
-            !addedIds.has(o.addFundsId) &&
+            o.status === 'FILLED' &&
             !booked?.has(o.clientOrderId) &&
             !processed?.has(o.clientOrderId) &&
             !this.ordersInBetweenUpdates.has(o.clientOrderId),
@@ -15384,11 +15378,13 @@ function createDCABotHelper<
           ).filter((s) => s.id !== order.addFundsId)
           // Spec 165: a base-remainder fill keeps its marker, so the deal can
           // show it as the rest of the base order rather than added funds.
+          // Main-app spec `589`: each entry has its order's id, so a start can
+          // tell that the fill is booked.
           findDeal.deal.funds = [
             ...(findDeal.deal.funds ?? []),
             baseRemainderFill
               ? { price, qty, id: order.addFundsId, baseRemainder: true }
-              : { price, qty },
+              : { price, qty, id: order.addFundsId },
           ]
           const avgPrice = await this.getAvgPrice(dealId)
           findDeal.deal.avgPrice = avgPrice.avg
@@ -41348,6 +41344,97 @@ function createDCABotHelper<
     }
 
     /**
+     * Main-app spec `589`: pairs `deal.funds` with the deal's added-funds
+     * orders and returns the orders that ended with a fill and have no entry.
+     * Entries an older engine wrote get the id of their order. The ones it
+     * booked again at each start are taken out, along with what each of them
+     * added to the levels, the position's entries and the maximum usage.
+     */
+    private async settleAddedFunds(dealId: string): Promise<Order[]> {
+      const full = this.getDeal(dealId)
+      if (!full) {
+        return []
+      }
+      const { deal } = full
+      const before = deal.funds ?? []
+      const rows = this.getOrdersByStatusAndDealId({ dealId }).filter(
+        (o) => o.typeOrder === TypeOrderEnum.dealRegular,
+      )
+      const { funds, unbooked, repeats, unknown } = matchAddedFunds(
+        before,
+        rows.filter(isAddFundsOrder),
+      )
+      if (unknown.length) {
+        this.handleLog(
+          `Deal ${dealId}: ${unknown.length} added funds entries match no order, left as they are`,
+        )
+      }
+      if (!repeats.length) {
+        if (funds.some((f, i) => f !== before[i])) {
+          deal.funds = funds
+          await this.saveDeal(full, { funds })
+        }
+        return unbooked
+      }
+      const { levels, positionEntries, usage } = deal
+      deal.funds = funds
+      // Each repeat added one, and one whose entry was lost since left its one
+      // behind. So the count is held to what the orders make it: at most every
+      // entry order, and at least the additions, the ladder and the base order.
+      const entries = rows.filter((o) => this.countsAsLevelFill(deal, o))
+      const least =
+        1 + funds.length + entries.filter((o) => !isAddFundsOrder(o)).length
+      const starts = this.getOrdersByStatusAndDealId({ dealId }).filter(
+        (o) =>
+          o.typeOrder === TypeOrderEnum.dealStart &&
+          this.countsAsLevelFill(deal, o),
+      ).length
+      const complete = Math.min(
+        Math.max(levels.complete - repeats.length, least),
+        least - 1 + Math.max(starts, 1),
+      )
+      deal.levels = {
+        complete,
+        all: Math.max(
+          complete,
+          full.initialOrders.filter((o) => o.type === TypeOrderEnum.dealRegular)
+            .length +
+            1 +
+            (deal.pendingAddFunds ?? []).length +
+            funds.length,
+        ),
+      }
+      if (positionEntries) {
+        deal.positionEntries = Math.min(
+          Math.max(
+            1,
+            positionEntries - repeats.filter((o) => o.positionEntry).length,
+          ),
+          1 +
+            unknown.length +
+            rows.filter((o) => o.positionEntry && +o.executedQty > 0).length,
+        )
+      }
+      // The old values stay in the log: nothing else keeps them.
+      this.handleLog(
+        `Deal ${dealId}: ${repeats.length} added funds entries were booked again, taken out. Before ${JSON.stringify(
+          { funds: before, levels, positionEntries, usage },
+        )}, now ${JSON.stringify({
+          funds,
+          levels: deal.levels,
+          positionEntries: deal.positionEntries,
+        })}`,
+      )
+      await this.saveDeal(full, {
+        funds,
+        levels: deal.levels,
+        ...(positionEntries ? { positionEntries: deal.positionEntries } : {}),
+      })
+      this.runAfterLoadingQueue.push(() => this.updateUsage(dealId))
+      return unbooked
+    }
+
+    /**
      * Does this FILLED / CANCELED row count as a DCA level (or base order)
      * filled? Bybit counts any row that executed something (its market orders
      * end CANCELED); elsewhere a FILLED row. A DCA chase order is a part until
@@ -45980,7 +46067,7 @@ function createDCABotHelper<
       // fills.
       const booked =
         this.dealUpdateOrders.get(targetDealId) ?? new Set<string>()
-      const adoptedFunds: { price: number; qty: number }[] = []
+      const adoptedFunds: { price: number; qty: number; id?: string }[] = []
       for (const o of orders) {
         const entry = o.typeOrder !== TypeOrderEnum.dealTP
         const data: Partial<Order> = entry
@@ -45994,7 +46081,11 @@ function createDCABotHelper<
           : { dealId: targetDealId, botId: this.botId }
         const changedOrder = { ...o, ...data } as Order
         if (entry) {
-          adoptedFunds.push({ price: +o.price, qty: +o.executedQty })
+          adoptedFunds.push({
+            price: +o.price,
+            qty: +o.executedQty,
+            id: data.addFundsId,
+          })
         }
         if (this.shouldProceed()) {
           await this.ordersDb.updateData(

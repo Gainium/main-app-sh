@@ -356,14 +356,14 @@ describe('spec 165: a filled base remainder is recorded as the base order rest',
     expectMatchesFills(bot, book)
   })
 
-  it('§4.1 a user add-funds fill is still booked as price and qty only', async () => {
+  it('§4.1 a user add-funds fill is booked as price, qty and id, not as base remainder', async () => {
     io = micro
     const { bot, book } = makeBot()
     delete bot.live().pendingAddFunds[0].baseRemainder
     await bot.fill(REMAINDER)
     await settle()
     expect(bot.live().funds).to.deep.equal([
-      { price: 0.06938, qty: 211.64024 },
+      { price: 0.06938, qty: 211.64024, id: ENTRY_ID },
     ])
     expectMatchesFills(bot, book)
   })

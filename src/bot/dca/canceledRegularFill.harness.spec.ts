@@ -296,7 +296,9 @@ describe('part-filled dealRegular cancelled by the venue (spec 216)', () => {
     const bot: any = buildBot(deal, [...ENTRY_ROWS, order])
     await bot.processCanceledOrder(order, order.updateTime, false)
     await settle(bot)
-    expect(deal.funds).to.deep.equal([{ price: 0.5836, qty: ADD_EXECUTED }])
+    expect(deal.funds).to.deep.equal([
+      { price: 0.5836, qty: ADD_EXECUTED, id: 'add-funds-1' },
+    ])
     // Settled: a reload must not re-send it (spec 110).
     expect(deal.pendingAddFunds).to.deep.equal([])
     close(deal.currentBalances.base, ENTRY_BASE + ADD_EXECUTED)

@@ -38,12 +38,20 @@ export type Event =
       share: number
       down: number
       redis: boolean
+      /**
+       * What the engine of before main-app spec `589` left behind: additions booked
+       * without their id, and each of them this many times more.
+       */
+      repeats?: number
+      /** Repeats whose entry was lost since: they are in the counts only. */
+      lost?: number
     }
   /** the user stops the bot, leaving the deal, and starts it again */
   | { do: 'stopStart'; down: number; move?: 'entry' | 'profit' }
   /** the user saves the bot's settings */
   | { do: 'save' }
-  | { do: 'add'; share: number; limit?: number }
+  /** `entry`: another entry of a single position (spec `139`) */
+  | { do: 'add'; share: number; limit?: number; entry?: boolean }
   | { do: 'reduce'; share: number; limit?: number }
   | { do: 'edit'; patch: Record<string, unknown> }
   /** the exchange cancels a resting order on its own */
@@ -306,6 +314,49 @@ export class Play {
     await leg.boot(true)
   }
 
+  /** Turns the saved deal, and its Redis copy, into one an old engine left. */
+  private ageBooks(leg: Leg, repeats: number, lost = 0) {
+    const entries = new Set(
+      leg.rows.filter((o) => o.positionEntry).map((o) => o.addFundsId),
+    )
+    const age = (deal: any) => {
+      const funds: any[] = deal.funds ?? []
+      const extra = funds.length * repeats + lost
+      const joined = funds.filter((f) => entries.has(f.id)).length
+      const plain = funds.map(({ id: _, ...f }) => f)
+      deal.funds = Array.from({ length: repeats + 1 }, () => plain).flat()
+      deal.levels.complete += extra
+      deal.levels.all += extra
+      if (joined) deal.positionEntries += joined * repeats + lost
+    }
+    age(leg.dealRow)
+    const saved = this.w.redis.hashes.get(leg.id)
+    const deals = JSON.parse(saved?.get('deals') ?? '[]')
+    for (const d of deals) age(d.deal)
+    saved?.set('deals', JSON.stringify(deals))
+  }
+
+  /** What a restart that no fill came with must leave as it was. */
+  private books(leg: Leg) {
+    const { funds, levels, usage, size, positionEntries } = leg.dealRow!
+    const near = (n: number) => +(+n).toFixed(6)
+    return {
+      filled: `${leg.venueOrders.map((o) => o.executed)}`,
+      funds: (funds ?? [])
+        .map((f: any) => `${near(f.qty)}@${near(f.price)}`)
+        .join(' '),
+      levels: `${levels.complete}/${levels.all}`,
+      maxUsage: `${near(usage.max.base)}/${near(usage.max.quote)}`,
+      usage: `${near(usage.current.base)}/${near(usage.current.quote)}`,
+      size: `${near(size)}`,
+      positionEntries: `${positionEntries ?? 1}`,
+      resting: [...leg.resting('entry'), ...leg.resting('close')]
+        .map((o) => `${o.side} ${near(o.origQty)}@${near(o.price)}`)
+        .sort()
+        .join(' '),
+    }
+  }
+
   private async apply(leg: Leg, e: Event) {
     const { w } = this
     const { venue } = w
@@ -341,7 +392,9 @@ export class Play {
           w.redis.hashes.clear()
           w.redis.values.clear()
         }
-        await this.restart(leg, e.down)
+        await this.restart(leg, e.down, () => {
+          if (e.repeats !== undefined) this.ageBooks(leg, e.repeats, e.lost)
+        })
         break
       }
       case 'stopStart':
@@ -381,6 +434,7 @@ export class Play {
             asset: 'base',
             type: 'fixed',
             useLimitPrice: !!limit,
+            ...(e.do === 'add' && e.entry ? { positionEntry: true } : {}),
             ...(limit ? { limitPrice: `${limit}` } : {}),
           }),
         )
@@ -458,11 +512,20 @@ export class Play {
         const leg = this.legs[i % this.legs.length]
         if (leg.ended) continue
         w.log.push(`=== ${i + 1} ${JSON.stringify(e)} at ${w.venue.price}`)
+        const before = e.do === 'restart' ? this.books(leg) : undefined
         try {
           await this.apply(leg, e)
           out = await this.settled()
         } catch (err) {
           return [`event ${i + 1} ${e.do}: ${(err as Error).message}`]
+        }
+        const now = before && !leg.ended ? this.books(leg) : undefined
+        if (now && before && now.filled === before.filled) {
+          for (const k of Object.keys(now) as (keyof typeof now)[]) {
+            if (now[k] !== before[k]) {
+              out.push(`the restart turned ${k} ${before[k]} into ${now[k]}`)
+            }
+          }
         }
         if (out.length) return out.map((p) => `event ${i + 1} ${e.do}: ${p}`)
       }
@@ -567,6 +630,18 @@ export class Play {
         out.push(`the closed deal left ${held} of ${entries} open`)
       }
       return out
+    }
+    // every addition that ended filled is booked, and booked once
+    const added = leg.rows.filter(
+      (o) =>
+        o.typeOrder === 'dealRegular' &&
+        o.addFundsId &&
+        +o.executedQty > 0 &&
+        ['FILLED', 'CANCELED'].includes(o.status),
+    ).length
+    const booked = (deal.funds ?? []).length
+    if (booked !== added) {
+      out.push(`${added} additions filled, ${booked} booked as added funds`)
     }
     // the ladder
     const entries = leg

@@ -897,8 +897,8 @@ describe('spec 139 §4 — adoption', () => {
     expect(position.deal.positionEntries).to.equal(3)
     expect(position.deal.adoptedIds).to.deep.equal([DEAL_B, DEAL_C])
     expect(position.deal.funds).to.deep.equal([
-      { price: 90, qty: 1 },
-      { price: 80, qty: 1 },
+      { price: 90, qty: 1, id: `adopted-${DEAL_B}` },
+      { price: 80, qty: 1, id: `adopted-${DEAL_C}` },
     ])
     expect(position.deal.tpHistory.map((t: any) => t.id)).to.deep.equal([
       't0',
