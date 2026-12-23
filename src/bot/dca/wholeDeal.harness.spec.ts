@@ -222,7 +222,56 @@ describe('DCA whole deals: each kind of event', () => {
 // Each case once broke a rule here; the comment says how.
 describe('DCA whole deals: faults found', () => {
   const plain = { ...base, fee: 0, count: 1, tp: 1.5 }
+  const wholeUnits = {
+    ...plain,
+    market: {
+      tickDecimals: 6,
+      step: 1,
+      minQty: 1,
+      minNotional: 0,
+      price: 0.000886,
+    },
+    value: 0.35,
+    step: 1,
+  }
   const pinned: [string, DealCase, boolean?][] = [
+    // Spec 471: the position grows by exactly what the take profit has filled.
+    ...[
+      { futures: false, long: false },
+      { futures: true, long: false },
+      { futures: false, long: true },
+    ].map((side): [string, DealCase] => [
+      `added funds equal to the filled part of the take profit are covered (${side.futures ? 'futures' : 'spot'} ${side.long ? 'long' : 'short'})`,
+      {
+        ...wholeUnits,
+        ...side,
+        events: [
+          { do: 'profit', share: 0.3 },
+          { do: 'drift', perc: side.long ? -1.45 : 1.45 },
+          { do: 'add', share: side.long ? 0.426 : 0.424 },
+        ],
+      },
+    ]),
+    [
+      'funds added after a take profit part filled while the bot was down are covered',
+      {
+        ...wholeUnits,
+        long: false,
+        events: [
+          {
+            do: 'restart',
+            after: 0,
+            move: 'profit',
+            share: 0.3,
+            down: 111,
+            redis: false,
+          },
+          { do: 'entry', share: 0.3 },
+          { do: 'drift', perc: -0.86 },
+          { do: 'add', share: 0.3 },
+        ],
+      },
+    ],
     // Spec 468: a close by limit after a part bought DCA order.
     ...[true, false].map((long): [string, DealCase] => [
       `a limit close after a part bought DCA order is the only close sent (futures ${long ? 'long' : 'short'})`,

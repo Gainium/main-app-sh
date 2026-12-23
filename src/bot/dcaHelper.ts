@@ -27330,6 +27330,28 @@ function createDCABotHelper<
     protected bookedByCaller?: Set<string>
     isOrderExistInDeal(n: Grid, type: TypeOrderEnum, dealId: string): boolean {
       if (this.orders && this.orders.size > 0) {
+        // Spec `471`. A take profit is wanted net of the fills the deal has
+        // booked, so it is compared net of them. A target is planned in full.
+        const sameQty = (o: Order) => {
+          const booked =
+            this.botType === BotType.dca &&
+            type === TypeOrderEnum.dealTP &&
+            !o.reduceFundsId &&
+            !o.tpSlTarget &&
+            !n.tpSlTarget &&
+            parseFloat(o.executedQty) > 0
+              ? Math.min(
+                  parseFloat(o.executedQty),
+                  this.getDeal(dealId)?.deal.tpHistory?.find(
+                    (h) => h.id === o.clientOrderId,
+                  )?.qty ?? 0,
+                )
+              : 0
+          const qty = parseFloat(o.origQty)
+          return booked > 0
+            ? Math.abs(qty - booked - n.qty) <= qty * 1e-9
+            : qty === n.qty
+        }
         const newOrder = Boolean(
           this.getOrdersByStatusAndDealId({
             defaultStatuses: true,
@@ -27338,7 +27360,7 @@ function createDCABotHelper<
             (o) =>
               parseFloat(o.origPrice) === n.price &&
               o.side === n.side &&
-              parseFloat(o.origQty) === n.qty &&
+              sameQty(o) &&
               o.typeOrder === type &&
               // A reduce is not the take profit, whatever its price and size.
               (this.botType !== BotType.dca ||
