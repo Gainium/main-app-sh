@@ -123,6 +123,9 @@ const buildBot = (
     async approveNewDeal() {
       return true
     }
+    async blacklistRefusesNewDeal() {
+      return false
+    }
     async getAggregatedSettings() {
       return { ...this.data.settings }
     }
