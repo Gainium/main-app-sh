@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.159.17] - 2026-12-23
+
+### Fixed
+
+- Restarting a DCA bot no longer books a deal's added funds again. Repeats left by earlier restarts are taken out at the next start, which corrects the deal's level count, position entries and maximum usage
+
 ## [1.159.16] - 2026-12-22
 
 ### Fixed
