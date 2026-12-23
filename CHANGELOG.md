@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.159.21] - 2026-12-23
+
+### Fixed
+
+- Closing a DCA deal by limit while a DCA order is part filled sends one closing order, not a second full-size one
+
 ## [1.159.20] - 2026-12-23
 
 ### Fixed
