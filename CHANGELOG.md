@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.159.23] - 2026-12-23
+
+### Fixed
+
+- After a restart, webhook alerts to DCA, combo and hedge bots run as soon as the bot has loaded, instead of being refused for about ten minutes
+
 ## [1.159.22] - 2026-12-23
 
 ### Fixed
