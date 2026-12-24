@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.159.33] - 2026-12-24
+
+### Changed
+
+- Tests cover how the hedge deal lists combine their own scope with column filters; no change in behaviour
+
 ## [1.159.32] - 2026-12-24
 
 ### Fixed
