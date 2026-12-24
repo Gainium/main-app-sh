@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.159.40] - 2026-12-24
+
+### Fixed
+
+- DCA bot: editing the take profit of a deal right after a restart now places the target sizes calculated for that edit, not the earlier ones
+
 ## [1.159.39] - 2026-12-24
 
 ### Fixed
