@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.159.38] - 2026-12-24
+
+### Fixed
+
+- Test suite: the generated whole-deal test no longer reports a deal where only reduce orders rest and what they leave is below the exchange's minimum order, since no order can rest for it
+
 ## [1.159.37] - 2026-12-24
 
 ### Fixed
