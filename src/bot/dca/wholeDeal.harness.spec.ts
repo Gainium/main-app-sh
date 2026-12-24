@@ -16,6 +16,7 @@ process.env.NODE_ENV = 'testing'
  */
 import { describe, it } from 'mocha'
 import { expect } from 'chai'
+import Big from 'big.js'
 import { checkRules } from '../orderMathRules.harness'
 import {
   DealCase,
@@ -968,6 +969,85 @@ describe('DCA whole deals: a nearly filled target over a rebuild (spec 478)', ()
       }
     }
   }
+})
+
+// Spec 479: what the user's own reduces leave can be too little for an order.
+describe('DCA whole deals: the check that close orders cover the position (spec 479)', () => {
+  /**
+   * Plays the case; once the books are in order with these close orders
+   * resting and no entry, says what the check finds with `cut` taken off the
+   * furthest one.
+   */
+  const found = async (c: DealCase, resting: number[], cut: number) => {
+    const deal = new Play(c)
+    const [leg] = deal.legs
+    const check = deal.problems.bind(deal)
+    let out: string[] | undefined
+    deal.problems = () => {
+      const now = check()
+      const closes = leg.resting('close')
+      const there =
+        !leg.resting('entry').length &&
+        `${closes.map((o) => +o.origQty)}` === `${resting}`
+      if (!now.length && there && !out) {
+        const last = closes[closes.length - 1]
+        const was = last.origQty
+        last.origQty = +new Big(was).minus(cut)
+        out = check()
+        last.origQty = was
+      }
+      return now
+    }
+    expect(await deal.run(), JSON.stringify(c)).to.deep.equal([])
+    expect(out, 'the close orders of the case never rested').to.not.equal(
+      undefined,
+    )
+    return out
+  }
+  const short = { ...base, long: false, fee: 0, value: 40, tp: 1.5 }
+  // 0.444 held, 0.421 in two reduces: 0.023 left, about 2.3 of the minimum 5
+  const reduces: DealCase = {
+    ...short,
+    count: 1,
+    events: [
+      { do: 'reduce', share: 0.5, limit: 2 },
+      { do: 'entry', share: 0.6 },
+      { do: 'reduce', share: 0.3 },
+      { do: 'reduce', share: 0.5, limit: 0.4 },
+      { do: 'venueCancel', which: 'entry' },
+    ],
+  }
+
+  it('§1.1 reduces alone rest and the rest is below the minimum: in order', async function () {
+    this.timeout(0)
+    expect(await found(reduces, [0.222, 0.199], 0)).to.deep.equal([])
+  })
+
+  it('§1.2 the same deal with more than the minimum uncovered is reported', async function () {
+    this.timeout(0)
+    expect(await found(reduces, [0.222, 0.199], 0.037)).to.deep.equal([
+      'close orders cover 0.384 of 0.444 held',
+    ])
+  })
+
+  it('§1.3 a take profit that leaves less than the minimum is reported', async function () {
+    this.timeout(0)
+    expect(await found({ ...short, count: 0 }, [0.398], 0.04)).to.deep.equal([
+      'close orders cover 0.358 of 0.398 held',
+    ])
+  })
+
+  it('§1.3 so is a take profit beside a reduce', async function () {
+    this.timeout(0)
+    const c: DealCase = {
+      ...short,
+      count: 0,
+      events: [{ do: 'reduce', share: 0.5, limit: 2 }],
+    }
+    expect(await found(c, [0.199, 0.199], 0.04)).to.deep.equal([
+      'close orders cover 0.358 of 0.398 held',
+    ])
+  })
 })
 
 describe('DCA whole deals: generated', () => {

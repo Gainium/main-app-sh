@@ -741,7 +741,16 @@ export class Play {
       counted.lt(m.minQty) ||
       counted.times(venue(this).price).lt(m.minNotional * 1.1)
     const slack = small ? held : loose.plus(partial)
-    if (held.minus(closes).gt(slack)) {
+    // A take profit is enlarged to take in what is left. A reduce keeps the
+    // size the user asked for, so beside reduces alone the rest needs an order
+    // of its own, and can not have one below the minimum (spec 479).
+    const working = leg.resting('close')
+    const rest = counted.minus(closes)
+    const unplaceable =
+      working.length > 0 &&
+      working.every((o) => rows.get(o.clientOrderId)?.reduceFundsId) &&
+      (rest.lt(m.minQty) || rest.times(venue(this).price).lt(m.minNotional))
+    if (held.minus(closes).gt(slack) && !unplaceable) {
       out.push(`close orders cover ${closes} of ${held} held`)
     }
     return out
