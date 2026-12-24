@@ -44,7 +44,7 @@ const mutexConcurrentely = new IdMutex(1000)
 const eventLoopMonitor = monitorEventLoopDelay({ resolution: 20 })
 eventLoopMonitor.enable()
 
-class BotOperations {
+export class BotOperations {
   static instance: BotOperations
   static getInstance() {
     if (!BotOperations.instance) {
@@ -174,9 +174,10 @@ class BotOperations {
   )
   @IdMute(mutexConcurrentely, () => `methodBot`)
   public async methodBot(data: MethodBotDto) {
+    const { responseId } = data
+    let response: unknown = null
     try {
-      const { botType, botId, method, args, responseId, ping } = data
-      let response: unknown = null
+      const { botType, botId, method, args, ping } = data
       let bot:
         | (typeof this.bots)[0]
         | (typeof this.dcaBots)[0]
@@ -221,14 +222,6 @@ class BotOperations {
           await reportBotNotLoaded(botId, botType)
         }
       }
-      if (responseId) {
-        parentPort?.postMessage({
-          event: 'response',
-          responseId,
-          botId,
-          response,
-        })
-      }
       if (ping) {
         const data = v8.getHeapStatistics()
         // ns → ms; reset so each sample reflects the window since the last ping.
@@ -256,6 +249,16 @@ class BotOperations {
           (e as Error)?.message ?? e
         } ${(e as Error)?.stack ?? ''}`,
       )
+    }
+    // Also after a throw: the caller waits for this reply, and a hedge that
+    // waits on one side runs no later stop or start meanwhile.
+    if (responseId) {
+      parentPort?.postMessage({
+        event: 'response',
+        responseId,
+        botId: data.botId,
+        response,
+      })
     }
   }
 

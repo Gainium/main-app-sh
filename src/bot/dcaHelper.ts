@@ -672,6 +672,7 @@ import {
 import {
   compactSymbol,
   isDatedContract,
+  matchWebhookPair,
   parseWebhookSymbol,
 } from './webhookSymbol'
 import {
@@ -26937,26 +26938,12 @@ function createDCABotHelper<
           if (!val) {
             continue
           }
-          if (
-            perpetual &&
-            isDatedContract(
-              val.pair,
-              val.baseAsset.name,
-              val.quoteAsset.name,
-              val.deliveryTime,
-            )
-          ) {
-            continue
-          }
-          if (val.baseAsset.name === base && val.quoteAsset.name === quote) {
+          const match = matchWebhookPair({ name, perpetual }, val)
+          if (match === 'exact') {
             symbolToUse = val.pair
             break
           }
-          if (
-            !looseMatch &&
-            (wanted === compact(val.pair) ||
-              wanted === compact(`${val.baseAsset.name}${val.quoteAsset.name}`))
-          ) {
+          if (match === 'loose' && !looseMatch) {
             looseMatch = val.pair
           }
         }

@@ -7,6 +7,7 @@ process.env.NODE_ENV = 'testing'
 import { describe, it } from 'mocha'
 import { expect } from 'chai'
 import createDCABotHelper from './dcaHelper'
+import { matchWebhookPair, parseWebhookSymbol } from './webhookSymbol'
 
 const SOON = 1796976000000
 const row = (pair: string, b: string, q: string, deliveryTime?: number) => ({
@@ -113,5 +114,31 @@ describe('webhook symbol: TradingView perpetual suffix', () => {
     expect((await convert('BTCUSDT', ['BTCUSDT-11DEC26'])).result).to.equal(
       'BTCUSDT-11DEC26',
     )
+  })
+})
+
+describe('matchWebhookPair', () => {
+  const match = (symbol: string, pair: string, futures = true) =>
+    matchWebhookPair(
+      parseWebhookSymbol(symbol, futures),
+      ROWS.find((r) => r.pair === pair)!,
+    )
+
+  it('tells the documented form from the looser ones', () => {
+    expect(match('BTC_USDT', 'BTCUSDT')).to.equal('exact')
+    expect(match('BTCUSDT', 'BTCUSDT')).to.equal('loose')
+    expect(match('btc-usdt', 'BTCUSDT')).to.equal('loose')
+    expect(match('BTCUSDC', 'BTC-USDC')).to.equal('loose')
+  })
+
+  it('matches a perpetual ticker to the perpetual only, on futures only', () => {
+    expect(match('BTCUSDT.P', 'BTCUSDT')).to.equal('loose')
+    expect(match('BTCUSDT.P', 'BTCUSDT-11DEC26')).to.equal(undefined)
+    expect(match('BTCUSDT.P', 'BTCUSDT', false)).to.equal(undefined)
+  })
+
+  it('does not match another pair or an empty name', () => {
+    expect(match('BTC_USDT', 'ZESTUSDT')).to.equal(undefined)
+    expect(match('_', 'BTCUSDT')).to.equal(undefined)
   })
 })

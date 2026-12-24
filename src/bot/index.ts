@@ -28,6 +28,7 @@ import {
   missingWebhookFieldsReason,
   webhookBotNotRunningReason,
   WEBHOOK_SIGNAL_MAX_AGE_MS,
+  WEBHOOK_TEXT_FIELD_MAX_CHARS,
   formatSignalCap,
   hedgeWebhookRefusal,
   lateCloseNoticeReason,
@@ -43,6 +44,7 @@ import { isPaper } from '../utils'
 import utils from '../utils'
 import { CLOSE_SETTLE, awaitDealsClosed } from './closeSettle'
 import { parseSignalDealOverrides } from './signalDealOverrides'
+import { matchWebhookPair, parseWebhookSymbol } from './webhookSymbol'
 import {
   buildSignalLegSettings,
   boundVariableId,
@@ -110,6 +112,7 @@ import {
 import { hedgeLegProjection, noLegRunning } from './hedgeLegs'
 import { ProjectionFields, Types, type PipelineStage } from 'mongoose'
 import ExchangeChooser from '../exchange/exchangeChooser'
+import { removePaperFormExchangeName } from '../exchange/helpers'
 import {
   Symbols,
   MultiAssets,
@@ -333,6 +336,9 @@ import {
 } from './signalFundsPrice'
 
 const PER_PAGE = 20
+
+/** How long after a webhook `startBot` a hedge may still read `closed`. */
+const HEDGE_START_SETTLE_MS = 60_000
 
 const mutex = new IdMutex()
 
@@ -1343,7 +1349,7 @@ class Bot<T extends UserSchema = UserSchema> {
         botId,
         botType,
         method,
-        args,
+        ...args,
       )
     }
     const workerId = await this.getWorkerIdByBot(botId, botType)
@@ -12383,6 +12389,75 @@ class Bot<T extends UserSchema = UserSchema> {
   }
 
   /**
+   * When a webhook last started a hedge, by its uuid. The hedge writes its new
+   * status only after both sides took the start, so a `startDeal` right behind
+   * a `startBot` still reads `closed`. Optional: created on first use.
+   */
+  private hedgeStartSentAt?: Map<string, number>
+
+  /**
+   * Why a `startDeal` on a hedge combo bot can't open a deal on both of its
+   * sides, or undefined. The sides open on their own, so anything only one of
+   * them would refuse is checked here, before either is told.
+   */
+  private async hedgeStartDealRefusal(
+    hedgeId: string,
+    uuid: string,
+    symbol: unknown,
+  ): Promise<string | undefined> {
+    const action = WebhookActionEnum.start
+    const status = await this.webhookBotStatus(uuid)
+    if (
+      status &&
+      status !== BotStatusEnum.closed &&
+      status !== BotStatusEnum.archive
+    ) {
+      this.hedgeStartSentAt?.delete(uuid)
+    }
+    const starting =
+      Date.now() - (this.hedgeStartSentAt?.get(uuid) ?? 0) <
+      HEDGE_START_SETTLE_MS
+    if (
+      status === BotStatusEnum.archive ||
+      (status === BotStatusEnum.closed && !starting)
+    ) {
+      return webhookBotNotRunningReason(status, action)
+    }
+    if (!symbol) return undefined
+    const name = `${symbol}`
+    const unreadable = `The pairs of both hedge sides could not be checked, so "${action}" was not executed.`
+    const sides = await this.comboBotDb.readData(
+      { parentBotId: hedgeId },
+      { exchange: 1, settings: 1 },
+      {},
+      true,
+    )
+    if (sides.status !== StatusEnum.ok || sides.data.result.length < 2) {
+      return unreadable
+    }
+    const missing: string[] = []
+    for (const { exchange, settings } of sides.data.result) {
+      const rows = await this.pairsDb.readData(
+        {
+          exchange: removePaperFormExchangeName(exchange),
+          pair: { $in: [settings.pair].flat() },
+        },
+        {},
+        {},
+        true,
+      )
+      if (rows.status !== StatusEnum.ok) return unreadable
+      const wanted = parseWebhookSymbol(name, !!settings.futures)
+      if (!rows.data.result.some((row) => matchWebhookPair(wanted, row))) {
+        missing.push(settings.strategy === StrategyEnum.long ? 'long' : 'short')
+      }
+    }
+    return missing.length
+      ? `Pair "${name.slice(0, WEBHOOK_TEXT_FIELD_MAX_CHARS)}" is not set on the hedge's ${missing.sort().join(' and ')} side, so "${action}" was not executed. Set it on both sides first.`
+      : undefined
+  }
+
+  /**
    * How many pairs a webhook's bot trades, read only when a funds `price`
    * arrives without a `symbol`. Anything unreadable counts as "not one", so
    * the signal is refused rather than priced against the wrong pair.
@@ -12792,6 +12867,25 @@ class Bot<T extends UserSchema = UserSchema> {
         event.botType = findBot.type
         event.paperContext = findBot.paperContext
         if (action === WebhookActionEnum.start) {
+          const refusal =
+            findBot.type === (BotType.hedgeCombo as BotType)
+              ? await this.hedgeStartDealRefusal(findBot.id, uuid, symbol)
+              : undefined
+          if (refusal) {
+            this.handleWarn(`Webhook ${action} for ${uuid} refused: ${refusal}`)
+            this.noticeWebhookSignal({
+              uuid,
+              action,
+              kind: 'refused',
+              reason: refusal,
+              receivedAt: data.receivedAt,
+            })
+            return {
+              status: StatusEnum.notok as const,
+              reason: refusal,
+              data: null,
+            }
+          }
           // Validated here, before anything is dispatched, so a malformed
           // value comes back to the sender as a 400 instead of a deal opened
           // without the exit it asked for.
@@ -12990,6 +13084,15 @@ class Bot<T extends UserSchema = UserSchema> {
       }
       if (event.botId) {
         this.botEventDb.createData(event)
+      }
+      if (event.botType === BotType.hedgeCombo) {
+        if (action === WebhookActionEnum.startBot) {
+          this.hedgeStartSentAt ??= new Map()
+          this.hedgeStartSentAt.set(uuid, Date.now())
+        }
+        if (action === WebhookActionEnum.stopBot) {
+          this.hedgeStartSentAt?.delete(uuid)
+        }
       }
       const result = call && (await call())
       if (result) {

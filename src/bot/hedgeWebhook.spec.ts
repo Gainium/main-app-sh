@@ -223,6 +223,171 @@ describe('webhook alerts to a hedge bot', () => {
     })
   }
 
+  describe('startDeal on a hedge combo bot', () => {
+    /** One side as stored, on a venue where pairs are named without a dash. */
+    const side = (strategy: string, pair: string[], futures = true) => ({
+      _id: LEGS[strategy === 'LONG' ? 0 : 1],
+      exchange: futures ? 'binanceUsdm' : 'binance',
+      settings: { strategy, pair, futures },
+    })
+    const venue = (pair: string, extra: object = {}) => {
+      const quote = pair.includes('USDT') ? 'USDT' : 'BTC'
+      const base = pair.slice(0, pair.indexOf(quote))
+      return {
+        pair,
+        baseAsset: { name: base },
+        quoteAsset: { name: quote },
+        ...extra,
+      }
+    }
+    const loaded = (
+      sides: ReturnType<typeof side>[],
+      status: string | undefined = 'open',
+      rows: any[] = [venue('AAAUSDT'), venue('BBBUSDT')],
+    ) => {
+      const t = setup()
+      t.run(BotType.hedgeCombo)
+      stored = { type: BotType.hedgeCombo, row: { _id: HEDGE_ID, status } }
+      t.bot.comboBotDb = {
+        readData: async (f: any) =>
+          ok(f.parentBotId === HEDGE_ID ? sides : null),
+      }
+      t.bot.pairsDb = {
+        readData: async (f: any) =>
+          ok(rows.filter((r) => f.pair.$in.includes(r.pair))),
+      }
+      return t
+    }
+    const both = [
+      side('LONG', ['AAAUSDT', 'BBBUSDT']),
+      side('SHORT', ['AAAUSDT']),
+    ]
+    const refusedWith = async (
+      t: ReturnType<typeof setup>,
+      extra: object,
+      reason: RegExp,
+    ) => {
+      const res = await t.send('startDeal', extra)
+      expect(t.posted).to.deep.equal([])
+      expect(res?.status).to.equal(StatusEnum.notok)
+      expect(res.reason).to.match(reason)
+      expect(t.notices).to.have.length(1)
+      expect(t.notices[0]).to.include({
+        uuid: UUID,
+        action: 'startDeal',
+        kind: 'refused',
+        reason: res.reason,
+      })
+    }
+
+    for (const [status, reason] of [
+      ['closed', /^Bot is stopped/],
+      ['archive', /^Bot is archived/],
+    ] as const) {
+      it(`§1.2 is refused while the hedge is ${status}`, async () => {
+        await refusedWith(loaded(both, status), {}, reason)
+        await refusedWith(loaded(both, status), { symbol: 'AAA_USDT' }, reason)
+      })
+    }
+
+    it('§1.2 runs after a startBot of the same hedge, whose status is not written yet', async () => {
+      const t = loaded(both, 'closed')
+      await t.send('startBot', {}, true)
+      await t.send('startDeal', { symbol: 'AAA_USDT' })
+      expect(t.posted.map((p) => p.method)).to.deep.equal([
+        'setStatus',
+        'openDealBySignal',
+      ])
+    })
+
+    it('§1.2 is refused again after a stopBot that followed the start', async () => {
+      const t = loaded(both, 'closed')
+      await t.send('startBot')
+      await t.send('stopBot')
+      t.posted.length = 0
+      await refusedWith(t, {}, /^Bot is stopped/)
+    })
+
+    for (const symbol of ['AAA_USDT', 'AAAUSDT', 'aaa-usdt', 'AAAUSDT.P']) {
+      it(`§1.1 passes ${symbol} on when both sides have the pair`, async () => {
+        const t = loaded(both)
+        await t.send('startDeal', { symbol, tpPerc: '2' })
+        expect(t.posted).to.have.length(1)
+        expect(t.posted[0].method).to.equal('openDealBySignal')
+        expect(t.posted[0].args.slice(0, 2)).to.deep.equal([HEDGE_ID, symbol])
+        expect(t.posted[0].args[3]).to.include({ tpPerc: '2' })
+      })
+    }
+
+    it('§1.3 is refused when one side does not have the pair, naming both', async () => {
+      await refusedWith(
+        loaded(both),
+        { symbol: 'BBB_USDT' },
+        /BBB_USDT.*short side/,
+      )
+    })
+
+    it('§1.3 is refused when neither side has it', async () => {
+      await refusedWith(
+        loaded(both),
+        { symbol: 'CCC_USDT' },
+        /CCC_USDT.*long and short side/,
+      )
+    })
+
+    it('§1.3 a perpetual ticker does not match a dated contract', async () => {
+      const dated = venue('AAAUSDT_270326', { deliveryTime: 1806019200000 })
+      await refusedWith(
+        loaded(
+          [side('LONG', ['AAAUSDT']), side('SHORT', ['AAAUSDT_270326'])],
+          'open',
+          [venue('AAAUSDT'), dated],
+        ),
+        { symbol: 'AAAUSDT.P' },
+        /short side/,
+      )
+    })
+
+    it('§1.3 is refused when the sides cannot be read', async () => {
+      const t = loaded(both)
+      t.bot.comboBotDb = {
+        readData: async () => ({ status: StatusEnum.notok, reason: 'x' }),
+      }
+      await refusedWith(t, { symbol: 'AAA_USDT' }, /could not be checked/)
+    })
+
+    it('§1.4 with no pair is passed on without looking at the sides', async () => {
+      const t = loaded([])
+      await t.send('startDeal')
+      expect(t.posted[0].args.slice(0, 2)).to.deep.equal([HEDGE_ID, undefined])
+    })
+  })
+
+  describe('§1.1 a call to a bot on another service', () => {
+    it('hands the method the arguments it was called with', async () => {
+      const sent: any[] = []
+      const api: any = Object.create((Bot as any).prototype)
+      Object.assign(api, {
+        useBots: false,
+        callExternalBotService: async (...a: any[]) => void sent.push(a),
+      })
+      const overrides = { tpPerc: '2' }
+      const args = [HEDGE_ID, 'AAA_USDT', false, overrides]
+      await api.callBotFunctionFromMeta(
+        LEGS[0],
+        BotType.combo,
+        'openDealBySignal',
+        ...args,
+      )
+      // [type, method, noResponse, ...params]; the receiver spreads params.
+      const received: any[] = []
+      const receiver = (_id: string, _t: string, _m: string, ...a: any[]) =>
+        void received.push(...a)
+      receiver(...(sent[0].slice(3) as [string, string, string]))
+      expect(received).to.deep.equal(args)
+    })
+  })
+
   describe('unchanged', () => {
     it('startDeal still reaches a hedge combo bot', async () => {
       const { posted, run, send } = setup()
