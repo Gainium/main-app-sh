@@ -117,6 +117,7 @@ async function makeBot(
   bot.dealStatusMap = new Map()
   bot.dealSymbolMap = new Map()
   bot.processedFilled = new Map()
+  bot.dealUpdateOrders = new Map()
   bot.pendingClose = new Set()
   bot.allowToPlaceOrders = new Map()
   bot.dealTimersMap = new Map()
