@@ -4411,6 +4411,8 @@ function createBotHelper<
               executedQty: 1,
               updateTime: 1,
               typeOrder: 1,
+              // `isPositionFill` below rejects a row without it (spec 472).
+              status: 1,
             },
             {},
             true,
