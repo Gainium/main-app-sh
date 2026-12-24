@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.159.29] - 2026-12-24
+
+### Fixed
+
+- Spot combo and DCA deals see their own coins again after their pair is removed from the bot, so a grid sell held for lack of coins goes back on the book once they are free
+
 ## [1.159.28] - 2026-12-24
 
 ### Fixed
