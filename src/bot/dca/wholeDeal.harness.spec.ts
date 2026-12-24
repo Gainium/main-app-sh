@@ -490,6 +490,100 @@ describe('DCA whole deals: faults found', () => {
   }
 })
 
+// Spec 474: the process stops while it re-sizes several targets for a reduce.
+describe('DCA whole deals: a stop while targets are re-sized (spec 474)', () => {
+  const deal: DealCase = { ...base, fee: 0, count: 1, tp: 1.5 }
+  const kinds: [string, Partial<DealCase>][] = [
+    ['spot long', {}],
+    ['spot short', { long: false }],
+    ['futures long', { futures: true }],
+    ['futures short', { futures: true, long: false }],
+  ]
+  const check = (name: string, c: DealCase) =>
+    it(name, async function () {
+      this.timeout(0)
+      await expectFine(c)
+    })
+  for (const [kind, over] of kinds) {
+    for (const after of [14, 20, 25]) {
+      check(`§1.1 ${kind}: limit reduce, stop ${after} ms after the fill`, {
+        ...deal,
+        ...over,
+        targets: after === 20 ? [30, 30, 40] : [50, 50],
+        events: [
+          { do: 'entry', share: 1 },
+          { do: 'reduce', share: 0.4, limit: 0.4 },
+          {
+            do: 'restart',
+            after,
+            move: 'profit',
+            share: 1,
+            down: 60,
+            redis: true,
+          },
+        ],
+      })
+    }
+    check(`§1.2 ${kind}: market reduce, stop before the snapshot`, {
+      ...deal,
+      ...over,
+      targets: [50, 50],
+      events: [
+        { do: 'entry', share: 1 },
+        { do: 'reduce', share: 0.4, stopAfter: 40 },
+      ],
+    })
+  }
+  check('§1.1 the reported deal', {
+    market: {
+      tickDecimals: 2,
+      step: 0.001,
+      minQty: 0.001,
+      minNotional: 1,
+      price: 3860.5,
+    },
+    futures: false,
+    long: true,
+    fee: 0,
+    value: 123.54,
+    count: 2,
+    step: 1,
+    tp: 0.8,
+    targets: [50, 50],
+    sl: 45,
+    events: [
+      { do: 'entry', share: 1 },
+      {
+        do: 'restart',
+        after: 3000,
+        move: 'entry',
+        share: 0.3,
+        down: 6,
+        redis: false,
+      },
+      {
+        do: 'restart',
+        after: 0,
+        move: 'entry',
+        share: 0.6,
+        down: 111,
+        redis: true,
+      },
+      { do: 'reduce', share: 0.5, limit: 0.4 },
+      {
+        do: 'restart',
+        after: 14,
+        move: 'profit',
+        share: 1,
+        down: 92,
+        redis: true,
+      },
+      { do: 'drift', perc: -0.46 },
+      { do: 'edit', patch: { ordersCount: 4, activeOrdersCount: 4 } },
+    ],
+  })
+})
+
 // Main-app spec `589`: an addition is booked once, however often the bot starts.
 describe('DCA whole deals: added funds over restarts', () => {
   const add = (share: number, more = {}) =>

@@ -617,6 +617,11 @@ import {
 } from '../db/dbInit'
 import { RunWithDelay } from '../utils/delay'
 import { dcaTpRestartFilter, dcaTpSnapshotStale } from './dca/tpSnapshotStale'
+import {
+  isMultiTarget,
+  reduceRestartFilter,
+  reduceSnapshotStale,
+} from './dca/reduceSnapshotStale'
 import { DealStats } from './worker/statsService'
 import RedisClient from '../db/redis'
 import {
@@ -21007,6 +21012,8 @@ function createDCABotHelper<
       _botId: string,
       dealId: string,
       unsentTPs: Set<string>,
+      /** A reduce filled: targets of the right number can be of the old size. */
+      afterReduce = false,
     ): Promise<void> {
       const deal = this.getDeal(dealId)
       if (!deal || deal.closeBySl || deal.closeByTp) {
@@ -21028,7 +21035,7 @@ function createDCABotHelper<
           !(this.botType === BotType.dca && o.reduceFundsId) &&
           !unsentTPs.has(o.clientOrderId),
       )
-      if (restingTPs.length === tpOrdersInCurrent.length) {
+      if (!afterReduce && restingTPs.length === tpOrdersInCurrent.length) {
         await this.resizeTpBehindFills(deal, restingTPs, tpOrdersInCurrent)
         return
       }
@@ -21076,6 +21083,13 @@ function createDCABotHelper<
         )
       }
     }
+
+    /** Every placement asked for so far for the deal has finished. */
+    @IdMute(mutex, (botId: string, dealId: string) => `${botId}${dealId}`)
+    private async dealPlacementsDone(
+      _botId: string,
+      _dealId: string,
+    ): Promise<void> {}
 
     /**
      * The process stopped after it booked an entry fill and before it re-sized
@@ -21196,6 +21210,20 @@ function createDCABotHelper<
           // A reduce-funds fill found here re-plans the deal's take-profit
           // itself; the other reduce orders can have filled too.
           let reduceFilled = false
+          // Of a take-profit ladder the reduces are asked about first: the
+          // targets are then read as their booking left them. Spec 474.
+          const ladder =
+            !!deal &&
+            !forTPCheck &&
+            this.botType === BotType.dca &&
+            [...activeTPSLOrders, ...deal.currentOrders].some(
+              (o) => o.tpSlTarget,
+            )
+          if (ladder) {
+            activeTPSLOrders.sort(
+              (a, b) => +!!b.reduceFundsId - +!!a.reduceFundsId,
+            )
+          }
           // A deal that closes at MARKET rests no take-profit, but it can hold
           // one it SENT moments before the restart, whose fill report the old
           // process never handled. Ask the venue about it too, and act only on
@@ -21206,8 +21234,15 @@ function createDCABotHelper<
               if (this.isOrderQuarantined(activeTPSLOrder)) continue
               if (this.restartProbeExhausted()) continue
               // The take-profit snapshot predates that re-plan: reading it
-              // now would place a cancelled one again.
-              if (reduceFilled && !activeTPSLOrder.reduceFundsId) continue
+              // now would place a cancelled one again. A target that still
+              // rests after it is asked about: the old process can have
+              // cancelled it for the same fill. Spec 474 §1.1.
+              if (reduceFilled && !activeTPSLOrder.reduceFundsId) {
+                if (!ladder) continue
+                await this.dealPlacementsDone(this.botId, dealId)
+                const now = this.getOrderFromMap(activeTPSLOrder.clientOrderId)
+                if (!now || !this.orderStatuses.includes(now.status)) continue
+              }
               // Bounded retry on a transient, exactly as the reconnect pass
               // does. This loop was a single shot: one lookup blip rendered
               // as "not found" skipped the order for the whole restart, and
@@ -21392,6 +21427,15 @@ function createDCABotHelper<
             }
           }
 
+          if (reduceFilled && ladder) {
+            await this.dealPlacementsDone(this.botId, dealId)
+            await this.placeMissingGridTps(
+              this.botId,
+              dealId,
+              unsentTPs,
+              true,
+            )
+          }
           if (targetFilled || reduceFilled) {
             continue main
           }
@@ -44702,22 +44746,38 @@ function createDCABotHelper<
     /**
      * Extra Mongo conditions (ORed) for the restored deals whose stored copy
      * may be newer than the Redis snapshot. On a DCA deal, a take-profit edit
-     * the snapshot may lack (spec 378); Combo overrides both hooks.
+     * the snapshot may lack (spec 378), or a reduce of a multi-target deal
+     * (spec 474); Combo overrides both hooks.
      */
     protected snapshotStaleDealFilter(): Record<string, unknown>[] {
-      return dcaTpRestartFilter([...this.deals.values()].map((d) => d.deal))
+      const deals = [...this.deals.values()].map((d) => d.deal)
+      return [
+        ...dcaTpRestartFilter(deals),
+        ...reduceRestartFilter(deals.filter((d) => this.multiTargetDeal(d))),
+      ]
+    }
+
+    /** The deal closes through several targets, by its own or bot settings. */
+    private multiTargetDeal(deal: ExcludeDoc<Deal>): boolean {
+      return isMultiTarget({ ...this.data?.settings, ...deal.settings })
     }
 
     /**
      * Why the stored copy of a restored deal must win over the snapshot, or
      * `null` to keep the snapshot. On a DCA deal, take-profit settings that
-     * differ from the snapshot's (spec 378).
+     * differ from the snapshot's (spec 378), or, with several targets, a
+     * reduce the snapshot lacks (spec 474).
      */
     protected snapshotStaleReason(
       snapshot: ExcludeDoc<Deal>,
       stored: ExcludeDoc<Deal>,
     ): string | null {
-      return dcaTpSnapshotStale(snapshot, stored)
+      return (
+        dcaTpSnapshotStale(snapshot, stored) ??
+        (this.multiTargetDeal(snapshot)
+          ? reduceSnapshotStale(snapshot, stored)
+          : null)
+      )
     }
 
     /**

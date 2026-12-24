@@ -57,7 +57,8 @@ export type Event =
   | { do: 'save' }
   /** `entry`: another entry of a single position (spec `139`) */
   | { do: 'add'; share: number; limit?: number; entry?: boolean }
-  | { do: 'reduce'; share: number; limit?: number }
+  /** `stopAfter`: the process dies this many ms after the user asked */
+  | { do: 'reduce'; share: number; limit?: number; stopAfter?: number }
   | { do: 'edit'; patch: Record<string, unknown> }
   /** the exchange cancels a resting order on its own */
   | { do: 'venueCancel'; which: 'entry' | 'close' }
@@ -451,7 +452,7 @@ export class Play {
         ) {
           leg.closing = true
         }
-        await call(`${e.do} funds`, () =>
+        const ask = () =>
           bot[adds ? 'addDealFunds' : 'reduceDealFunds'](leg.id, leg.dealId, {
             qty: size(e.share, leg.held),
             asset: 'base',
@@ -459,8 +460,15 @@ export class Play {
             useLimitPrice: !!limit,
             ...(e.do === 'add' && e.entry ? { positionEntry: true } : {}),
             ...(limit ? { limitPrice: `${limit}` } : {}),
-          }),
-        )
+          })
+        if (e.do === 'reduce' && e.stopAfter !== undefined) {
+          // Nobody waits for the answer of a process that dies.
+          void run(ask)
+          await w.pass(e.stopAfter)
+          await this.restart(leg, 60)
+        } else {
+          await call(`${e.do} funds`, ask)
+        }
         break
       }
       case 'edit':
