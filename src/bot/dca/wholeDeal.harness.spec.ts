@@ -611,6 +611,41 @@ describe('DCA whole deals: faults found', () => {
   }
 })
 
+// Spec 481 §1.1: a target part-fills, the process restarts and the take profit
+// is edited while the start is still catching up.
+describe('DCA whole deals: a take profit edit right after a restart (spec 481)', () => {
+  const kinds: [string, Partial<DealCase>][] = [
+    ['futures long', { futures: true }],
+    ['futures short', { futures: true, long: false }],
+    ['spot long', { futures: false }],
+  ]
+  for (const [kind, over] of kinds) {
+    it(`§1.1 ${kind}: the new targets are sized for what is held`, async function () {
+      this.timeout(0)
+      await expectFine({
+        ...base,
+        fee: 0,
+        count: 0,
+        tp: 1.5,
+        targets: [30, 30, 40],
+        sl: 0,
+        ...over,
+        events: [
+          {
+            do: 'restart',
+            after: 10,
+            move: 'profit',
+            share: 0.6,
+            down: 73,
+            redis: true,
+          },
+          { do: 'edit', patch: { tpPerc: '2.25' } },
+        ],
+      })
+    })
+  }
+})
+
 // Spec 474: the process stops while it re-sizes several targets for a reduce.
 describe('DCA whole deals: a stop while targets are re-sized (spec 474)', () => {
   const deal: DealCase = { ...base, fee: 0, count: 1, tp: 1.5 }

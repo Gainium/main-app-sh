@@ -230,6 +230,27 @@ describe('a take-profit-only deal edit leaves the DCA orders resting', () => {
       expect(raised.resent).to.equal(0)
     })
 
+    // Spec 481 §1.1. After a restart the deal in memory can be another copy
+    // than the one being rebuilt, still with the plan of before the edit.
+    it('tpOnly places the sizes it has just planned, not the ones in memory', async () => {
+      const { bot, deal, raised } = buildBot()
+      const live = {
+        ...deal,
+        currentOrders: [
+          { type: TypeOrderEnum.dealTP, price: 3050, qty: 2 },
+          { type: TypeOrderEnum.dealRegular, price: 2800, qty: 1 },
+        ],
+      }
+      bot.getDeal = (id?: string) => (id === DEAL_ID ? live : undefined)
+      bot.getOrdersToRestartAfterSettingsUpdate =
+        Helper.prototype.getOrdersToRestartAfterSettingsUpdate
+      await bot.rebuildDealOrders(deal, DEAL_ID, { tpOnly: true })
+      expect(raised.cancelled).to.deep.equal(['D-TP-52'])
+      expect(
+        raised.placed.map((o: any) => [o.type, o.price, o.qty]),
+      ).to.deep.equal([[TypeOrderEnum.dealTP, 3100, 1]])
+    })
+
     it('a full rebuild still replaces the whole book', async () => {
       const { bot, deal, raised } = buildBot()
       await bot.rebuildDealOrders(deal, DEAL_ID)

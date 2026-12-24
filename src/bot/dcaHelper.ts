@@ -46228,7 +46228,8 @@ function createDCABotHelper<
         // take profit is taken straight from the rebuilt deal orders.
         const toPlace = this.combo
           ? { new: findDeal.currentOrders, cancel: [] }
-          : await this.getOrdersToRestartAfterSettingsUpdate(dealId)
+          : // This rebuild's plan, as in the full rebuild below.
+            this.findDiff(findDeal.currentOrders, [])
         await this.placeOrders(
           this.botId,
           findDeal.deal.symbol.symbol,
