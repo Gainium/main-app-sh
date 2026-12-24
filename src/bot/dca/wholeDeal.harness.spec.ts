@@ -15,10 +15,12 @@ process.env.NODE_ENV = 'testing'
  * `-g 'one case'`; `DEAL_LOG=1` prints the engine's log.
  */
 import { describe, it } from 'mocha'
+import { expect } from 'chai'
 import { checkRules } from '../orderMathRules.harness'
 import {
   DealCase,
   Event,
+  Play,
   drawDeal,
   playDeal,
   simplerDeal,
@@ -724,6 +726,68 @@ describe('DCA whole deals: added funds over restarts', () => {
       })
     })
   }
+})
+
+// Spec 475: a DCA order is part filled and the user reduces twice at a limit.
+describe('DCA whole deals: limit reduces beside a part filled DCA order (spec 475)', () => {
+  const reduces = (second: number, long: boolean, futures = false) => ({
+    ...base,
+    futures,
+    long,
+    fee: 0,
+    count: 1,
+    tp: 1.5,
+    events: [
+      { do: 'entry', share: 0.6 },
+      { do: 'reduce', share: 0.6, limit: 2 },
+      { do: 'reduce', share: second, limit: 2 },
+    ] as Event[],
+  })
+  const play = async (c: DealCase) => {
+    const deal = new Play(c)
+    const out = await deal.run()
+    expect(out, JSON.stringify(c)).to.deep.equal([])
+    return deal.legs[0]
+  }
+
+  for (const fee of [0, 0.001]) {
+    it(`§1.1 spot short: the second reduce closes the deal for all it holds (fee ${fee})`, async function () {
+      this.timeout(0)
+      await play({ ...reduces(0.6, false), fee })
+    })
+  }
+
+  it('§1.1 spot short: the close orders fill, nothing is bought on top and the deal ends', async function () {
+    this.timeout(0)
+    const c = reduces(0.6, false)
+    c.events.push({ do: 'profit', share: 1 }, { do: 'profit', share: 1 })
+    const leg = await play(c)
+    expect(leg.ended).to.equal(true)
+    expect(+leg.held).to.equal(0)
+    // the limit filled: no market close was needed to end the deal
+    expect(
+      leg.venueOrders.filter((o) => o.side === 'BUY' && +o.executed > 0),
+    ).to.have.length(1)
+  })
+
+  const kinds: [string, boolean, boolean][] = [
+    ['spot long', true, false],
+    ['futures long', true, true],
+    ['futures short', false, true],
+  ]
+  for (const [kind, long, futures] of kinds) {
+    it(`§1.3 ${kind}: a second reduce for less than is held rests as a reduce`, async function () {
+      this.timeout(0)
+      const leg = await play(reduces(0.3, long, futures))
+      expect(leg.rows.filter((o) => o.reduceFundsId)).to.have.length(2)
+    })
+  }
+
+  it('§1.3 spot short: a second reduce for less than is left rests as a reduce', async function () {
+    this.timeout(0)
+    const leg = await play(reduces(0.3, false))
+    expect(leg.rows.filter((o) => o.reduceFundsId)).to.have.length(2)
+  })
 })
 
 describe('DCA whole deals: generated', () => {

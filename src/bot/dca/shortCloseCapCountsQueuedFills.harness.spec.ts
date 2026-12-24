@@ -110,7 +110,7 @@ const sell = (id: string, typeOrder: string, f: typeof BO): any => ({
 
 let Helper: any
 
-const makeBot = () => {
+const makeBot = (market = MARKET, info = INFO) => {
   const deal = makeDeal()
   const orders = [sell('BO', 'dealStart', BO), sell('RO', 'dealRegular', SO)]
   const sent: any[] = []
@@ -175,7 +175,7 @@ const makeBot = () => {
       return settings
     }
     async getExchangeInfo() {
-      return INFO
+      return info
     }
     async getUserFee() {
       return FEE
@@ -184,10 +184,10 @@ const makeBot = () => {
       return 5
     }
     async getLatestPrice() {
-      return MARKET
+      return market
     }
     async getFreshPrice() {
-      return MARKET
+      return market
     }
     async getUsdRate() {
       return 1
@@ -219,7 +219,7 @@ const makeBot = () => {
       return false
     }
     async sendGridToExchange(grid: any) {
-      sent.push(grid)
+      sent.push({ ...grid })
       return { ...grid, clientOrderId: grid.newClientOrderId, status: 'NEW' }
     }
     async closeDeal() {}
@@ -299,5 +299,81 @@ describe('a spot SHORT close counts queued entry fills in its quote cap (spec 44
     await close(bot)
     expect(sent).to.have.length(1)
     expect(+sent[0].qty).to.be.at.most(0.00102)
+  })
+})
+
+/**
+ * Spec `475`. The deal sold 0.001 for 50 and the market is at 52000, where 50
+ * buys back less than 0.001.
+ */
+describe('a spot SHORT limit close is capped at the price it is sent at (spec 475)', () => {
+  const RISEN = 52000
+  const booked = BO.quote * 0.999 * 0.999
+  const closeAt = (bot: any, closeType: CloseDCATypeEnum, price: number) =>
+    bot.closeDealById(
+      BOT_ID,
+      DEAL_ID,
+      closeType,
+      true,
+      false,
+      false,
+      false,
+      `${price}`,
+      undefined,
+      false,
+    )
+
+  before(function () {
+    this.timeout(180000)
+    Helper ??= createRequire(__filename)('../dcaHelper').default(
+      class {
+        math = new MathHelper()
+        constructor(..._a: any[]) {}
+      } as any,
+    )
+  })
+
+  it('§1.2 a limit below the market buys back all that was sold', async () => {
+    const { bot, sent } = makeBot(RISEN)
+    await closeAt(bot, CloseDCATypeEnum.closeByLimit, 49000)
+    expect(sent).to.have.length(1)
+    expect(sent[0].price).to.equal(49000)
+    expect(+sent[0].qty).to.be.at.least(BO.qty)
+    expect(sent[0].qty * 49000).to.be.at.most(booked)
+  })
+
+  it('§1.2 a limit above the market is capped at the market', async () => {
+    const { bot, sent } = makeBot(RISEN)
+    await closeAt(bot, CloseDCATypeEnum.closeByLimit, 53000)
+    expect(sent).to.have.length(1)
+    expect(+sent[0].qty).to.equal(0.00095)
+  })
+
+  it('§1.3 unchanged: a market close with a nominal price is capped at the market', async () => {
+    const { bot, sent } = makeBot(RISEN)
+    await closeAt(bot, CloseDCATypeEnum.closeByMarket, 49000)
+    expect(sent).to.have.length(1)
+    expect(+sent[0].qty).to.equal(0.00095)
+  })
+
+  it('§1.2 the exchange minimum is checked at the price that is sent', async () => {
+    const { bot, sent } = makeBot(RISEN, {
+      ...INFO,
+      // 0.00101 is worth 49.49 at the limit and 52.52 at the market
+      quoteAsset: { ...INFO.quoteAsset, minAmount: 49.7 },
+    })
+    await closeAt(bot, CloseDCATypeEnum.closeByLimit, 49000)
+    expect(sent).to.have.length(0)
+  })
+
+  it('§1.2 a combo limit close is capped at its price too', async () => {
+    const { bot, sent } = makeBot(RISEN)
+    bot.combo = true
+    bot.getTPOrder = async () => [
+      { qty: BO.qty, price: RISEN, side: 'BUY', type: 'LIMIT' },
+    ]
+    await closeAt(bot, CloseDCATypeEnum.closeByLimit, 49000)
+    expect(sent).to.have.length(1)
+    expect(+sent[0].qty).to.equal(BO.qty)
   })
 })

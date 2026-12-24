@@ -11779,6 +11779,9 @@ function createDCABotHelper<
       // is replaced by a fresh venue read instead of being trusted for up to
       // `priceTimeout`.
       freshPrice = false,
+      // Spec `475`. The price a limit close is sent at, when it is not the
+      // market's. A spot SHORT buy-back is paid for at this price.
+      limitPrice?: number,
     ) {
       const symbol = await this.getExchangeInfo(findDeal.deal.symbol.symbol)
       const priceRequest = freshPrice
@@ -11888,15 +11891,18 @@ function createDCABotHelper<
             )
             if (tpOrder.qty * tpOrder.price > quote && quote) {
               const uncapped = tpOrder.qty
-              tpOrder.qty = this.math.round(
-                quote / tpOrder.price,
-                precision,
-                true,
+              // Spec `475`: a buy limit above the market fills at the market.
+              const payPrice = limitPrice
+                ? Math.min(limitPrice, tpOrder.price)
+                : tpOrder.price
+              tpOrder.qty = Math.min(
+                uncapped,
+                this.math.round(quote / payPrice, precision, true),
               )
               const dealId = `${findDeal.deal._id}`
               const refused =
                 (tpOrder.qty < symbol.baseAsset.minAmount ||
-                  tpOrder.qty * tpOrder.price < symbol.quoteAsset.minAmount) &&
+                  tpOrder.qty * payPrice < symbol.quoteAsset.minAmount) &&
                 this.botType !== BotType.combo
               // Spec `349` §4.4. The cut comes out of the carry in the order
               // first; a refusal leaves none in it and owes what the deal
@@ -12125,6 +12131,8 @@ function createDCABotHelper<
       sl = false,
       // Spec `363` — see `prepareTpOrder`.
       marketClose = false,
+      // Spec `475` — see `prepareTpOrder`.
+      limitPrice?: number,
     ) {
       if (!this.combo) {
         return this.prepareTpOrder(
@@ -12135,6 +12143,7 @@ function createDCABotHelper<
           true,
           marketClose,
           true,
+          limitPrice,
         )
       }
       const dealId = findDeal.deal._id
@@ -12169,6 +12178,7 @@ function createDCABotHelper<
         true,
         marketClose,
         true,
+        limitPrice,
       )
       if (!tpOrder || !pending.length || this.coinm) {
         return tpOrder
@@ -12578,6 +12588,7 @@ function createDCABotHelper<
             slSource,
             sl,
             marketClose,
+            !marketClose && +price > 0 ? +price : undefined,
           )
           if (tpOrder) {
             if (tpOrder.qty <= 0) {
@@ -48269,11 +48280,14 @@ function createDCABotHelper<
         price,
       )
       const tpQty = tpOrder?.[0]?.qty ?? 0
-      // What a resting DCA order has bought so far is in the position, but not
+      // What a resting DCA order has filled so far is in the position, but not
       // in the take profit until that order completes: a smaller reduce must
-      // not close the deal over it.
+      // not close the deal over it. A spot SHORT take profit counts it already
+      // (`livePartFills`, spec `458`), so there it is not added again.
       const partBought =
-        this.botType === BotType.dca && !this.coinm
+        this.botType === BotType.dca &&
+        !this.coinm &&
+        (this.futures || this.isLong)
           ? this.getOrdersByStatusAndDealId({
               status: 'PARTIALLY_FILLED',
               dealId,
