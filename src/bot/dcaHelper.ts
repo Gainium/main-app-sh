@@ -28756,6 +28756,13 @@ function createDCABotHelper<
             (o) => o.typeOrder === TypeOrderEnum.dealTP && !o.reduceFundsId,
           ),
         ]
+        // Spec 480. `tpSlTargetFilled` gets a target once its fill is booked.
+        // The quantity below is already net of every filled close, so a target
+        // filled but not booked yet has to count as done here too.
+        const doneTargets = new Set<string | undefined>([
+          ...((deal?.tpSlTargetFilled ?? []) as string[]),
+          ...filledCloseOrders.map((o) => o.tpSlTarget),
+        ])
         const findDeal = this.getDeal(dealId)
         const pendingReduceFunds = findDeal
           ? this.getPendingReduceFunds(findDeal, deal?.tpHistory)
@@ -29890,18 +29897,13 @@ function createDCABotHelper<
           let ladderPriceUnusable = false
           tpOrders = []
           const usedTp = (settings.multiTp ?? [])
-            .filter((mtp) =>
-              ((deal?.tpSlTargetFilled ?? []) as string[]).includes(mtp.uuid),
-            )
+            .filter((mtp) => doneTargets.has(mtp.uuid))
             .reduce((acc, tp) => acc + +tp.amount, 0)
           ;(settings.multiTp ?? [])
-            .filter(
-              (tp) =>
-                !((deal?.tpSlTargetFilled ?? []) as string[]).includes(tp.uuid),
-            )
+            .filter((tp) => !doneTargets.has(tp.uuid))
             .sort((a, b) => +a.target - +b.target)
             .map((tp, index, pending) => {
-              if (end || deal?.tpSlTargetFilled?.includes(tp.uuid)) {
+              if (end || doneTargets.has(tp.uuid)) {
                 return null
               }
               let price = this.math.round(
@@ -30086,18 +30088,13 @@ function createDCABotHelper<
           let ladderPriceUnusable = false
           tpOrders = []
           const usedSl = (settings.multiSl ?? [])
-            .filter((mtp) =>
-              ((deal?.tpSlTargetFilled ?? []) as string[]).includes(mtp.uuid),
-            )
+            .filter((mtp) => doneTargets.has(mtp.uuid))
             .reduce((acc, tp) => acc + +tp.amount, 0)
           ;(settings.multiSl ?? [])
-            .filter(
-              (tp) =>
-                !((deal?.tpSlTargetFilled ?? []) as string[]).includes(tp.uuid),
-            )
+            .filter((tp) => !doneTargets.has(tp.uuid))
             .sort((a, b) => +b.target - +a.target)
             .map((tp, index, pending) => {
-              if (end || deal?.tpSlTargetFilled?.includes(tp.uuid)) {
+              if (end || doneTargets.has(tp.uuid)) {
                 return null
               }
               let price = this.math.round(

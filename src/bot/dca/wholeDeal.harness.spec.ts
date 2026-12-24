@@ -572,6 +572,36 @@ describe('DCA whole deals: faults found', () => {
       },
       true,
     ],
+    // Spec 480 §1.1.
+    [
+      'the last target covers all that is held when a reduce and a target fill together (spot short)',
+      {
+        ...plain,
+        futures: false,
+        long: false,
+        terminal: 'smart',
+        targets: [30, 30, 40],
+        events: [
+          { do: 'reduce', share: 0.3, limit: 2 },
+          { do: 'drift', perc: -2.77 },
+        ],
+      },
+    ],
+    [
+      'the last target covers all that is held when a reduce and a target fill together (hedge)',
+      {
+        ...plain,
+        futures: true,
+        long: true,
+        targets: [30, 30, 40],
+        events: [
+          { do: 'venueCancel', which: 'entry' },
+          { do: 'reduce', share: 0.3, limit: 2 },
+          { do: 'drift', perc: -2.37 },
+        ],
+      },
+      true,
+    ],
   ]
   for (const [name, c, hedge] of pinned) {
     it(name, async function () {
