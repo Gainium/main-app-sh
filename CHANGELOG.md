@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.159.37] - 2026-12-24
+
+### Fixed
+
+- A nearly filled take profit target keeps counting after the deal's orders are rebuilt, so the exit orders match what the deal holds
+
 ## [1.159.36] - 2026-12-24
 
 ### Fixed
