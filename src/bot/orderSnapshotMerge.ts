@@ -37,9 +37,9 @@ const executed = (o: { executedQty?: string | number | null }) =>
   +(o.executedQty ?? 0) > 0
 
 /**
- * Snapshot rows still held as a bare NEW (nothing executed) that Mongo's open
- * read did not return. Mongo either never got the row, or holds it in a state
- * the snapshot's lost write would have recorded. Spec 210.
+ * Snapshot rows still held open that Mongo's open read did not return. Mongo
+ * either never got the row, or holds it in a state the snapshot's lost write
+ * would have recorded. Specs 210, 482.
  */
 export const unconfirmedOpenSnapshotIds = <
   T extends {
@@ -54,7 +54,9 @@ export const unconfirmedOpenSnapshotIds = <
   const open = new Set(dbOpen.map((o) => o.clientOrderId))
   return snapshot
     .filter(
-      (o) => o.status === 'NEW' && !executed(o) && !open.has(o.clientOrderId),
+      (o) =>
+        (o.status === 'NEW' || o.status === 'PARTIALLY_FILLED') &&
+        !open.has(o.clientOrderId),
     )
     .map((o) => o.clientOrderId)
 }
@@ -101,4 +103,36 @@ export const dropOrdersEndedUnfilled = <
     return true
   })
   return { orders, dropped }
+}
+
+/**
+ * Takes Mongo's FILLED row for every order the snapshot still holds open.
+ *
+ * A fill is written to Mongo at once, but the snapshot only learns of it on
+ * its next delayed write. The deal is restored from a copy of its own, which
+ * can already count that fill; with the order restored open, the restart check
+ * asked the venue, heard FILLED and counted it a second time. Rows that ended
+ * CANCELED stay as they are: the restart check books their part fill.
+ */
+export const takeFilledRows = <
+  T extends { clientOrderId: string; status?: string },
+>(
+  snapshot: T[],
+  dbRows: T[],
+): { orders: T[]; taken: string[] } => {
+  const filled = new Map(
+    dbRows
+      .filter((r) => r.status === 'FILLED')
+      .map((r) => [r.clientOrderId, r]),
+  )
+  const taken: string[] = []
+  const orders = snapshot.map((o) => {
+    const row =
+      statusRank(o.status) < 2 ? filled.get(o.clientOrderId) : undefined
+    if (row) {
+      taken.push(o.clientOrderId)
+    }
+    return row ?? o
+  })
+  return { orders, taken }
 }

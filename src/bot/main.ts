@@ -186,6 +186,7 @@ import { poisonedSnapshotProfitField } from './redisSnapshotGuard'
 import {
   dropOrdersEndedUnfilled,
   mergeOpenOrdersIntoSnapshot,
+  takeFilledRows,
   unconfirmedOpenSnapshotIds,
 } from './orderSnapshotMerge'
 import { venueAnswerRegressesRow } from './venueAnswerRegression'
@@ -1387,6 +1388,12 @@ class MainBot<T extends IMainBot> {
     price: number
   }
   botType: BotType
+  /**
+   * Orders the last cold load took from Mongo as FILLED while the redis
+   * snapshot still held them open. Read once, by the check of which of them
+   * the restored deals already count. Spec 482.
+   */
+  protected filledSinceSnapshot?: Set<string>
   /** Canceled orders queue */
   private canceledMap: Map<string, number> = new Map()
   /**
@@ -7478,6 +7485,15 @@ class MainBot<T extends IMainBot> {
   }
 
   /**
+   * Whether a cold load may restore this row FILLED although the snapshot
+   * holds it open. Only for a bot that checks afterwards whether its deals
+   * count the fill; for any other, the restart check still books it. Spec 482.
+   */
+  protected takesFilledRow(_order: ClearOrderSchema): boolean {
+    return false
+  }
+
+  /**
    * Read orders from {@link MainBot#ordersDb}<br />
    *
    * @returns {Promise<ClearOrderSchema[]>} Array of orders
@@ -7582,8 +7598,12 @@ class MainBot<T extends IMainBot> {
         // so a deal re-pricing its entry at the restart came back holding the
         // cancelled entry as live, and `placeBaseOrder` refused the new one as
         // "already have and active base order" — nothing on the venue. Ask
-        // Mongo about only the NEW rows its open read did not confirm, by
+        // Mongo about only the open rows its open read did not confirm, by
         // `clientOrderId` (unique index); usually there are none. Spec 210.
+        //
+        // One that FILLED since is taken from Mongo whole. The restored deal
+        // can count that fill already, and restored open the order was asked
+        // for on the venue and counted again. Spec 482.
         const unconfirmed = unconfirmedOpenSnapshotIds(
           merged.orders,
           open.data.result,
@@ -7595,9 +7615,9 @@ class MainBot<T extends IMainBot> {
         const ended = await this.ordersDb.readData(
           {
             clientOrderId: { $in: unconfirmed },
-            status: { $in: ['CANCELED', 'EXPIRED'] },
+            status: { $in: ['CANCELED', 'EXPIRED', 'FILLED'] },
           },
-          { clientOrderId: 1, status: 1, executedQty: 1 },
+          undefined,
           {},
           true,
         )
@@ -7608,7 +7628,17 @@ class MainBot<T extends IMainBot> {
           this.endMethod(id)
           return merged.orders
         }
-        const kept = dropOrdersEndedUnfilled(merged.orders, ended.data.result)
+        const { orders: current, taken } = takeFilledRows(
+          merged.orders,
+          ended.data.result.filter((o) => this.takesFilledRow(o)),
+        )
+        this.filledSinceSnapshot = new Set(taken)
+        if (taken.length) {
+          this.handleLog(
+            `Took ${taken.length} orders open in redis but FILLED in DB: ${taken.join(', ')}`,
+          )
+        }
+        const kept = dropOrdersEndedUnfilled(current, ended.data.result)
         if (kept.dropped.length) {
           this.handleLog(
             `Dropped ${kept.dropped.length} orders open in redis but ended unfilled in DB: ${kept.dropped.join(', ')}`,

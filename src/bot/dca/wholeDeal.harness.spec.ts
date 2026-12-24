@@ -602,11 +602,187 @@ describe('DCA whole deals: faults found', () => {
       },
       true,
     ],
+    // Spec 482 §1.1: the restored deal counted the DCA fill, the order copy
+    // still held the order open.
+    [
+      'a DCA fill the restored deal counts is not counted again (hedge)',
+      {
+        ...plain,
+        futures: true,
+        long: true,
+        events: [
+          { do: 'restart', after: 22, share: 0.3, down: 71, redis: false },
+          { do: 'venueCancel', which: 'entry' },
+          { do: 'profit', share: 0.6 },
+          {
+            do: 'restart',
+            after: 500,
+            move: 'entry',
+            share: 1,
+            down: 31,
+            redis: true,
+          },
+          { do: 'add', share: 0.3, limit: 2 },
+          { do: 'edit', patch: { tpPerc: '2.25' } },
+        ],
+      },
+      true,
+    ],
   ]
   for (const [name, c, hedge] of pinned) {
     it(name, async function () {
       this.timeout(0)
       await expectFine(c, hedge)
+    })
+  }
+})
+
+// Spec 482: the process stops after an order filled and before the order copy
+// in Redis learned of it. The deal is restored from a copy of its own, which
+// either counts that fill already or does not.
+describe('DCA whole deals: a fill the order copy missed before a restart (spec 482)', () => {
+  type Kind = {
+    first?: Event
+    move: 'entry' | 'profit'
+    targets?: number[]
+  }
+  const fills: Record<string, Kind> = {
+    'DCA order': { move: 'entry' },
+    'part filled DCA order': {
+      first: { do: 'entry', share: 0.4 },
+      move: 'entry',
+    },
+    'take profit target': { move: 'profit', targets: [30, 70] },
+    'limit reduce': {
+      first: { do: 'reduce', share: 0.4, limit: 0.5 },
+      move: 'profit',
+    },
+    'limit add': { first: { do: 'add', share: 0.4, limit: 1 }, move: 'entry' },
+  }
+  const sides: [string, Partial<DealCase>][] = [
+    ['futures long', { futures: true }],
+    ['futures short', { futures: true, long: false }],
+    ['spot long', {}],
+    ['spot short', { long: false }],
+  ]
+  const copy = (x: unknown) => JSON.parse(JSON.stringify(x))
+  /** What a deal's books say, to compare two runs. */
+  const books = (d: any) => ({
+    size: +(+d.size).toFixed(6),
+    base: +(+d.currentBalances.base).toFixed(6),
+    quote: +(+d.currentBalances.quote).toFixed(4),
+    levels: d.levels.complete,
+    funds: d.funds?.length ?? 0,
+    reduced: d.reduceFunds?.length ?? 0,
+    targets: d.tpFilledHistory?.length ?? 0,
+  })
+  /**
+   * Fills one order, then restarts from an order copy that missed the fill.
+   * `deal` is the copy the deal comes back from: with the fill, without it, or
+   * null for no restart at all. `gap` puts the deal's ledger off by an
+   * unrelated amount first.
+   */
+  const run = async (
+    c: DealCase,
+    kind: Kind,
+    deal: 'counts it' | 'lacks it' | null,
+    gap = 0,
+  ) => {
+    const p: any = new Play(c)
+    const leg = p.legs[0]
+    const redis = () => p.w.redis.hashes.get(leg.id)
+    const fine = (out: string[]) =>
+      gap ? undefined : expect(out).to.deep.equal([])
+    try {
+      await p.open()
+      if (kind.first) {
+        await p.apply(leg, kind.first)
+        expect(await p.settled()).to.deep.equal([])
+      }
+      if (gap) {
+        const live = leg.sim.bot.getDeal(`${leg.dealRow._id}`).deal
+        for (const d of [live, leg.dealRow]) {
+          d.currentBalances = {
+            ...d.currentBalances,
+            base: d.currentBalances.base + gap,
+          }
+        }
+      }
+      const before = { row: copy(leg.dealRow), orders: copy(leg.rows) }
+      const open = new Set(
+        leg.venueOrders
+          .filter((o: any) => o.status !== 'FILLED')
+          .map((o: any) => o.clientOrderId),
+      )
+      p.moveTo(leg, kind.move, 1)
+      p.tick()
+      await p.w.pass(500)
+      const filled = leg.rows.filter(
+        (r: any) => open.has(r.clientOrderId) && r.status === 'FILLED',
+      )
+      expect(filled, 'orders filled').to.have.length(1)
+      if (deal) {
+        leg.sim.kill()
+        const id = filled[0].clientOrderId
+        const stale = before.orders.find((r: any) => r.clientOrderId === id)
+        redis().set(
+          'orders',
+          JSON.stringify(
+            leg.rows.map((r: any) => (r.clientOrderId === id ? stale : r)),
+          ),
+        )
+        redis().delete('deals')
+        if (deal === 'lacks it') {
+          for (const k of Object.keys(leg.dealRow)) {
+            if (k !== '_id' && !(k in before.row)) {
+              delete leg.dealRow[k]
+            }
+          }
+          const { _id, ...rest } = before.row
+          Object.assign(leg.dealRow, rest)
+        }
+        await p.w.pass(31000)
+        await leg.boot(true)
+      }
+      fine(await p.settled())
+      const after = books(leg.dealRow)
+      await p.apply(leg, { do: 'edit', patch: { tpPerc: '2.25' } })
+      fine(await p.settled())
+      return after
+    } finally {
+      leg.sim?.kill()
+      p.w.close()
+    }
+  }
+  for (const [side, over] of sides) {
+    for (const [name, kind] of Object.entries(fills)) {
+      const c: DealCase = {
+        ...base,
+        fee: 0,
+        tp: 1.5,
+        ...over,
+        targets: kind.targets ?? [],
+      }
+      it(`§1.1 ${side}, ${name}: the restored deal counts it, it is not counted again`, async function () {
+        this.timeout(0)
+        const straight = await run(c, kind, null)
+        expect(await run(c, kind, 'counts it')).to.deep.equal(straight)
+      })
+      it(`§1.2 ${side}, ${name}: the restored deal lacks it, it is counted once`, async function () {
+        this.timeout(0)
+        const straight = await run(c, kind, null)
+        expect(await run(c, kind, 'lacks it')).to.deep.equal(straight)
+      })
+    }
+  }
+  for (const deal of ['counts it', 'lacks it'] as const) {
+    it(`§1.3 a ledger already off by another amount: the restored deal ${deal}`, async function () {
+      this.timeout(0)
+      const c: DealCase = { ...base, fee: 0, tp: 1.5, futures: true }
+      const straight = await run(c, fills['DCA order'], null, 0.137)
+      expect(await run(c, fills['DCA order'], deal, 0.137)).to.deep.equal(
+        straight,
+      )
     })
   }
 })

@@ -5727,6 +5727,55 @@ function createDCABotHelper<
       }
     }
     /**
+     * Spec `482`. The rows whose fill `queueUnbookedEntryFills` or the restart
+     * check can tell from the deal: DCA orders and added funds, reductions,
+     * and separate take-profit targets. A take profit that closes the deal
+     * and a base order stay with the restart check, as does Combo.
+     */
+    protected override takesFilledRow(order: ExcludeDoc<Order>): boolean {
+      return (
+        !this.combo &&
+        (order.typeOrder === TypeOrderEnum.dealRegular ||
+          (order.typeOrder === TypeOrderEnum.dealTP &&
+            (!!order.reduceFundsId || !!order.tpSlTarget)))
+      )
+    }
+    /**
+     * Spec `482`. The fills of `taken` that the deal does not count, where its
+     * ledger cannot say. A reduction leaves `pendingReduceFunds` when it is
+     * booked. A DCA order raises `levels.complete` to the number of filled
+     * entries, so the newest ones above that number are not booked.
+     */
+    private takenButUnbooked(
+      deal: ExcludeDoc<Deal>,
+      taken: Order[],
+      ledgerSilent: boolean,
+    ): Order[] {
+      const reductions = taken.filter((o) =>
+        (deal.pendingReduceFunds ?? []).some((r) => r.id === o.reduceFundsId),
+      )
+      if (!ledgerSilent) {
+        return reductions
+      }
+      const counted = this.getOrdersByStatusAndDealId({
+        dealId: `${deal._id}`,
+        status: ['FILLED', 'CANCELED'],
+      }).filter(
+        (o) =>
+          (o.typeOrder === TypeOrderEnum.dealRegular ||
+            o.typeOrder === TypeOrderEnum.dealStart) &&
+          this.countsAsLevelFill(deal, o),
+      ).length
+      const missing = Math.max(0, counted - (deal.levels?.complete ?? counted))
+      const entries = taken
+        .filter(
+          (o) => o.typeOrder === TypeOrderEnum.dealRegular && !o.addFundsId,
+        )
+        .sort((a, b) => +b.updateTime - +a.updateTime)
+        .slice(0, missing)
+      return [...entries.reverse(), ...reductions]
+    }
+    /**
      * Spec `367`. The reconnect sweep writes a row FILLED as soon as the venue
      * answers and books the fill only once its whole paced loop ends; a
      * process stopped in between leaves a FILLED DCA order the ledger
@@ -5742,6 +5791,8 @@ function createDCABotHelper<
       if (this.combo) {
         return
       }
+      const takenIds = this.filledSinceSnapshot
+      this.filledSinceSnapshot = undefined
       for (const { deal } of this.getOpenDeals()) {
         if (!deal?.initialBalances || !deal.currentBalances) {
           continue
@@ -5784,6 +5835,22 @@ function createDCABotHelper<
           time: (o) => +o.updateTime || 0,
           stableQuote: USD_PEGGED.has(`${deal.symbol?.quoteAsset ?? ''}`),
         })
+        for (const o of this.takenButUnbooked(
+          deal,
+          this.getOrdersByStatusAndDealId({ dealId, status: 'FILLED' }).filter(
+            (o) =>
+              takenIds?.has(o.clientOrderId) &&
+              !booked?.has(o.clientOrderId) &&
+              !processed?.has(o.clientOrderId) &&
+              !this.ordersInBetweenUpdates.has(o.clientOrderId),
+          ),
+          found.kind === 'unexplained' && !stored,
+        )) {
+          this.handleLog(
+            `Deal ${dealId}: ${o.clientOrderId} FILLED but never booked, booking it now`,
+          )
+          await this.processFilledOrder({ ...o })
+        }
         const outcome = stored ? 'Rebuilt from them' : 'Left as is'
         if (found.kind === 'quoteDrift') {
           this.handleDebug(

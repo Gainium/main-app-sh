@@ -416,6 +416,45 @@ describe('cold restart order snapshot (spec 108)', () => {
     })
   })
 
+  /** Spec 482. SO_OLD filled; the snapshot's last delayed write predates it. */
+  describe('an order that filled just before the restart (spec 482)', () => {
+    const FILLED = { ...SO_OLD, status: 'FILLED', executedQty: '120.1' }
+    const PART = { ...SO_OLD, status: 'PARTIALLY_FILLED', executedQty: '40' }
+    const load = async (snap: any, row: any, takes = true) => {
+      const bot = makeMainBot({ snapshot: [BASE, snap], dbRows: [row] })
+      bot.takesFilledRow = () => takes
+      const loaded = await bot._loadOrders(undefined, false, [DEAL_ID])
+      return {
+        bot,
+        order: loaded.find((o: any) => o.clientOrderId === row.clientOrderId),
+      }
+    }
+
+    for (const [name, snap] of [
+      ['NEW', SO_OLD],
+      ['PARTIALLY_FILLED', PART],
+    ] as const) {
+      it(`§1.1 a ${name} snapshot row is restored as Mongo's FILLED row`, async () => {
+        const { bot, order: o } = await load(snap, FILLED)
+        expect(o).to.deep.equal(FILLED)
+        expect([...bot.filledSinceSnapshot]).to.deep.equal([
+          SO_OLD.clientOrderId,
+        ])
+      })
+    }
+
+    it('§1.4 a row the bot does not check afterwards stays as the snapshot has it', async () => {
+      const { bot, order: o } = await load(SO_OLD, FILLED, false)
+      expect(o.status).to.equal('NEW')
+      expect([...bot.filledSinceSnapshot]).to.deep.equal([])
+    })
+
+    it('§1.4 an order that ended cancelled with a part filled stays as the snapshot has it', async () => {
+      const { order: o } = await load(PART, { ...PART, status: 'CANCELED' })
+      expect(o.status).to.equal('PARTIALLY_FILLED')
+    })
+  })
+
   /**
    * Spec 210. The bot re-priced a resting LIMIT entry — cancelled ENTRY_OLD,
    * placed ENTRY_NEW — in the seconds before the process stopped. Mongo holds
