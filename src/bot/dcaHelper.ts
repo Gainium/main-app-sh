@@ -5910,12 +5910,25 @@ function createDCABotHelper<
         this.orders &&
         dealId
       ) {
-        // Settle any funding accrued up to close before the deal leaves memory.
-        await this.finishDealFunding(dealId, findDeal.deal.symbol?.symbol ?? '')
-        const profitBase = await this.profitBase(findDeal.deal)
+        if (tpOrder) {
+          // Before anything is awaited: an addition whose booking starts from
+          // here on waits for the close and is sold after it. Spec 476.
+          this.pendingClose.add(dealId)
+        }
+        let profitBase: boolean | undefined
+        try {
+          // Settle any funding accrued up to close before the deal leaves memory.
+          await this.finishDealFunding(
+            dealId,
+            findDeal.deal.symbol?.symbol ?? '',
+          )
+          profitBase = await this.profitBase(findDeal.deal)
+        } catch (e) {
+          this.pendingClose.delete(dealId)
+          throw e
+        }
         if (tpOrder) {
           this.handleLog('TP order FILLED')
-          this.pendingClose.add(dealId)
           // Spec `260` §4.3: the row's symbol can be the venue spelling.
           const fee = await this.getUserFee(
             findDeal.deal.symbol?.symbol || tpOrder.symbol,

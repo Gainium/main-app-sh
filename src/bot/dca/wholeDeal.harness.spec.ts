@@ -790,6 +790,50 @@ describe('DCA whole deals: limit reduces beside a part filled DCA order (spec 47
   })
 })
 
+// Spec 476: the first target's booking cancels a part filled added order, and
+// the last target closes the deal before that part is booked.
+describe('DCA whole deals: a part filled add order under a multi-target close (spec 476)', () => {
+  const add: Event = { do: 'add', share: 1, limit: 0.4 }
+  const part: Event = { do: 'entry', share: 0.3 }
+  const drift = (long: boolean): Event => ({
+    do: 'drift',
+    perc: long ? 6.73 : -6.73,
+  })
+  const play = async (long: boolean, targets: number[], events: Event[]) => {
+    const c: DealCase = {
+      ...base,
+      futures: true,
+      long,
+      fee: 0,
+      count: 0,
+      tp: 1.5,
+      targets,
+      events,
+    }
+    const deal = new Play(c)
+    expect(await deal.run(), JSON.stringify(c)).to.deep.equal([])
+    const [leg] = deal.legs
+    expect(leg.ended, 'the deal ended').to.equal(true)
+    expect(+leg.held, 'left on the exchange').to.equal(0)
+  }
+  for (const long of [true, false]) {
+    const side = long ? 'long' : 'short'
+    it(`§1.1 futures ${side}: all targets fill in one move, nothing stays open`, async function () {
+      this.timeout(0)
+      await play(long, [30, 30, 40], [add, part, drift(long)])
+    })
+    it(`§1.2 futures ${side}: the same with two part filled add orders`, async function () {
+      this.timeout(0)
+      const two: Event[] = [add, { ...add, limit: 0.6 }, part, part]
+      await play(long, [30, 30, 40], [...two, drift(long)])
+    })
+    it(`§1.3 futures ${side}: a single take profit still leaves nothing open`, async function () {
+      this.timeout(0)
+      await play(long, [], [add, part, drift(long)])
+    })
+  }
+})
+
 describe('DCA whole deals: generated', () => {
   it('deals keep their books and their exits', async function () {
     this.timeout(0)
