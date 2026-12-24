@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.159.30] - 2026-12-24
+
+### Fixed
+
+- In the simulator, a DCA deal with several take-profit targets could keep missing or wrongly sized targets when the bot restarted just as a reduce filled. The start-up check now places them again for the position that is left.
+
 ## [1.159.29] - 2026-12-24
 
 ### Fixed
