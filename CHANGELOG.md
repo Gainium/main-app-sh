@@ -55,7 +55,7 @@
 
 ### Fixed
 
-- Column filters on the hedge bot deal lists are now always combined with the list's own scope
+- Improved how column filters work on the hedge bot deal lists
 
 ## [1.159.21] - 2026-12-23
 
@@ -73,7 +73,7 @@
 
 ### Fixed
 
-- The new-deal approval path gained a coin blacklist check tha
+- Tests only: the new-deal balance retry test now accounts for the coin blacklist check in the approval path
 
 ## [1.159.18] - 2026-12-23
 
