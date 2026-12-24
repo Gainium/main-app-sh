@@ -237,6 +237,94 @@ describe('DCA whole deals: faults found', () => {
     step: 1,
   }
   const pinned: [string, DealCase, boolean?][] = [
+    // Spec 477 §1.1: the close booked the part, the restarted bot swept it.
+    ...[true, false].map((redis): [string, DealCase] => [
+      `a take profit that bought back a part filled DCA order is not repeated after a restart (${redis ? 'Redis' : 'Mongo'})`,
+      {
+        ...plain,
+        long: false,
+        events: [
+          { do: 'entry', share: 0.3 },
+          {
+            do: 'restart',
+            after: 12,
+            move: 'profit',
+            share: 1,
+            down: 109,
+            redis,
+          },
+        ],
+      },
+    ]),
+    // Spec 477 §1.2: a queued save put the plan from before the reduce back.
+    [
+      'the take profit placed beside a limit reduce is replaced, not doubled, when the DCA order is cancelled',
+      {
+        ...plain,
+        long: false,
+        events: [
+          {
+            do: 'restart',
+            after: 3000,
+            move: 'entry',
+            share: 0.6,
+            down: 66,
+            redis: true,
+          },
+          { do: 'reduce', share: 0.5, limit: 0.4 },
+          { do: 'venueCancel', which: 'entry' },
+        ],
+      },
+    ],
+    [
+      'the same without a restart',
+      {
+        ...plain,
+        long: false,
+        events: [
+          { do: 'entry', share: 0.6 },
+          { do: 'reduce', share: 0.5, limit: 0.4 },
+          { do: 'venueCancel', which: 'entry' },
+        ],
+      },
+    ],
+    [
+      'the targets planned again after a restart are not put back by a waiting save (futures long)',
+      {
+        market: {
+          tickDecimals: 3,
+          step: 0.01,
+          minQty: 0.01,
+          minNotional: 10,
+          price: 0.132,
+        },
+        futures: true,
+        long: true,
+        fee: 0.001,
+        value: 80,
+        count: 2,
+        step: 0.6,
+        tp: 1.5,
+        targets: [30, 30, 40],
+        sl: 0,
+        events: [
+          { do: 'wait', sec: 4 },
+          { do: 'drift', perc: -1.08 },
+          { do: 'edit', patch: { step: '0.78' } },
+          { do: 'reduce', share: 0.3, limit: 2 },
+          { do: 'venueCancel', which: 'entry' },
+          { do: 'drift', perc: 0.41 },
+          {
+            do: 'restart',
+            after: 500,
+            move: 'entry',
+            share: 1,
+            down: 87,
+            redis: true,
+          },
+        ],
+      },
+    ],
     // Spec 471: the position grows by exactly what the take profit has filled.
     ...[
       { futures: false, long: false },

@@ -1596,6 +1596,12 @@ function createDCABotHelper<
      */
     closeBookedParts?: Map<string, number>
     /**
+     * Spec `477` §1.2. Order plans a later plan took the place of. A save that
+     * waited still carries the old one; `saveDeal` must not put it back.
+     * Lazily created (`??=`).
+     */
+    private replacedPlans?: WeakSet<Grid[]>
+    /**
      * Spec `417`. Entry fills the last ledger rebuild of a deal
      * (`updateDealBalances`) counted before their `updateDeal` booked them.
      * `updateDeal` must not add them to `currentBalances` a second time.
@@ -4568,8 +4574,19 @@ function createDCABotHelper<
         }
       }
       if (get) {
+        // Spec `477` §1.2: this save may have waited behind others while the
+        // deal was planned again. A caller with a plan of its own keeps it.
+        const stalePlan =
+          !!this.replacedPlans?.has(fullDeal.currentOrders) &&
+          !this.replacedPlans.has(get.currentOrders)
         const result = {
           ...fullDeal,
+          ...(stalePlan
+            ? {
+                currentOrders: get.currentOrders,
+                previousOrders: get.previousOrders,
+              }
+            : {}),
           deal: {
             ...get.deal,
             ...deal,
@@ -6446,6 +6463,13 @@ function createDCABotHelper<
                   partQty(o),
                 )
               }
+              if (parts.length) {
+                // Spec `477` §1.1: for a bot restarted before the report.
+                findDeal.deal.closeBookedParts = parts.map((o) => ({
+                  id: o.clientOrderId,
+                  qty: partQty(o),
+                }))
+              }
               findDeal.deal.currentBalances = {
                 base: ledger.base + queued.base + partBase,
                 quote: ledger.quote + queued.quote + partQuote,
@@ -6838,6 +6862,9 @@ function createDCABotHelper<
           }
           this.saveDeal(findDeal, {
             ...(unsoldBase !== undefined ? { unsoldBase } : {}),
+            ...(findDeal.deal.closeBookedParts
+              ? { closeBookedParts: findDeal.deal.closeBookedParts }
+              : {}),
             commission: findDeal.deal.commission,
             profit: findDeal.deal.profit,
             updateTime: findDeal.deal.updateTime,
@@ -16137,18 +16164,60 @@ function createDCABotHelper<
         order.botId === this.botId &&
         (!findDeal || findDeal.deal.status === DCADealStatusEnum.closed)
       ) {
-        await this.sellRemainder(
-          dealId,
-          +order.executedQty,
-          +order.price,
-          false,
-          findDeal,
-          undefined,
-          undefined,
-          order.typeOrder === TypeOrderEnum.dealRegular,
-        )
+        const reported = Math.abs(+order.executedQty)
+        const booked =
+          order.typeOrder === TypeOrderEnum.dealRegular
+            ? await this.storedCloseBookedPart(order, findDeal)
+            : undefined
+        if (booked !== undefined) {
+          ;(this.closeBookedParts ??= new Map()).set(
+            `${dealId}${clientOrderId}`,
+            Math.max(booked, reported || 0),
+          )
+          this.handleLog(
+            `Order ${clientOrderId} executed ${order.executedQty}, ${booked} of it booked at close of deal ${dealId} before the restart`,
+          )
+        }
+        if (booked === undefined || reported > booked) {
+          await this.sellRemainder(
+            dealId,
+            booked === undefined
+              ? +order.executedQty
+              : this.math.round(reported - booked, 12),
+            +order.price,
+            false,
+            findDeal,
+            undefined,
+            undefined,
+            order.typeOrder === TypeOrderEnum.dealRegular,
+          )
+        }
       }
       this.endMethod(_id)
+    }
+
+    /**
+     * Spec `477` §1.1. How much of a DCA order the close of its deal booked,
+     * from the closed deal itself: `closeBookedParts` and `dealUpdateOrders`
+     * are empty after a restart. `undefined`: the close booked none of it.
+     */
+    private async storedCloseBookedPart(
+      order: Order,
+      findDeal?: FullDeal<ExcludeDoc<Deal>>,
+    ): Promise<number | undefined> {
+      if (this.combo) {
+        return undefined
+      }
+      // A read that fails leaves the order to `sellRemainder`, which reads the
+      // same deal and reports the failure.
+      const parts = findDeal
+        ? findDeal.deal.closeBookedParts
+        : (
+            await this.dealsDb.readData({ _id: order.dealId } as any, {
+              closeBookedParts: 1,
+            })
+          ).data?.result?.closeBookedParts
+      return parts?.find((p) => p.id === order.clientOrderId)?.qty
     }
     /** Spec 249 — read and drop the execution chosen for a manual close. */
     private takeRequestedCloseExecution(
@@ -34897,8 +34966,7 @@ function createDCABotHelper<
       const price =
         findDeal.deal.lastPrice ||
         (await this.getLatestPrice(findDeal.deal.symbol.symbol))
-      findDeal.previousOrders = findDeal.currentOrders
-      findDeal.currentOrders = await this.createCurrentDealOrders(
+      const planned = await this.createCurrentDealOrders(
         findDeal.deal.symbol.symbol,
         price,
         findDeal.initialOrders,
@@ -34912,11 +34980,12 @@ function createDCABotHelper<
       this.handleLog(
         `Deal ${dealId}: DCA order part fill, take profit re-sized to buy it back`,
       )
+      const live = this.replacePlan(dealId, findDeal, planned)
       await this.placeOrders(
         this.botId,
         findDeal.deal.symbol.symbol,
         dealId,
-        this.diffWithTp(findDeal),
+        this.diffWithTp(live),
       )
     }
 
@@ -48482,12 +48551,26 @@ function createDCABotHelper<
       if (mustClose && !planned.some((o) => o.type === TypeOrderEnum.dealTP)) {
         return []
       }
-      // A save in the meantime puts a new copy of the deal in memory; the plan
-      // has to be on that one, or the next diff compares with the old plan.
+      this.replacePlan(dealId, deal, planned)
+      return planned.filter((o) => o.type === TypeOrderEnum.dealTP)
+    }
+
+    /**
+     * Put a new order plan on the deal in memory. A save in the meantime puts
+     * a new copy of the deal there; the plan has to be on that one, or the
+     * next diff compares with the old plan. Spec `477` §1.2: a save sent
+     * before and still waiting must not bring the old plan back either.
+     */
+    private replacePlan(
+      dealId: string,
+      deal: FullDeal<ExcludeDoc<Deal>>,
+      planned: Grid[],
+    ): FullDeal<ExcludeDoc<Deal>> {
       const live = this.getDeal(dealId) ?? deal
+      ;(this.replacedPlans ??= new WeakSet()).add(live.currentOrders)
       live.previousOrders = live.currentOrders
       live.currentOrders = planned
-      return planned.filter((o) => o.type === TypeOrderEnum.dealTP)
+      return live
     }
 
     @IdMute(

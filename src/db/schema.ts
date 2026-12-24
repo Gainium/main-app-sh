@@ -2790,6 +2790,11 @@ const dcaDealSchema: Schema<DCADealsSchema> = new Schema({
   tpSlTargetFilled: [String],
   tpFilledHistory: [{ qty: Number, price: Number, id: String }],
   tpHistory: [{ qty: Number, price: Number, id: String }],
+  // Spec 477: DCA order parts the close booked. Absent on most deals.
+  closeBookedParts: {
+    type: [{ _id: false, id: String, qty: Number }],
+    default: undefined,
+  },
   dynamicAr: [{ value: Number, id: String }],
   allowBaseProcess: Boolean,
   pendingAddFunds: funds,

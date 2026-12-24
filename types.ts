@@ -2244,6 +2244,12 @@ export interface DCADealsSchema extends SchemaI {
   eightySent?: number
   hundredSent?: number
   sellRemainder?: boolean
+  /**
+   * Spec 477. Executed quantity of each part-filled DCA order that the close
+   * booked, because its take profit covered it. A later report of the order
+   * sweeps only what it executed beyond this.
+   */
+  closeBookedParts?: { id: string; qty: number }[]
   parentBotId?: string
   /**
    * Why a deal that exists has never been opened.
