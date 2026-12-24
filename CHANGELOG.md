@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.159.39] - 2026-12-24
+
+### Fixed
+
+- A deal with several take-profit or stop-loss targets no longer leaves part of the position without a close order when a target fills in the same move as a limit reduce: a target that just filled no longer takes a share of what is left
+
 ## [1.159.38] - 2026-12-24
 
 ### Fixed
