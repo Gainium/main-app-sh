@@ -19831,6 +19831,14 @@ function createDCABotHelper<
       })
     }
 
+    /** A deal keeps its coins after its pair leaves the settings. Spec 473. */
+    protected override balancePairs() {
+      return new Set([
+        ...super.balancePairs(),
+        ...this.getOpenDeals().map((d) => d.deal.symbol.symbol),
+      ])
+    }
+
     async checkOpenedDeals() {
       if (!this.data || !this.allowedMethods.has('checkOpenedDeals')) {
         return

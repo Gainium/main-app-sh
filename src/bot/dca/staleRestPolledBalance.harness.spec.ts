@@ -156,6 +156,9 @@ const build = (o: Opts) => {
     }
   }
   ;(TestBot.prototype as any).checkAssets = (MainBot.prototype as any).checkAssets
+  ;(TestBot.prototype as any).balancePairs = (
+    MainBot.prototype as any
+  ).balancePairs
   return { bot: new TestBot(), errors, venue }
 }
 

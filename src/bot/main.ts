@@ -7951,6 +7951,15 @@ class MainBot<T extends IMainBot> {
   }
 
   /**
+   * Pairs whose coins {@link MainBot#checkAssets} reads. A bot that runs deals
+   * adds the pairs of its open deals, which can outlive their pair in the
+   * settings. Spec 473.
+   */
+  protected balancePairs(): Set<string> {
+    return this.pairs
+  }
+
+  /**
    * Get user balances for current pair<br />
    *
    * Using {@link MainBot#exchange}<br />
@@ -8029,7 +8038,7 @@ class MainBot<T extends IMainBot> {
         } else if (balancesFromDb.status === StatusEnum.ok) {
           const b = balancesFromDb?.data?.result ?? []
           const find: string[] = []
-          for (const p of this.pairs) {
+          for (const p of this.balancePairs()) {
             const ed = await this.getExchangeInfo(p)
             const assets: string[] = []
             if (ed) {
@@ -8042,7 +8051,9 @@ class MainBot<T extends IMainBot> {
             const findAssets = b.filter((balance) =>
               assets.includes(balance.asset),
             )
-            if (findAssets.length === 2) {
+            // Only the bot's own pairs decide whether the exchange is asked: a
+            // pair kept for its open deal never adds a venue read.
+            if (findAssets.length === 2 && this.pairs.has(p)) {
               find.push(p)
             }
             findAssets.forEach((balance) => {
@@ -8117,7 +8128,7 @@ class MainBot<T extends IMainBot> {
           }
           return
         }
-        for (const p of this.pairs) {
+        for (const p of this.balancePairs()) {
           const ed = await this.getExchangeInfo(p)
           const assets: string[] = []
           if (ed) {
@@ -12788,25 +12799,29 @@ class MainBot<T extends IMainBot> {
         let givenUpShortCircuit = false
         let refusalSpellSeen = false
         if (!request && isGiveUpTracked(order)) {
+          const levelKey = marketClosedLevelKey(order)
+          const heldKey = `heldGridSell:${levelKey}`
+          let fundsAsked = false
+          let fundsSeen: CloseFunds | null = null
           const gate = await RefusalGiveUp.decide(
             this.botId,
             order,
             authUUID,
             undefined,
-            () => {
+            async () => {
               // Kept before the balance is read: a balance change landing in
               // between must find the level.
               if (!this.futures && sellsDealCoins(order)) {
-                ;(this.fundsWaitingLevels ??= new Map()).set(
-                  marketClosedLevelKey(order),
-                  order,
-                )
+                ;(this.fundsWaitingLevels ??= new Map()).set(levelKey, order)
               }
-              return this.spotCloseFunds(order)
+              fundsAsked = true
+              fundsSeen = await this.spotCloseFunds(order)
+              return fundsSeen
             },
           )
           if (gate.send) {
-            this.fundsWaitingLevels?.delete(marketClosedLevelKey(order))
+            this.fundsWaitingLevels?.delete(levelKey)
+            this.standingConditionLatch?.clear(heldKey)
           }
           refusalSpellSeen = !!gate.exists
           if (!gate.send) {
@@ -12814,6 +12829,22 @@ class MainBot<T extends IMainBot> {
             this.handleDebug(
               `Order ${order.clientOrderId} not sent: given up after repeated refusals`,
             )
+            if (
+              fundsAsked &&
+              !this.futures &&
+              sellsDealCoins(order) &&
+              (this.standingConditionLatch?.shouldReport(heldKey, Date.now()) ??
+                true)
+            ) {
+              const seen = fundsSeen as CloseFunds | null
+              this.handleLog(
+                `Grid sell ${order.clientOrderId} held at ${order.price} ${
+                  order.symbol
+                }: needs ${this.requiredForOrder(order)} ${order.baseAsset}, ${
+                  seen ? `${seen.free} free` : 'no stored balance found'
+                }`,
+              )
+            }
             request = {
               status: StatusEnum.notok,
               reason: gate.reason,
