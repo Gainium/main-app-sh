@@ -11,6 +11,7 @@ import {
   isDustRemainder,
   isRebuildCloseOrder,
   isUnderfilledRebuildTp,
+  keepRebuildBooking,
   partialTpSold,
 } from './rebuildCancel'
 import { TypeOrderEnum } from '../../../types'
@@ -128,16 +129,57 @@ describe('rebuildCancel (spec 373)', () => {
   describe('partialTpSold', () => {
     it('sums the recorded partial take profits', () => {
       expect(
-        partialTpSold([
-          { qty: 1 },
-          { qty: 2.5 },
-          { qty: NaN },
-          { qty: -1 },
-        ] as { qty: number }[]),
+        partialTpSold([{ qty: 1 }, { qty: 2.5 }, { qty: NaN }, { qty: -1 }] as {
+          qty: number
+        }[]),
       ).to.equal(3.5)
     })
     it('no history sold nothing', () => {
       expect(partialTpSold(undefined)).to.equal(0)
+    })
+  })
+
+  describe('keepRebuildBooking (spec 478)', () => {
+    const booked = {
+      status: 'FILLED',
+      executedQty: '0.072',
+      cummulativeQuoteQty: '7.308',
+      price: '101.5',
+    }
+    const report = { ...booked, status: 'CANCELED', fee: '0.01' }
+    it('§1.1 a cancel report of the same quantity stays filled', () => {
+      expect(keepRebuildBooking(booked, report)).to.deep.equal({
+        ...report,
+        status: 'FILLED',
+      })
+    })
+    it('§1.1 a report behind the booking does not lower it', () => {
+      const late = { ...report, executedQty: '0.05', cummulativeQuoteQty: '5' }
+      const kept = keepRebuildBooking(booked, late)
+      expect(kept?.executedQty).to.equal('0.072')
+      expect(kept?.cummulativeQuoteQty).to.equal('7.308')
+    })
+    it('§1.2 a report with more executed raises it', () => {
+      const more = {
+        ...report,
+        executedQty: '0.08',
+        cummulativeQuoteQty: '8.12',
+      }
+      const kept = keepRebuildBooking(booked, more)
+      expect(kept?.status).to.equal('FILLED')
+      expect(kept?.executedQty).to.equal('0.08')
+      expect(kept?.cummulativeQuoteQty).to.equal('8.12')
+    })
+    it('§1.3 an order the rebuild never booked is left alone', () => {
+      expect(keepRebuildBooking(undefined, report)).to.equal(null)
+    })
+    it('§1.3 a report that is not a cancel is left alone', () => {
+      expect(
+        keepRebuildBooking(booked, { ...report, status: 'FILLED' }),
+      ).to.equal(null)
+      expect(
+        keepRebuildBooking(booked, { ...report, status: 'EXPIRED' }),
+      ).to.equal(null)
     })
   })
 })

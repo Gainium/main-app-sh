@@ -47,6 +47,36 @@ export const isUnderfilledRebuildTp = (o: {
     executedQty: o.executedQty,
   }) > 0
 
+type BookedFill = {
+  status: string
+  executedQty: string
+  cummulativeQuoteQty?: string
+  price: string
+}
+
+/**
+ * Spec `478`. The row to keep when the exchange reports CANCELED for a take
+ * profit a rebuild booked as filled: still FILLED, with whichever quantity is
+ * larger. `null` when the report is not about such an order.
+ */
+export const keepRebuildBooking = <T extends BookedFill>(
+  booked: BookedFill | undefined,
+  report: T,
+): T | null => {
+  if (!booked || report.status !== 'CANCELED') {
+    return null
+  }
+  const { executedQty, cummulativeQuoteQty, price } =
+    +report.executedQty > +booked.executedQty ? report : booked
+  return {
+    ...report,
+    status: 'FILLED',
+    executedQty,
+    cummulativeQuoteQty,
+    price,
+  }
+}
+
 /**
  * Is what a take profit cancelled for a rebuild left unsold too small to be
  * placed again on its own: at or below the venue's minimum base amount, or

@@ -45829,7 +45829,13 @@ function createDCABotHelper<
           `Deal ${findDeal.deal._id}: take profit ${result.clientOrderId} had sold ${result.executedQty} of ${result.origQty} when it was cancelled for a rebuild; the rest is below the exchange minimum, so it is booked as filled`,
         )
         result.status = 'FILLED'
+        // Spec 478: the exchange reports this order CANCELED after this.
+        ;(this.rebuildBookings ??= new Map()).set(result.clientOrderId, result)
         this.setOrder(result)
+        void this.trackOrderWrite(
+          result.clientOrderId,
+          this.updateOrderOnDb(result, true),
+        )
         return result
       }
       if (this.recordRebuildTpFill(findDeal, result)) {
@@ -45975,6 +45981,38 @@ function createDCABotHelper<
         `Deal ${findDeal.deal._id}: take profit ${result.clientOrderId} had sold ${executed} of ${result.origQty} when it was cancelled for a rebuild. Kept as a partial take profit; the new take profit covers the rest`,
       )
       return true
+    }
+    /**
+     * Spec `478`. Behind the deal's running booking, so that the quantity is
+     * added to what it wrote. Before the booking ran there is nothing to add:
+     * it reads the larger quantity from the row itself.
+     */
+    @IdMute(
+      mutex,
+      (order: Order) => `${order.botId}${order.dealId}update`,
+    )
+    protected override async onRebuildBookingGrew(order: Order) {
+      const findDeal = this.getDeal(`${order.dealId}`)
+      if (!findDeal) {
+        return
+      }
+      const { clientOrderId } = order
+      if (findDeal.deal.tpHistory?.some((h) => h.id === clientOrderId)) {
+        if (this.recordRebuildTpFill(findDeal, order)) {
+          await this.saveDeal(findDeal, { tpHistory: findDeal.deal.tpHistory })
+        }
+        return
+      }
+      if (
+        findDeal.deal.status === DCADealStatusEnum.open &&
+        this.dealUpdateOrders.get(`${order.dealId}`)?.has(clientOrderId)
+      ) {
+        await this.updateDealBalances(findDeal, true)
+        await this.saveDeal(findDeal, {
+          currentBalances: findDeal.deal.currentBalances,
+          initialBalances: findDeal.deal.initialBalances,
+        })
+      }
     }
     /**
      * Cancel a deal's resting orders, regenerate its ladder and take profit

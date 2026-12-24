@@ -136,6 +136,7 @@ import {
   repricesOnPriceBand,
 } from './priceBandReprice'
 import { isMarketBeyondLadder } from './dca/gridBreakpoints'
+import { keepRebuildBooking } from './dca/rebuildCancel'
 import {
   MARKET_CLOSED_SPELL_GAP_MS,
   balanceRefusalExpired,
@@ -1401,6 +1402,12 @@ class MainBot<T extends IMainBot> {
    * market is now. Spec 445.
    */
   private promotedCancelIds: Set<string> = new Set()
+  /**
+   * Take profits a rebuild cancelled and booked as filled, by client order id.
+   * The exchange's own CANCELED report of the order comes after that and must
+   * not undo it. Created on first use. Spec 478.
+   */
+  protected rebuildBookings?: Map<string, Order>
   /**
    * A client order id the venue has already seen → the id its order was re-sent
    * under. Lets a ladder level that still carries the spent id find the order
@@ -10231,6 +10238,11 @@ class MainBot<T extends IMainBot> {
     )
   }
   /**
+   * The exchange says a take profit booked by a rebuild executed more than was
+   * booked. The row carries it already; the DCA engine updates the deal. Spec 478.
+   */
+  protected async onRebuildBookingGrew(_order: Order): Promise<void> {}
+  /**
    * Process order from queue<br />
    *
    * Get first order from queue<br />
@@ -10366,9 +10378,19 @@ class MainBot<T extends IMainBot> {
         const origExecutedQty = +order.executedQty
         order = await this.fillPartiallyFilledOrder(order)
         const newExecutedQty = +order.executedQty
+        // Spec 478: the rebuild has booked this fill, so the row stays FILLED
+        // and neither the filled nor the cancelled handler runs for it.
+        const booked = this.rebuildBookings?.get(order.clientOrderId)
+        const kept = keepRebuildBooking(booked, order)
+        if (kept) {
+          order = kept
+        }
         const saved = this.trackOrderWrite(
           order.clientOrderId,
-          this.updateOrderOnDb(order, origExecutedQty < newExecutedQty),
+          this.updateOrderOnDb(
+            order,
+            !!kept || origExecutedQty < newExecutedQty,
+          ),
         )
         if (lateFee && order.status === 'FILLED') {
           // Spec 286 §4.9: after this report's own write, never beside it. The
@@ -10388,7 +10410,14 @@ class MainBot<T extends IMainBot> {
         ) {
           this.setOrder(order)
         }
-        if (order.status === 'FILLED' && onFilled) {
+        if (booked && kept && +kept.executedQty > +booked.executedQty) {
+          // The booked row itself: its booking may still be waiting to run.
+          booked.executedQty = kept.executedQty
+          booked.cummulativeQuoteQty = kept.cummulativeQuoteQty
+          booked.price = kept.price
+          void this.onRebuildBookingGrew(kept)
+        }
+        if (order.status === 'FILLED' && onFilled && !kept) {
           this.botEventDb.createData({
             userId: this.userId,
             botId: this.botId,

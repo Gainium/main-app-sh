@@ -922,6 +922,54 @@ describe('DCA whole deals: a part filled add order under a multi-target close (s
   }
 })
 
+// Spec 478: a rebuild cancels a target that is nearly filled and books it as
+// filled; the exchange's own cancel report of that order comes after.
+describe('DCA whole deals: a nearly filled target over a rebuild (spec 478)', () => {
+  const play = (long: boolean, restart: boolean, last: Event) =>
+    expectFine({
+      ...base,
+      long,
+      fee: 0,
+      value: 40,
+      count: 0,
+      step: 2,
+      tp: 1.5,
+      targets: [30, 30, 40],
+      events: [
+        restart
+          ? {
+              do: 'restart',
+              after: 56,
+              move: 'profit',
+              share: 0.6,
+              down: 20,
+              redis: true,
+            }
+          : { do: 'profit', share: 0.6 },
+        { do: 'reduce', share: 0.5 },
+        last,
+      ],
+    })
+  const endings: [string, Event][] = [
+    [
+      'the exchange cancels a close order',
+      { do: 'venueCancel', which: 'close' },
+    ],
+    ['the take profit is edited', { do: 'edit', patch: { tpPerc: '2.25' } }],
+  ]
+  for (const long of [true, false]) {
+    for (const restart of [true, false]) {
+      for (const [name, last] of endings) {
+        const how = restart ? 'with a restart' : 'without a restart'
+        it(`§1.1 spot ${long ? 'long' : 'short'} ${how}: ${name}, and what the target closed still counts`, async function () {
+          this.timeout(0)
+          await play(long, restart, last)
+        })
+      }
+    }
+  }
+})
+
 describe('DCA whole deals: generated', () => {
   it('deals keep their books and their exits', async function () {
     this.timeout(0)
