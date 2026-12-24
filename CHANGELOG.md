@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.159.32] - 2026-12-24
+
+### Fixed
+
+- A failed call to one side of a hedge bot no longer blocks a later stop or start of the hedge
+- A start deal webhook sent to a hedge combo bot's own address opens the requested pair on both sides, and is refused when the hedge is stopped or a side does not have the pair
+
 ## [1.159.31] - 2026-12-24
 
 ### Fixed
