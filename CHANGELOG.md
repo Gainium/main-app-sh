@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.159.41] - 2026-12-24
+
+### Fixed
+
+- After a restart, a DCA order that had filled just before it is no longer counted twice in the deal's size.
+
 ## [1.159.40] - 2026-12-24
 
 ### Fixed
