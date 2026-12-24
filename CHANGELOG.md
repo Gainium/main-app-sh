@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.159.34] - 2026-12-24
+
+### Fixed
+
+- Test suite: the two-stage take-profit sizing test sets up the booked-fills map its close-restore path reads, so the integration step passes again
+
 ## [1.159.33] - 2026-12-24
 
 ### Changed
