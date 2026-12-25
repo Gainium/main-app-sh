@@ -11903,6 +11903,70 @@ function createDCABotHelper<
       this.writeShortCloseCarry(symbol, next)
     }
 
+    /**
+     * Spec `493`. The quantity a spot SHORT market close buys when its own sale
+     * proceeds do not pay for all it sold and what they leave out is too small
+     * for the D-SR sweep of `closeDeal`: everything the deal owes, if the
+     * account's free quote covers it and the taker fee. Undefined keeps the
+     * capped size.
+     */
+    private async fullShortBuyBack(c: {
+      dealId: string
+      symbol: ClearPairsSchema
+      precision: number
+      fee: number
+      price: number
+      avgPrice: number
+      uncapped: number
+      capped: number
+      owed: number
+    }): Promise<number | undefined> {
+      const { baseAsset, quoteAsset } = c.symbol
+      const rest = c.owed - c.capped
+      const quoteMinimum = closeOrderQuoteMinimum(
+        this.data?.exchange,
+        this.hedge,
+        quoteAsset.minAmount,
+      )
+      const cappedRefused =
+        c.capped < baseAsset.minAmount ||
+        c.capped * c.price < quoteAsset.minAmount
+      const sweepable =
+        reachesMinimumLot(rest, baseAsset.minAmount) &&
+        rest * c.avgPrice > quoteMinimum
+      if (!(rest > 0) || (sweepable && !cappedRefused)) {
+        return
+      }
+      const carried = this.shortCloseCarryInOrder.get(c.dealId) ?? 0
+      const qty = this.math.round(
+        // The inner rounding drops the noise of the ledger subtraction.
+        this.math.round(
+          Math.min(c.uncapped, c.owed + carried),
+          c.precision + 4,
+        ),
+        c.precision,
+        true,
+      )
+      if (
+        !(qty > c.capped) ||
+        qty < baseAsset.minAmount ||
+        qty * c.price < quoteAsset.minAmount
+      ) {
+        return
+      }
+      const free = Number(
+        (await this.closeSweepBaseBalance(quoteAsset.name))?.free,
+      )
+      const cost = qty * c.price * (1 + c.fee)
+      if (!(free >= cost)) {
+        return
+      }
+      this.handleLog(
+        `Close of deal ${c.dealId} buys back all ${qty} ${baseAsset.name}: its own proceeds pay for ${c.capped} and the rest is below the exchange minimum. Free ${quoteAsset.name}: ${free}, needed: ${cost}`,
+      )
+      return qty
+    }
+
     async prepareTpOrder(
       findDeal: FullDeal<ExcludeDoc<Deal>>,
       slSource = false,
@@ -12009,20 +12073,19 @@ function createDCABotHelper<
               findDeal
             ).deal.currentBalances
             const ledgerQuote = ledger.quote + queued.quote
-            const soldFor = rows
-              .filter((o) =>
-                [
-                  TypeOrderEnum.dealStart,
-                  TypeOrderEnum.dealRegular,
-                  TypeOrderEnum.dealTP,
-                ].includes(o.typeOrder),
-              )
-              .reduce(
-                (acc, o) =>
-                  acc +
-                  executedFillQty(o) * +o.price * (o.side === 'BUY' ? -1 : 1),
-                0,
-              )
+            const traded = rows.filter((o) =>
+              [
+                TypeOrderEnum.dealStart,
+                TypeOrderEnum.dealRegular,
+                TypeOrderEnum.dealTP,
+              ].includes(o.typeOrder),
+            )
+            const soldFor = traded.reduce(
+              (acc, o) =>
+                acc +
+                executedFillQty(o) * +o.price * (o.side === 'BUY' ? -1 : 1),
+              0,
+            )
             const quote = this.math.round(
               (inBooking ? Math.max(ledgerQuote, soldFor) : ledgerQuote) *
                 (1 - fee),
@@ -12031,16 +12094,49 @@ function createDCABotHelper<
               true,
             )
             if (tpOrder.qty * tpOrder.price > quote && quote) {
-              const uncapped = tpOrder.qty
               // Spec `475`: a buy limit above the market fills at the market.
               const payPrice = limitPrice
                 ? Math.min(limitPrice, tpOrder.price)
                 : tpOrder.price
-              tpOrder.qty = Math.min(
-                uncapped,
+              const cappedQty = Math.min(
+                tpOrder.qty,
                 this.math.round(quote / payPrice, precision, true),
               )
               const dealId = `${findDeal.deal._id}`
+              // Spec `493`. Only a full market close, and not the resend after
+              // a fee-sizing refusal (§1.6).
+              const fullQty =
+                !this.combo &&
+                marketClose &&
+                dcaShortCarry &&
+                !forceFullFeeSizing &&
+                !(await this.profitBase(findDeal.deal))
+                  ? await this.fullShortBuyBack({
+                      dealId,
+                      symbol,
+                      precision,
+                      fee,
+                      price: payPrice,
+                      avgPrice: findDeal.deal.avgPrice,
+                      uncapped: tpOrder.qty,
+                      capped: cappedQty,
+                      owed: Math.max(
+                        findDeal.deal.initialBalances.base -
+                          (ledger.base + queued.base),
+                        inBooking
+                          ? traded.reduce(
+                              (acc, o) =>
+                                acc +
+                                executedFillQty(o) *
+                                  (o.side === 'BUY' ? -1 : 1),
+                              0,
+                            )
+                          : 0,
+                      ),
+                    })
+                  : undefined
+              const uncapped = fullQty ?? tpOrder.qty
+              tpOrder.qty = fullQty ?? cappedQty
               const refused =
                 (tpOrder.qty < symbol.baseAsset.minAmount ||
                   tpOrder.qty * payPrice < symbol.quoteAsset.minAmount) &&
