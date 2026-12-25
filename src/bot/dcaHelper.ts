@@ -16519,9 +16519,13 @@ function createDCABotHelper<
           (find.status !== 'PARTIALLY_FILLED' || !!running)
         ) {
           this.handleLog(`${id} not filled. Create new one`)
+          // Another full close only. A split slice, a reduce or a target sold
+          // part of the deal, and this close still has the rest. Spec `492`.
           const findOtherTp = this.getOrdersByStatusAndDealId({ dealId }).find(
             (o) =>
               o.typeOrder === TypeOrderEnum.dealTP &&
+              !o.reduceFundsId &&
+              !o.tpSlTarget &&
               o.status !== 'CANCELED' &&
               o.clientOrderId !== find.clientOrderId,
           )
