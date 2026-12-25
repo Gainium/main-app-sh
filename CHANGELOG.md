@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.159.51] - 2026-12-25
+
+### Fixed
+
+- Bybit spot buys refused for insufficient balance now report the amount Bybit allows, and the retry guard uses that amount instead of the stored free balance
+
 ## [1.159.50] - 2026-12-25
 
 ### Fixed
