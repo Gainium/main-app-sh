@@ -6,7 +6,8 @@
  * kind has its own partial index on {userId, updateTime:-1}:
  * `latestOrders_filled` and `orderTimeline_partialCancel`.
  */
-import { BotType, DCATypeEnum } from '../../types'
+import { BotType, DCATypeEnum, TypeOrderEnum } from '../../types'
+import { closingOrderSl } from '../bot/orderCreatedEvent'
 
 export const TIMELINE_PAGE_DEFAULT = 100
 export const TIMELINE_PAGE_MAX = 500
@@ -73,6 +74,8 @@ export type TimelineOrderDoc = {
   exchangeUUID?: string
   botId?: string
   dealId?: string
+  sl?: boolean
+  reduceFundsId?: string
   positionSide?: string
   reduceOnly?: boolean
   /** set by the service, not read: the trading-cost lookups key on them */
@@ -106,6 +109,10 @@ export type TimelineRow = {
   side: string
   type: string
   typeOrder: string
+  /** a closing order's stop-loss flag; null when not a close, or unknown */
+  sl: boolean | null
+  /** closes only part of the deal, by a reduce-funds request */
+  reduceFunds: boolean | null
   status: string
   partial: boolean
   price: number
@@ -155,6 +162,8 @@ export const TIMELINE_PROJECTION = {
   exchangeUUID: 1,
   botId: 1,
   dealId: 1,
+  sl: 1,
+  reduceFundsId: 1,
 } as const
 
 const finiteMs = (v: unknown): number | null => {
@@ -282,6 +291,8 @@ export const toTimelineRow = (
     side: o.side ?? '',
     type: o.type ?? '',
     typeOrder: o.typeOrder ?? '',
+    sl: closingOrderSl(o) ?? null,
+    reduceFunds: !!o.reduceFundsId,
     status: o.status ?? '',
     partial: o.status !== 'FILLED',
     price,
@@ -358,6 +369,21 @@ export const ROLE_LABEL: Record<string, string> = {
   funding: 'Funding',
 }
 
+/**
+ * The order's role. A stop loss, a take profit and a partial reduction share
+ * `dealTP`; one that does not say which it was is never given a guess.
+ */
+const roleLabel = (
+  r: Pick<TimelineRow, 'typeOrder' | 'sl' | 'reduceFunds'>,
+): string => {
+  if (r.typeOrder === TypeOrderEnum.dealTP) {
+    if (r.reduceFunds) return ROLE_LABEL.br
+    if (r.sl === null) return 'Closing order'
+    if (r.sl) return ROLE_LABEL.stop
+  }
+  return ROLE_LABEL[r.typeOrder] ?? r.typeOrder
+}
+
 /** RFC-4180 field: always quoted, embedded quotes doubled. */
 export const csvField = (v: unknown): string => {
   if (v === null || v === undefined) return '""'
@@ -412,7 +438,7 @@ export const csvLine = (r: TimelineRow): string =>
     r.strategy ?? '',
     r.baseAsset && r.quoteAsset ? `${r.baseAsset}/${r.quoteAsset}` : r.symbol,
     r.side,
-    ROLE_LABEL[r.typeOrder] ?? r.typeOrder,
+    roleLabel(r),
     r.type,
     r.partial ? 'Partially filled' : 'Filled',
     plainNumber(r.price),

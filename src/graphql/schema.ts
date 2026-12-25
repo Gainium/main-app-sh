@@ -7254,6 +7254,10 @@ export const BotSchema = /* GraphQL */ `
     side: String
     type: String
     typeOrder: String
+    "A closing order (typeOrder dealTP): true = stop loss, false = take profit. Null when not a close, or unknown."
+    sl: Boolean
+    "The order closed only part of the deal, by a reduce-funds request."
+    reduceFunds: Boolean
     status: String
     "Traded partly, then cancelled."
     partial: Boolean
