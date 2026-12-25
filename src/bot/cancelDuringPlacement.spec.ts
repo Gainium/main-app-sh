@@ -203,18 +203,25 @@ function coinbaseBot(
 
 const tick = () => new Promise((r) => setTimeout(r, 5))
 
-/** Start a placement and stop while the venue still owes its answer. */
-async function placeAndHold(bot: any) {
+/**
+ * Start a placement and stop while the venue still owes its answer. The guards
+ * before the send read Redis, and the first read also opens the connection, so
+ * wait for the send itself rather than for a fixed time.
+ */
+async function placeAndHold(bot: any, rec: Rec) {
   const order = roa()
   const sending = bot.sendOrderToExchange(order)
-  await tick()
+  for (let i = 0; i < 400 && !rec.open.length; i++) {
+    await tick()
+  }
+  expect(rec.open, 'the placement was sent').to.deep.equal([CLIENT_ID])
   return { order, sending }
 }
 
 describe('cancel during an in-flight placement (spec 155)', () => {
   it('§4.2 the cancel waits for the placement and cancels on the venue by the real id', async () => {
     const { bot, rec, release } = coinbaseBot('NEW')
-    const { order, sending } = await placeAndHold(bot)
+    const { order, sending } = await placeAndHold(bot, rec)
     expect(rec.open).to.deep.equal([CLIENT_ID])
     expect(bot.orders.get(CLIENT_ID)?.orderId).to.equal('-1')
 
@@ -237,7 +244,7 @@ describe('cancel during an in-flight placement (spec 155)', () => {
 
   it('§4.2 a refused placement is still retired without a venue cancel', async () => {
     const { bot, rec, release } = coinbaseBot('NEW', 'refuse')
-    const { order, sending } = await placeAndHold(bot)
+    const { order, sending } = await placeAndHold(bot, rec)
     const cancelling = bot.cancelOrderOnExchange(order)
     await tick()
     release()
@@ -247,7 +254,7 @@ describe('cancel during an in-flight placement (spec 155)', () => {
 
   it('§4.4 a balance retry accepted after the cancel retired the order is cancelled on the venue', async () => {
     const { bot, rec, release } = coinbaseBot('NEW', 'refuse-then-accept')
-    const { order, sending } = await placeAndHold(bot)
+    const { order, sending } = await placeAndHold(bot, rec)
     const cancelling = bot.cancelOrderOnExchange(order)
     await tick()
     release()
@@ -261,7 +268,7 @@ describe('cancel during an in-flight placement (spec 155)', () => {
 
   it('§4.3 the ladder waits for the placement before its no-exchange-id fast path', async () => {
     const { bot, rec, release } = coinbaseBot('NEW')
-    const { sending } = await placeAndHold(bot)
+    const { sending } = await placeAndHold(bot, rec)
     const asking = bot._handleUnknownOrder(CLIENT_ID, 'HIGH-USDC')
     await tick()
     release()
@@ -277,7 +284,7 @@ describe('cancel during an in-flight placement (spec 155)', () => {
 
   it('§4.4 a late reply for an order written off while open is cancelled on the venue', async () => {
     const { bot, rec, release } = coinbaseBot('NEW')
-    const { order, sending } = await placeAndHold(bot)
+    const { order, sending } = await placeAndHold(bot, rec)
     // Retired by a path that does not wait (the pre-155 cancel did exactly this).
     order.status = 'CANCELED'
     bot.orders.delete(CLIENT_ID)
@@ -291,7 +298,7 @@ describe('cancel during an in-flight placement (spec 155)', () => {
 
   it('§4.4 a late reply that already FILLED is logged as an error, not cancelled', async () => {
     const { bot, rec, release } = coinbaseBot('FILLED')
-    const { order, sending } = await placeAndHold(bot)
+    const { order, sending } = await placeAndHold(bot, rec)
     order.status = 'CANCELED'
     bot.orders.delete(CLIENT_ID)
     release()
@@ -305,7 +312,7 @@ describe('cancel during an in-flight placement (spec 155)', () => {
 
   it('§4.6 a placement with no cancel racing it is untouched', async () => {
     const { bot, rec, release } = coinbaseBot('NEW')
-    const { sending } = await placeAndHold(bot)
+    const { sending } = await placeAndHold(bot, rec)
     release()
     const res = await sending
     expect(res?.status).to.equal('NEW')
