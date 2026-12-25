@@ -86,11 +86,13 @@ const DB_OPEN = [SO_OLD, SO_NEW, TP_NEW]
 
 const OPEN = ['NEW', 'PARTIALLY_FILLED']
 
-/** Minimal Mongo `find` over a row set: botId, dealId $in, status $in. */
+/** Minimal Mongo `find` over a row set. */
 const matches = (row: any, q: any): boolean => {
   if (q.$and) return q.$and.every((s: any) => matches(row, s))
   if (q.$or) return q.$or.some((s: any) => matches(row, s))
   if (q.botId && row.botId !== q.botId) return false
+  if (typeof q.status === 'string' && row.status !== q.status) return false
+  if (q.updateTime?.$gte && !(row.updateTime >= q.updateTime.$gte)) return false
   if (q.clientOrderId?.$in && !q.clientOrderId.$in.includes(row.clientOrderId))
     return false
   if (q.dealId?.$in && !q.dealId.$in.includes(row.dealId)) return false
@@ -164,7 +166,8 @@ describe('cold restart order snapshot (spec 108)', () => {
     it('§1.1.4 reads only open rows of the restored deals, by dealId', async () => {
       const bot = makeMainBot({ snapshot: SNAPSHOT, dbRows: DB_OPEN })
       await bot._loadOrders(undefined, false, [DEAL_ID])
-      expect(bot.dbQueries).to.have.length(1)
+      // The second read is of recent fills only: spec 486 §1.1.
+      expect(bot.dbQueries).to.have.length(2)
       const q = bot.dbQueries[0]
       expect(q.botId).to.equal(BOT_ID)
       expect(q.dealId).to.deep.equal({ $in: [DEAL_ID] })
@@ -455,6 +458,89 @@ describe('cold restart order snapshot (spec 108)', () => {
     })
   })
 
+  /** Spec 486 §1.1. Placed and filled after the snapshot's last write. */
+  describe('an order placed and filled just before the restart (spec 486)', () => {
+    const AT = BASE.updateTime
+    const TP_FILLED = {
+      ...TP_NEW,
+      status: 'FILLED',
+      executedQty: '0.367',
+      updateTime: AT + 40,
+    }
+    const SO_FILLED = { ...SO_OLD, status: 'FILLED', executedQty: '120.1' }
+    const load = async (
+      dbRows: any[],
+      o: { takes?: boolean; dealIds?: string[]; failFills?: boolean } = {},
+    ) => {
+      const bot = makeMainBot({ snapshot: SNAPSHOT, dbRows })
+      bot.userId = 'user'
+      bot.takesFilledRow = () => o.takes ?? true
+      const read = bot.ordersDb.readData
+      bot.ordersDb.readData = async (q: any) =>
+        o.failFills && q.status === 'FILLED'
+          ? { status: StatusEnum.notok, reason: 'db down', data: null }
+          : read(q)
+      const loaded = await bot._loadOrders(
+        undefined,
+        false,
+        o.dealIds ?? [DEAL_ID],
+      )
+      const fills = bot.dbQueries.filter((q: any) => q.status === 'FILLED')
+      return { bot, loaded, fills }
+    }
+
+    it('it is restored, and named for the booking check', async () => {
+      const { bot, loaded } = await load([SO_OLD, TP_FILLED])
+      expect(ids(loaded)).to.deep.equal(ids([BASE, SO_OLD, TP_FILLED]))
+      expect([...bot.filledSinceSnapshot]).to.deep.equal([
+        TP_FILLED.clientOrderId,
+      ])
+    })
+
+    it('it is restored next to one that filled after the snapshot had it open', async () => {
+      const { bot, loaded } = await load([SO_FILLED, TP_FILLED])
+      expect(ids(loaded)).to.deep.equal(ids([BASE, SO_OLD, TP_FILLED]))
+      expect([...bot.filledSinceSnapshot].sort()).to.deep.equal(
+        ids([SO_FILLED, TP_FILLED]),
+      )
+    })
+
+    it('only fills no older than the snapshot are read, less a minute', async () => {
+      const old = { ...TP_FILLED, updateTime: AT - 60_001 }
+      const { bot, loaded, fills } = await load([SO_OLD, old])
+      expect(fills).to.deep.equal([
+        {
+          userId: 'user',
+          botId: BOT_ID,
+          dealId: { $in: [DEAL_ID] },
+          status: 'FILLED',
+          updateTime: { $gte: AT - 60_000 },
+        },
+      ])
+      expect(ids(loaded)).to.deep.equal(ids([BASE, SO_OLD]))
+      expect([...(bot.filledSinceSnapshot ?? [])]).to.deep.equal([])
+    })
+
+    it('a row the bot does not check afterwards is left out', async () => {
+      const { bot, loaded } = await load([SO_OLD, TP_FILLED], { takes: false })
+      expect(ids(loaded)).to.deep.equal(ids([BASE, SO_OLD]))
+      expect([...(bot.filledSinceSnapshot ?? [])]).to.deep.equal([])
+    })
+
+    it('without deals to restore nothing more is read', async () => {
+      const { fills } = await load([SO_OLD, TP_FILLED], { dealIds: [] })
+      expect(fills).to.deep.equal([])
+    })
+
+    it('the start goes on without it when the read fails', async () => {
+      const { bot, loaded } = await load([SO_OLD, TP_FILLED], {
+        failFills: true,
+      })
+      expect(ids(loaded)).to.deep.equal(ids([BASE, SO_OLD]))
+      expect(bot.logs.join('\n')).to.contain('db down')
+    })
+  })
+
   /**
    * Spec 210. The bot re-priced a resting LIMIT entry — cancelled ENTRY_OLD,
    * placed ENTRY_NEW — in the seconds before the process stopped. Mongo holds
@@ -488,8 +574,9 @@ describe('cold restart order snapshot (spec 108)', () => {
     it('§1.2 the check reads only the unconfirmed NEW rows, by clientOrderId', async () => {
       const bot = makeMainBot({ snapshot: SNAP, dbRows: DB })
       await bot._loadOrders(undefined, false, [DEAL_ID])
-      expect(bot.dbQueries).to.have.length(2)
-      expect(bot.dbQueries[1].clientOrderId).to.deep.equal({
+      // The open rows, the recent fills (spec 486), then these.
+      expect(bot.dbQueries).to.have.length(3)
+      expect(bot.dbQueries[2].clientOrderId).to.deep.equal({
         $in: [ENTRY_OLD.clientOrderId],
       })
     })

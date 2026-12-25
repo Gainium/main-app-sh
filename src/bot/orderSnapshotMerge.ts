@@ -136,3 +136,18 @@ export const takeFilledRows = <
   })
   return { orders, taken }
 }
+
+/**
+ * When the snapshot last learned of an order, by its newest `updateTime`.
+ * `undefined` when no row carries one. Spec 486.
+ */
+export const newestUpdateTime = (
+  snapshot: { updateTime?: number | string | null }[],
+): number | undefined => {
+  let newest = 0
+  for (const o of snapshot) {
+    const at = +(o.updateTime ?? 0)
+    if (Number.isFinite(at) && at > newest) newest = at
+  }
+  return newest || undefined
+}

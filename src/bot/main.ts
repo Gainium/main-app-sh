@@ -186,6 +186,7 @@ import { poisonedSnapshotProfitField } from './redisSnapshotGuard'
 import {
   dropOrdersEndedUnfilled,
   mergeOpenOrdersIntoSnapshot,
+  newestUpdateTime,
   takeFilledRows,
   unconfirmedOpenSnapshotIds,
 } from './orderSnapshotMerge'
@@ -7494,6 +7495,53 @@ class MainBot<T extends IMainBot> {
   }
 
   /**
+   * Orders of the restored deals that filled after the Redis snapshot was
+   * written and that nothing restored so far holds. Such an order is newer
+   * than every row of the snapshot, so only fills from its newest row on are
+   * read, less a minute for clocks: no order history. Spec 486 §1.1.
+   */
+  private async readFillsMissedBySnapshot(
+    dealIds: string[],
+    snapshotAt: number | undefined,
+    known: ClearOrderSchema[],
+  ): Promise<ClearOrderSchema[]> {
+    if (!dealIds.length || !snapshotAt) {
+      return []
+    }
+    const filled = await this.ordersDb.readData(
+      {
+        // With `updateTime`, the index over FILLED rows.
+        userId: this.userId,
+        botId: this.botId,
+        dealId: { $in: dealIds },
+        status: 'FILLED',
+        updateTime: { $gte: snapshotAt - 60_000 },
+      },
+      undefined,
+      {},
+      true,
+    )
+    if (filled.status === StatusEnum.notok) {
+      this.handleWarn(
+        `Cannot read filled orders missing in the redis snapshot: ${filled.reason}`,
+      )
+      return []
+    }
+    const ids = new Set(known.map((o) => o.clientOrderId))
+    const missed = filled.data.result.filter(
+      (o) => !ids.has(o.clientOrderId) && this.takesFilledRow(o),
+    )
+    if (missed.length) {
+      this.handleLog(
+        `Added ${missed.length} orders FILLED in DB missing in redis: ${missed
+          .map((o) => o.clientOrderId)
+          .join(', ')}`,
+      )
+    }
+    return missed
+  }
+
+  /**
    * Read orders from {@link MainBot#ordersDb}<br />
    *
    * @returns {Promise<ClearOrderSchema[]>} Array of orders
@@ -7604,13 +7652,23 @@ class MainBot<T extends IMainBot> {
         // One that FILLED since is taken from Mongo whole. The restored deal
         // can count that fill already, and restored open the order was asked
         // for on the venue and counted again. Spec 482.
+        //
+        // One placed AND filled since is in neither read: it was placed again
+        // and could fill twice. Spec 486.
+        const missed = await this.readFillsMissedBySnapshot(
+          dealIds,
+          newestUpdateTime(orders),
+          merged.orders,
+        )
+        const known = [...merged.orders, ...missed]
+        this.filledSinceSnapshot = new Set(missed.map((o) => o.clientOrderId))
         const unconfirmed = unconfirmedOpenSnapshotIds(
           merged.orders,
           open.data.result,
         )
         if (!unconfirmed.length) {
           this.endMethod(id)
-          return merged.orders
+          return known
         }
         const ended = await this.ordersDb.readData(
           {
@@ -7626,13 +7684,15 @@ class MainBot<T extends IMainBot> {
             `Cannot read ended orders to correct the redis snapshot: ${ended.reason}`,
           )
           this.endMethod(id)
-          return merged.orders
+          return known
         }
         const { orders: current, taken } = takeFilledRows(
-          merged.orders,
+          known,
           ended.data.result.filter((o) => this.takesFilledRow(o)),
         )
-        this.filledSinceSnapshot = new Set(taken)
+        for (const filledId of taken) {
+          this.filledSinceSnapshot.add(filledId)
+        }
         if (taken.length) {
           this.handleLog(
             `Took ${taken.length} orders open in redis but FILLED in DB: ${taken.join(', ')}`,

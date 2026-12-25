@@ -21224,6 +21224,8 @@ function createDCABotHelper<
       unsentTPs: Set<string>,
       /** A reduce filled: targets of the right number can be of the old size. */
       afterReduce = false,
+      /** The check booked a target: the others can be of the old size. */
+      afterTarget = false,
     ): Promise<void> {
       const deal = this.getDeal(dealId)
       if (!deal || deal.closeBySl || deal.closeByTp) {
@@ -21246,6 +21248,11 @@ function createDCABotHelper<
           !unsentTPs.has(o.clientOrderId),
       )
       if (!afterReduce && restingTPs.length === tpOrdersInCurrent.length) {
+        if (
+          await this.resizeTargetsToDeal(dealId, deal, restingTPs, afterTarget)
+        ) {
+          return
+        }
         await this.resizeTpBehindFills(deal, restingTPs, tpOrdersInCurrent)
         return
       }
@@ -21292,6 +21299,89 @@ function createDCABotHelper<
           },
         )
       }
+    }
+
+    /**
+     * No target is missing, but those that rest can be of another size than
+     * the deal: the last one placed while the fill of another was on its way.
+     * Compared when the check booked a target, and on a restart when one was
+     * booked before the process stopped. True when they were swapped.
+     *
+     * Fees and the rounding of each target are no difference, and neither is
+     * a part sold: on a healthy deal nothing is sent, spot could refuse it.
+     * Caller holds the deal lock. Spec 486 §1.2-§1.4.
+     */
+    private async resizeTargetsToDeal(
+      dealId: string,
+      deal: FullDeal<ExcludeDoc<Deal>>,
+      resting: Order[],
+      afterTarget: boolean,
+    ): Promise<boolean> {
+      if (
+        this.botType !== BotType.dca ||
+        !resting.length ||
+        resting.some((o) => !o.tpSlTarget)
+      ) {
+        return false
+      }
+      if (!afterTarget) {
+        const bookedBefore =
+          this.serviceRestart &&
+          !this.secondRestart &&
+          (deal.deal.tpSlTargetFilled ?? []).length > 0
+        // A resting reduce has its own share of the position.
+        const reduceRests = this.allOrders.some(
+          (o) =>
+            o.dealId === dealId &&
+            o.typeOrder === TypeOrderEnum.dealTP &&
+            o.reduceFundsId &&
+            this.orderStatuses.includes(o.status),
+        )
+        if (!bookedBefore || reduceRests) {
+          return false
+        }
+      }
+      const { symbol } = deal.deal.symbol
+      const ed = await this.getExchangeInfo(symbol)
+      if (!ed) {
+        return false
+      }
+      const filled = (deal.deal.tpSlTargetFilled ?? []) as string[]
+      const wanted = (await this.planTpAgain(dealId, deal, true)).filter(
+        (g) => !filled.includes(g.tpSlTarget ?? ''),
+      )
+      if (!wanted.length) {
+        return false
+      }
+      const want = wanted.reduce((a, g) => a + g.qty, 0)
+      const placed = resting.reduce((a, o) => a + +o.origQty, 0)
+      const sold = resting.reduce((a, o) => a + (+o.executedQty || 0), 0)
+      const tolerance =
+        want * worstFee(await this.getUserFee(symbol)) * 2 +
+        +ed.baseAsset.step * (resting.length + 2)
+      // The part sold may be on the deal already or not.
+      if (
+        want <= placed + tolerance + 1e-9 &&
+        want >= placed - sold - tolerance - 1e-9
+      ) {
+        return false
+      }
+      this.handleLog(
+        `Deal ${dealId}: targets ${resting
+          .map((o) => o.clientOrderId)
+          .join(', ')} cover ${placed - sold} of ${want}. Re-sizing them`,
+      )
+      await this.placeOrdersHoldingDealLock(this.botId, symbol, dealId, {
+        new: wanted,
+        // Those of a target that is still planned are swapped one by one.
+        cancel: resting
+          .filter((o) => !wanted.some((g) => g.tpSlTarget === o.tpSlTarget))
+          .map((o) => ({
+            ...this.mapOrderToGrid(o),
+            tpSlTarget: o.tpSlTarget,
+          })),
+      })
+      return true
     }
 
     /** Every placement asked for so far for the deal has finished. */
@@ -21639,7 +21729,8 @@ function createDCABotHelper<
 
           // Booking a target places no other target, so one the process stopped
           // before placing would stay missing. Those that rest are left as
-          // they are, unless a reduce filled too. Spec 484.
+          // they are when they fit the deal (spec 486), unless a reduce filled
+          // too. Spec 484.
           if ((reduceFilled || targetFilled) && ladder) {
             await this.dealPlacementsDone(this.botId, dealId)
             await this.placeMissingGridTps(
@@ -21647,6 +21738,7 @@ function createDCABotHelper<
               dealId,
               unsentTPs,
               reduceFilled,
+              targetFilled,
             )
           }
           if (targetFilled || reduceFilled) {
@@ -21680,7 +21772,13 @@ function createDCABotHelper<
               if (unbooked.length) {
                 if (ladder) {
                   await this.dealPlacementsDone(this.botId, dealId)
-                  await this.placeMissingGridTps(this.botId, dealId, unsentTPs)
+                  await this.placeMissingGridTps(
+                    this.botId,
+                    dealId,
+                    unsentTPs,
+                    false,
+                    true,
+                  )
                 }
                 continue main
               }

@@ -773,6 +773,76 @@ describe('DCA whole deals: faults found', () => {
         ],
       },
     ],
+    // Spec 486. The first target fills, the others are re-sized, and the
+    // second fills within `after` + `again` ms of the process stopping.
+    ...(
+      [
+        ['futures, §1.1', true, true, 40, 20],
+        ['futures, §1.1, the deal closes', true, true, 55, 5],
+        ['spot, §1.1, the deal closes', false, true, 50, 12],
+        ['spot, §1.2', false, true, 20, 0],
+        ['spot, §1.3, no order copy', false, false, 20, 25],
+        ['spot, §1.2, no order copy', false, false, 20, 20],
+      ] as const
+    ).map(([name, futures, redis, after, again]): [string, DealCase] => [
+      `two targets fill around a restart (${name})`,
+      {
+        ...base,
+        market: lowPriced,
+        futures,
+        value: 695,
+        count: 1,
+        tp: 1.5,
+        targets: [30, 30, 40],
+        sl: 45,
+        terminal: 'smart',
+        events: [
+          { do: 'entry', share: 0.3 },
+          {
+            do: 'restart',
+            after,
+            again,
+            move: 'profit',
+            share: 1,
+            down: 29,
+            redis,
+          },
+        ],
+      },
+    ]),
+    [
+      'two targets fill around a restart (spot short, a slow restart)',
+      {
+        ...base,
+        market: {
+          tickDecimals: 2,
+          step: 0.001,
+          minQty: 0.001,
+          minNotional: 5,
+          price: 100,
+        },
+        futures: false,
+        long: false,
+        fee: 0,
+        value: 100,
+        count: 1,
+        step: 4,
+        tp: 1.5,
+        targets: [30, 30, 40],
+        sl: 0,
+        events: [
+          { do: 'entry', share: 0.3 },
+          {
+            do: 'restart',
+            after: 500,
+            move: 'profit',
+            share: 1,
+            down: 47,
+            redis: true,
+          },
+        ],
+      },
+    ],
   ]
   for (const [name, c, hedge] of pinned) {
     it(name, async function () {
