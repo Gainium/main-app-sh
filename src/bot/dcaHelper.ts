@@ -34036,6 +34036,7 @@ function createDCABotHelper<
       return {
         filled: row?.status === 'FILLED',
         executed: +(row?.executedQty ?? 0) || 0,
+        row,
       }
     }
 
@@ -34540,6 +34541,8 @@ function createDCABotHelper<
       }
       // Split close.
       this.allowToPlaceOrders.set(dealId, false)
+      // Only the split's own slice: another pending reduction is the user's.
+      this.dropCanceledSliceReduce(dealId, held)
       for (const o of open.filter(
         (o) =>
           o.typeOrder === TypeOrderEnum.dealRegular ||
@@ -34548,6 +34551,8 @@ function createDCABotHelper<
         const c = await this.cancelOrderOnExchange(o)
         if (c?.status === 'FILLED') {
           void this.handleUnknownOrder(c)
+        } else if (o.clientOrderId === split.orderId) {
+          this.dropCanceledSliceReduce(dealId, c)
         }
       }
       const fresh = this.getDeal(dealId)
@@ -34963,6 +34968,7 @@ function createDCABotHelper<
       const order = this.getOrderFromMap(st.orderId)
       if (!order) {
         const ended = await this.endedSlice(dealId, st.orderId)
+        this.dropCanceledSliceReduce(dealId, ended.row)
         return ended.filled
           ? null
           : Math.max(0, +(st.remaining - ended.executed).toFixed(12))
@@ -34984,7 +34990,35 @@ function createDCABotHelper<
         return null
       }
       const executed = +(cancelled?.executedQty ?? order.executedQty ?? 0) || 0
+      this.dropCanceledSliceReduce(dealId, cancelled)
       return Math.max(0, +(st.remaining - executed).toFixed(12))
+    }
+
+    /**
+     * A slice cancelled with nothing sold is placed again under a new id, so
+     * its reduction must not stay pending: every close is sized net of those,
+     * and each one left behind makes the deal look smaller than it is. A slice
+     * that sold something leaves through its own booking.
+     */
+    private dropCanceledSliceReduce(dealId: string, order?: Order | null) {
+      const findDeal = this.getDeal(dealId)
+      if (
+        !findDeal ||
+        !order?.reduceFundsId ||
+        order.status !== 'CANCELED' ||
+        +(order.executedQty ?? 0) > 0
+      ) {
+        return
+      }
+      const before = findDeal.deal.pendingReduceFunds ?? []
+      const standing = before.filter((r) => r.id !== order.reduceFundsId)
+      if (standing.length === before.length) {
+        return
+      }
+      findDeal.deal.pendingReduceFunds = standing as Deal['pendingReduceFunds']
+      this.saveDeal(findDeal, {
+        pendingReduceFunds: findDeal.deal.pendingReduceFunds,
+      })
     }
 
     /** Chasing slice still open after `repriceSec`: re-place or go to market. */
