@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.159.46] - 2026-12-25
+
+### Fixed
+
+- The cancel-during-placement spec waited a fixed 5 ms for the
+
 ## [1.159.45] - 2026-12-25
 
 ### Fixed
