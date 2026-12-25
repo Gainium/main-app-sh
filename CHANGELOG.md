@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.159.47] - 2026-12-25
+
+### Fixed
+
+- A trailing take profit close that was held back after repeated balance refusals no longer uses up its retries or pauses the deal's trailing: the deal keeps trying at its take profit, also after a restart
+
 ## [1.159.46] - 2026-12-25
 
 ### Fixed
