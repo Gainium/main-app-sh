@@ -345,6 +345,7 @@ import { parseBalanceChange } from '../utils/balanceChangeAnnouncer'
 import FundingStream, { fundingChannel } from './fundingStream'
 import FundingStore from './fundingStore'
 import { poolCoversQuote, widenByPool } from './pooledMargin'
+import { VenueSpotBuyLimit, type VenueAccountReader } from './venueSpotBuyLimit'
 import {
   computeFunding,
   type SignedFill,
@@ -6106,6 +6107,19 @@ class MainBot<T extends IMainBot> {
     let spendablePromise: Promise<number> | undefined
     const spendable = () =>
       (spendablePromise ??= this.spendableForNotEnoughBalance(asset, free))
+    // Spec 489: asked last, so only when our figure already covers the key.
+    const venueCovers = async (
+      key: string,
+      symbol: string,
+      side: string,
+      required = 0,
+    ) => {
+      const limit = await this.venueSpotBuyLimit(symbol, side, now)
+      return (
+        limit === null ||
+        (required <= limit && this.clearsRefusedConstraint(key, limit))
+      )
+    }
     const recent = (k: string) =>
       now - (this.balanceChangeClearedAt.get(k) ?? 0) <
       balanceChangeClearMinGapMs
@@ -6152,7 +6166,12 @@ class MainBot<T extends IMainBot> {
         recent(key) ||
         (this.balanceChangeClearedAt.has(key) &&
           !this.refusedSinceBalanceClear.has(key)) ||
-        !this.clearsRefusedConstraint(key, await spendable())
+        !this.clearsRefusedConstraint(key, await spendable()) ||
+        !(await venueCovers(key, symbol, side)) ||
+        // The venue read can take a while: the key may be gone by now, or
+        // cleared by a later balance change.
+        this.data?.notEnoughBalance?.orders?.[key] === undefined ||
+        recent(key)
       ) {
         continue
       }
@@ -6181,6 +6200,20 @@ class MainBot<T extends IMainBot> {
         if (!this.clearsRefusedConstraint(nbKey, await spendable())) {
           // The cooldown would answer the retry, and a refusal from it would
           // only lengthen this level's back-off.
+          continue
+        }
+        if (
+          !(await venueCovers(
+            nbKey,
+            order.symbol,
+            order.side,
+            this.requiredForOrder(order),
+          )) ||
+          // Released, replaced or sent while the venue was being asked.
+          this.marketClosedOrders?.get(levelKey) !== order ||
+          !this.balanceHeldLevels?.has(levelKey) ||
+          recent(`level:${levelKey}`)
+        ) {
           continue
         }
         if (nb?.orders?.[nbKey] !== undefined) {
@@ -6490,11 +6523,11 @@ class MainBot<T extends IMainBot> {
     // Report what the venue will actually let the bot commit. On a pooled
     // account the wallet quantity is not that number, and printing it is how
     // this message came to read "free - 50 USD" on an order the venue had just
-    // refused for insufficient funds. Unchanged for every non-pooled venue.
-    const free = await this.spendableForNotEnoughBalance(
-      asset,
-      balance?.free ?? 0,
-    )
+    // refused for insufficient funds. A live Bybit spot buy states the venue's
+    // own limit (spec 489). Every other venue states the stored figure.
+    const free =
+      (await this.venueSpotBuyLimit(order.symbol, order.side)) ??
+      (await this.spendableForNotEnoughBalance(asset, balance?.free ?? 0))
     message = `${message}, balance total - ${
       (balance?.free ?? 0) + (balance?.locked ?? 0)
     } ${asset}, free - ${free} ${asset}, required - ${required} ${asset}`
@@ -12526,7 +12559,7 @@ class MainBot<T extends IMainBot> {
             // CLEARING the latch — otherwise the guard resets on a number
             // Kraken rejects and the bot loops. The short branch needs no extra
             // call: its probe below already lets the venue break the tie.
-            const spendable =
+            let spendable =
               (balance?.free ?? 0) < required
                 ? (balance?.free ?? 0)
                 : await this.spendableForNotEnoughBalance(
@@ -12551,6 +12584,12 @@ class MainBot<T extends IMainBot> {
               this.botId,
               notEnoughBalanceId,
             ])
+            // Spec 489: only when our figure would clear the guard.
+            if (!cooldown.suppressed && spendable >= required) {
+              spendable =
+                (await this.venueSpotBuyLimit(order.symbol, order.side)) ??
+                spendable
+            }
             if (cooldown.suppressed) {
               notEnoughBalanceShortCircuit = true
               this.handleDebug(
@@ -15425,6 +15464,37 @@ class MainBot<T extends IMainBot> {
     }
     this.pooledMarginMemo = { value: res.data, at: now }
     return res.data
+  }
+
+  /**
+   * Spec 489. What Bybit lets this account spend on a spot buy of `symbol`
+   * without borrowing. `null` means "use the stored figure": any other venue,
+   * futures, a sell, paper, or no answer. For refused orders only, never for
+   * sizing. `notBefore`: the oldest read that will do.
+   */
+  private async venueSpotBuyLimit(
+    symbol: string,
+    side: string,
+    notBefore?: number,
+  ): Promise<number | null> {
+    const account = this.data?.exchangeUUID
+    if (
+      this.data?.exchange !== ExchangeEnum.bybit ||
+      this.data.paperContext ||
+      this.futures ||
+      side !== OrderSideEnum.buy ||
+      !account ||
+      !this.exchange ||
+      !('getVenueAccount' in this.exchange)
+    ) {
+      return null
+    }
+    return VenueSpotBuyLimit.getInstance().read(
+      this.exchange as VenueAccountReader,
+      account,
+      symbol,
+      notBefore,
+    )
   }
 
   get futures() {

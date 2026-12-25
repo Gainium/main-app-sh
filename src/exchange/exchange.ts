@@ -555,8 +555,9 @@ class Exchange extends AbstractExchange {
   /**
    * The unified account as the venue reports it, for one spot symbol and side
    * (Bybit only; every other venue, and a connector that predates the endpoint,
-   * answers NOTOK). Read-only, on-demand diagnostic: never a sizing input, and
-   * nothing stores what it returns.
+   * answers NOTOK). Read-only: never a sizing input, and nothing stores what it
+   * returns. Besides the on-demand query, a refused spot buy is judged by its
+   * `spotLimit` (spec 489).
    */
   async getVenueAccount(
     symbol: string,
