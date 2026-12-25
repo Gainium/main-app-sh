@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.159.43] - 2026-12-25
+
+### Fixed
+
+- After a restart, a DCA deal with several take-profit targets gets its remaining targets placed again when one of them filled while the bot was down.
+
 ## [1.159.42] - 2026-12-25
 
 ### Fixed
