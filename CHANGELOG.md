@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.159.55] - 2026-12-25
+
+### Fixed
+
+- A limit close that follows the price keeps being re-priced, and goes to market at its timeout, when part of the deal was already closed by a split slice, a reduce or a take-profit target
+
 ## [1.159.54] - 2026-12-25
 
 ### Fixed
