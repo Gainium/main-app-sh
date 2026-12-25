@@ -12,6 +12,7 @@ import {
   FreeAsset,
   RawBalanceRow,
   AccountLogEntry,
+  VenueAccount,
   OrderTypes,
   StatusEnum,
   UserFee,
@@ -547,6 +548,30 @@ class Exchange extends AbstractExchange {
       },
       timeProfile,
     ).catch(this.handleError(this.getAccountLog, beforeMs, count, timeProfile))
+    this.saveTimeProfile(result.timeProfile)
+    return result.data
+  }
+
+  /**
+   * The unified account as the venue reports it, for one spot symbol and side
+   * (Bybit only; every other venue, and a connector that predates the endpoint,
+   * answers NOTOK). Read-only, on-demand diagnostic: never a sizing input, and
+   * nothing stores what it returns.
+   */
+  async getVenueAccount(
+    symbol: string,
+    side: string,
+    timeProfile = this.getEmptyTimeProfile('getVenueAccount'),
+  ): Promise<BaseReturn<VenueAccount>> {
+    const result = await this.apiCall<VenueAccount>(
+      {
+        endpoint: 'venueAccount',
+        method: 'get',
+        isPrivate: true,
+        params: { symbol, side },
+      },
+      timeProfile,
+    ).catch(this.handleError(this.getVenueAccount, symbol, side, timeProfile))
     this.saveTimeProfile(result.timeProfile)
     return result.data
   }

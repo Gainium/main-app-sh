@@ -227,6 +227,10 @@ export const UserSchema = /* GraphQL */ `
     getVenueRawBalance(
       input: getVenueRawBalanceInput!
     ): getVenueRawBalanceResponse
+    # Read-only: one of the caller's live Bybit accounts as the venue reports it,
+    # with its spot order limit for a symbol and side (main-app spec 487).
+    # Nothing is stored.
+    getVenueAccount(input: getVenueAccountInput!): getVenueAccountResponse
     # What a short spot deal the bot funds itself will do (main-app spec 044).
     previewFunding(input: previewFundingInput!): previewFundingResponse
     # Both legs of a hedge on spot, planned jointly SHORT then LONG (main-app spec 044 §8).
@@ -821,6 +825,58 @@ export const UserSchema = /* GraphQL */ `
     status: Status
     reason: String
     data: [venueRawBalanceRow]
+  }
+  input getVenueAccountInput {
+    exchangeUUID: String!
+    symbol: String!
+    side: String!
+  }
+  type venueAccountUsdt {
+    walletBalance: String
+    equity: String
+    unrealisedPnl: String
+    spotBorrow: String
+    locked: String
+  }
+  type venueAccountSpotLimit {
+    symbol: String
+    side: String
+    # Excludes anything that could be borrowed; maxTradeAmount includes it.
+    spotMaxTradeAmount: String
+    maxTradeAmount: String
+  }
+  type venueAccountPosition {
+    symbol: String
+    settleCoin: String
+    side: String
+    size: String
+    positionIdx: Int
+    positionStatus: String
+    avgPrice: String
+    positionValue: String
+    markPrice: String
+    liqPrice: String
+    leverage: String
+    unrealisedPnl: String
+    createdTime: String
+    updatedTime: String
+  }
+  # Figures are the venue's decimal strings; null = not given, which is not zero.
+  type venueAccount {
+    exchangeUUID: String
+    # When the read finished, epoch ms.
+    time: Float
+    marginMode: String
+    unifiedMarginStatus: Int
+    totalAvailableBalance: String
+    usdt: venueAccountUsdt
+    spotLimit: venueAccountSpotLimit
+    positions: [venueAccountPosition]
+  }
+  type getVenueAccountResponse implements BasicResponse {
+    status: Status
+    reason: String
+    data: venueAccount
   }
   input previewFundingInput {
     exchangeUUID: String!

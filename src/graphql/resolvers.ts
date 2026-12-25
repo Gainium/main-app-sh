@@ -99,6 +99,7 @@ import { describeUserAgent } from '../utils/userAgent'
 import userUtils, { checkLicenseKey, updateUserSteps } from '../utils/user'
 import { getBalances } from './handlers/balance.handler'
 import { getVenueRawBalance } from './handlers/venueRawBalance.handler'
+import { getVenueAccount } from './handlers/venueAccount.handler'
 import {
   previewFunding,
   PreviewFundingInput,
@@ -2964,6 +2965,22 @@ const resolvers = <
         paperContext,
         includeUsdValues,
       )
+    },
+    getVenueAccount: async (
+      _parent: any,
+      {
+        input,
+      }: { input: { exchangeUUID: string; symbol: string; side: string } },
+      { token, req, paperContext }: InputRequest,
+    ) => {
+      if (!req.user?.authorized) {
+        return errorAccess()
+      }
+      const user = await findUser(token)
+      if (user.status === StatusEnum.notok) {
+        return user
+      }
+      return getVenueAccount(user.data.exchanges ?? [], input, !!paperContext)
     },
     getVenueRawBalance: async (
       _parent: any,
