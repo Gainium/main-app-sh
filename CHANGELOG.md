@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.159.44] - 2026-12-25
+
+### Fixed
+
+- Closing a DCA deal while a limit reduce is partly filled now closes everything the deal still holds; the filled part could be subtracted twice and left open
+
 ## [1.159.43] - 2026-12-25
 
 ### Fixed
