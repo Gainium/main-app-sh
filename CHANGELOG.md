@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.159.48] - 2026-12-25
+
+### Fixed
+
+- A trailing take profit paused because the exchange kept refusing the closing order now starts again when price goes back over the take profit level and returns. Before, it could stay off for the rest of the deal.
+
 ## [1.159.47] - 2026-12-25
 
 ### Fixed
