@@ -117,6 +117,31 @@ describe('self-hosted alerts: the bot hooks (spec 452)', () => {
     ])
   })
 
+  it('deal closed with fees in another token: the percent is net too', async function () {
+    this.timeout(15_000)
+    const b = make(DCA.prototype)
+    Object.defineProperty(b, 'futures', { value: false })
+    Object.defineProperty(b, 'coinm', { value: false })
+    Object.defineProperty(b, 'isLong', { value: true })
+    b.math = { round: (n: number, p = 2) => +n.toFixed(p) }
+    b.comboBasedOn = async () => 'full'
+    b.profitBase = async () => false
+    b.getExchangeInfo = async () => ({ priceAssetPrecision: 1 })
+    const net = {
+      ...deal,
+      _id: 'dealWithTokenFees',
+      status: 'closed',
+      flags: ['feeByAsset'],
+      feeByAsset: [{ asset: 'BNB', total: 0.01, totalUsd: 4 }],
+      profit: { ...deal.profit, totalUsd: deal.profit.total - 4 },
+    }
+    await b.sendDealClosedAlert(net, { ...order, price: '110' })
+    for (let i = 0; i < 80 && !sent.length; i++) {
+      await new Promise((r) => setTimeout(r, 100))
+    }
+    expect(sent[0].lines[0]).to.equal('Profit: 6 USD (6%)')
+  })
+
   it('price out of range once a day, and the day is stored', async () => {
     const b = make(Grid.prototype, {}, { lowPrice: 1, topPrice: 2 })
     const writes: any[] = []

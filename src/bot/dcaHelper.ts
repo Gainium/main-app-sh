@@ -267,7 +267,7 @@ import {
   stoppingNoticeMessage,
 } from './userNotice'
 import {
-  closedDealProfitPerc,
+  closedDealNetProfitPerc,
   closedExitAverage,
   reduceFundsTotals,
 } from './dealClosedFacts'
@@ -15654,7 +15654,7 @@ function createDCABotHelper<
         return
       }
       const reduced = reduceFundsTotals(partial ? [] : deal.reduceFunds)
-      const perc = closedDealProfitPerc({
+      const percInput = {
         profitTotal: deal.profit.total,
         futures: !!this.futures,
         coinm: !!this.coinm,
@@ -15666,7 +15666,8 @@ function createDCABotHelper<
         reduceFundsBase: reduced.base,
         reduceFundsQuote: reduced.quote,
         priceMult: deal.lastPrice || deal.avgPrice,
-      })
+      }
+      const perc = closedDealNetProfitPerc(percInput, deal)
       const exit = closedExitAverage(order ?? null, reduced.base, reduced.quote)
       const info = exit
         ? await this.getExchangeInfo(deal.symbol.symbol)

@@ -1,6 +1,8 @@
 /**
  * The numbers a "Deal closed" alert carries, as pure functions. No I/O.
  */
+import { DCADealStatusEnum } from '../../types'
+import { usdProfitFeeDeduction } from './orderSlippage'
 
 export type ClosedPercInput = {
   /** `deal.profit.total` (the deal's own books, root rule 7) */
@@ -43,6 +45,41 @@ export function closedDealProfitPerc(i: ClosedPercInput): number {
     100
   if (i.futures) return i.coinm ? onBase() : onQuote()
   return i.long ? onQuote() : onBase()
+}
+
+/**
+ * `closedDealProfitPerc`, net of the same fees as `profit.totalUsd`. Fees paid
+ * outside the pair (a fee-ledger deal) are taken from `totalUsd` only, never
+ * from `total`: a DCA deal's when it closes, a combo's at every fill. Scaling
+ * by net / gross USD takes them out at the deal's own rate. Without a usable
+ * rate it is the USD profit over the USD usage.
+ */
+export function closedDealNetProfitPerc(
+  i: ClosedPercInput,
+  deal: NonNullable<Parameters<typeof usdProfitFeeDeduction>[0]> & {
+    status?: string
+    profit?: { totalUsd?: number }
+    usage?: { currentUsd?: number; maxUsd?: number }
+  },
+): number {
+  const perc = closedDealProfitPerc(i)
+  const deducted =
+    i.combo || deal.status === DCADealStatusEnum.closed
+      ? (usdProfitFeeDeduction(deal)?.usd ?? 0)
+      : 0
+  const netUsd = Number(deal.profit?.totalUsd)
+  if (!(deducted > 0) || !Number.isFinite(netUsd)) return perc
+  const grossUsd = netUsd + deducted
+  if (
+    grossUsd / i.profitTotal > 0 &&
+    Number.isFinite(grossUsd / i.profitTotal)
+  ) {
+    return (perc * netUsd) / grossUsd
+  }
+  const usageUsd = Number(
+    i.combo && i.comboFull ? deal.usage?.maxUsd : deal.usage?.currentUsd,
+  )
+  return usageUsd > 0 ? (netUsd / usageUsd) * 100 : perc
 }
 
 /**
