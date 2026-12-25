@@ -4189,7 +4189,11 @@ function createDCABotHelper<
         .filter(
           (o) =>
             o.status !== 'FILLED' ||
-            (keys.includes(`${o.dealId}`) && o.status === 'FILLED'),
+            (keys.includes(`${o.dealId}`) && o.status === 'FILLED') ||
+            // Spec `483`: it filled as its deal closed. The restart check
+            // looks whether that fill still has to be sold.
+            (o.typeOrder === TypeOrderEnum.dealRegular &&
+              this.filledSinceSnapshot?.has(o.clientOrderId)),
         )
         .map((o) => this.setOrder(o, false))
       this.setOrdersToRedis(
@@ -8016,9 +8020,14 @@ function createDCABotHelper<
      * where the close ended before that part was sold. Sell it like any fill
      * that arrives after the close. The note of what the close had sold went
      * with the process, so it goes by what the deal's own orders leave open.
+     *
+     * Spec `483`: with `late`, the DCA orders the restart check found already
+     * FILLED on the closed deal, and only those. One is sold when it filled
+     * after the order that closed the deal was sent, which then cannot have
+     * sold it, and the deal's own orders leave it open.
      */
-    private async sellSweptEntryParts(dealId: string) {
-      if (this.botType !== BotType.dca || this.coinm) {
+    private async sellSweptEntryParts(dealId: string, late?: Order[]) {
+      if (this.botType !== BotType.dca || (this.coinm && !late)) {
         return
       }
       const [deal, read] = await Promise.all([
@@ -8045,8 +8054,8 @@ function createDCABotHelper<
         !row ||
         // Left open by the user's choice.
         row.status !== DCADealStatusEnum.closed ||
-        (await this.profitBase(row)) ||
-        (await this.profitSplit(row))
+        (!(late && this.futures) && (await this.profitBase(row))) ||
+        (!late && (await this.profitSplit(row)))
       ) {
         return
       }
@@ -8062,26 +8071,47 @@ function createDCABotHelper<
             TypeOrderEnum.funding,
           ].includes(o.typeOrder),
       )
+      // Coin-margined orders match in contracts: the same base at another price
+      // is another number of them.
+      const unit = (o: Order) => (this.coinm ? +o.price : 1)
+      // Spec `477`: the close can have sold a part of a late one already.
+      const own = (o: Order) =>
+        executedFillQty(o) -
+        ((late && row.closeBookedParts?.find((p) => p.id === o.clientOrderId))
+          ?.qty ?? 0)
       const sum = (list: Order[]) =>
-        list.reduce((acc, o) => acc + executedFillQty(o), 0)
+        list.reduce((acc, o) => acc + executedFillQty(o) * unit(o), 0)
       const entries = orders.filter((o) => o.side === entry)
-      const parts = entries.filter(
-        (o) =>
-          o.typeOrder === TypeOrderEnum.dealRegular &&
-          +o.executedQty < +o.origQty,
+      const exits = orders.filter((o) => o.side !== entry)
+      // Not the orders this method's kind of sale sent after the close. Some
+      // venues put their own code before the id, okx takes no dashes, and
+      // Hyperliquid's ids carry no name, only the time tells there.
+      const closes = exits
+        .filter((o) => !/D-SR-|DSR/.test(o.clientOrderId))
+        .map((o) => +new Date(o.created ?? 0))
+        .filter((created) => created <= +(row.closeTime ?? 0))
+      const closeSentAt = closes.length ? Math.max(...closes) : Infinity
+      const parts = entries.filter((o) =>
+        late
+          ? late.some((l) => l.clientOrderId === o.clientOrderId) &&
+            +o.updateTime >= closeSentAt &&
+            own(o) > 0
+          : o.typeOrder === TypeOrderEnum.dealRegular &&
+            +o.executedQty < +o.origQty,
       )
-      const part = sum(parts)
-      const open = sum(entries) - sum(orders.filter((o) => o.side !== entry))
+      const part = parts.reduce((acc, o) => acc + own(o) * unit(o), 0)
+      const open = sum(entries) - sum(exits)
       // A fee taken in base is never sold and stays open in this count.
       const fee = this.futures
         ? 0
         : worstFee(await this.getUserFee(row.symbol.symbol)) * sum(entries)
       // Some of them can be sold already: one left over is enough.
-      const least = Math.min(...parts.map((o) => executedFillQty(o)))
+      const least = Math.min(...parts.map((o) => own(o) * unit(o)))
       if (!(part > 0) || !(open - fee >= least / 2)) {
         return
       }
-      const qty = Math.min(part, open)
+      const base = parts.reduce((acc, o) => acc + own(o), 0)
+      const qty = base * Math.min(1, open / part)
       this.handleLog(
         `Deal ${dealId}: ${qty} bought by its DCA orders (${parts
           .map((o) => o.clientOrderId)
@@ -8090,7 +8120,7 @@ function createDCABotHelper<
       await this.sellRemainder(
         dealId,
         qty,
-        parts.reduce((a, o) => a + executedFillQty(o) * +o.price, 0) / part,
+        parts.reduce((acc, o) => acc + own(o) * +o.price, 0) / base,
         false,
         undefined,
         undefined,
@@ -21876,11 +21906,30 @@ function createDCABotHelper<
                 continue main
               }
               let unsentSweep = false
+              // Spec `483`: nothing to cancel on an order that is already
+              // FILLED, and the venue's answer to it is no news: taken for a
+              // fill after the close, it was sold a second time.
+              const resting = orders.filter((o) => o.status !== 'FILLED')
+              const booked = this.dealUpdateOrders.get(dealId) ?? new Set()
+              const late = orders.filter(
+                (o) =>
+                  o.status === 'FILLED' &&
+                  o.typeOrder === TypeOrderEnum.dealRegular &&
+                  !booked.has(o.clientOrderId) &&
+                  !this.processedFilled.get(dealId)?.has(o.clientOrderId) &&
+                  !this.ordersInBetweenUpdates.has(o.clientOrderId),
+              )
+              if (this.botType === BotType.dca && late.length) {
+                // A report of the same fill still to come finds it handled.
+                late.forEach((o) => booked.add(o.clientOrderId))
+                this.dealUpdateOrders.set(dealId, booked)
+                await this.sellSweptEntryParts(dealId, late)
+              }
               // Spec `082` §3 — the deal is closed or gone, so nothing expects
               // these to be resting, and the loop has no early return.
-              await this.primeCancelBatch(orders)
+              await this.primeCancelBatch(resting)
               try {
-                for (const o of orders) {
+                for (const o of resting) {
                   this.handleDebug(
                     `Deal not found or already closed. Cancel order ${
                       o.clientOrderId

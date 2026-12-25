@@ -250,7 +250,13 @@ export class Database {
       }
     return {
       createData: call((model, data) =>
-        ok(db.insert(model, { ...data, updated: new Date() })),
+        ok(
+          db.insert(model, {
+            created: new Date(),
+            ...data,
+            updated: new Date(),
+          }),
+        ),
       ),
       readData: call((model, query, _fields, options, isArray, withCount) => {
         let found = db.of(model.modelName).filter((d) => matches(d, query))
