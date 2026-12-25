@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.159.52] - 2026-12-25
+
+### Fixed
+
+- Bot events for an order that closes a deal now say whether it is a stop loss or a take profit
+
 ## [1.159.51] - 2026-12-25
 
 ### Fixed
