@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.159.56] - 2026-12-25
+
+### Fixed
+
+- A spot short closed at a loss now buys back everything it sold when the leftover would be below the exchange minimum and the account has enough free quote balance
+
 ## [1.159.55] - 2026-12-25
 
 ### Fixed
