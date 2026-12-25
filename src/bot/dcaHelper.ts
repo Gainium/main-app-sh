@@ -21618,13 +21618,16 @@ function createDCABotHelper<
             }
           }
 
-          if (reduceFilled && ladder) {
+          // Booking a target places no other target, so one the process stopped
+          // before placing would stay missing. Those that rest are left as
+          // they are, unless a reduce filled too. Spec 484.
+          if ((reduceFilled || targetFilled) && ladder) {
             await this.dealPlacementsDone(this.botId, dealId)
             await this.placeMissingGridTps(
               this.botId,
               dealId,
               unsentTPs,
-              true,
+              reduceFilled,
             )
           }
           if (targetFilled || reduceFilled) {
@@ -21635,7 +21638,7 @@ function createDCABotHelper<
             // snapshot above can predate a TP the fill path is placing right
             // now. Spec 427.
             // A target found filled and not booked yet: the plan still lists
-            // it, and its booking places the others.
+            // it. Book it first, then place the others left. Spec 484.
             if (this.botType === BotType.dca) {
               const unbooked = this.getOrdersByStatusAndDealId({
                 dealId,
@@ -21656,6 +21659,10 @@ function createDCABotHelper<
                 await this.processFilledOrder({ ...o })
               }
               if (unbooked.length) {
+                if (ladder) {
+                  await this.dealPlacementsDone(this.botId, dealId)
+                  await this.placeMissingGridTps(this.botId, dealId, unsentTPs)
+                }
                 continue main
               }
             }

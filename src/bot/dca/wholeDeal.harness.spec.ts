@@ -35,6 +35,13 @@ const market = {
   minNotional: 5,
   price: 100,
 }
+const lowPriced = {
+  tickDecimals: 1,
+  step: 0.1,
+  minQty: 0.5,
+  minNotional: 5,
+  price: 13.9,
+}
 const base: DealCase = {
   market,
   futures: false,
@@ -627,6 +634,144 @@ describe('DCA whole deals: faults found', () => {
         ],
       },
       true,
+    ],
+    // Spec 484 §1.1: the process stopped while the targets were re-sized, and
+    // the only one placed again filled while it was down.
+    [
+      'the targets left are placed when one filled during a restart (futures)',
+      {
+        ...base,
+        market: lowPriced,
+        futures: true,
+        value: 695,
+        count: 1,
+        tp: 1.5,
+        targets: [30, 30, 40],
+        sl: 45,
+        terminal: 'smart',
+        events: [
+          { do: 'entry', share: 0.3 },
+          {
+            do: 'restart',
+            after: 45,
+            move: 'profit',
+            share: 1,
+            down: 29,
+            redis: false,
+          },
+        ],
+      },
+    ],
+    [
+      'the targets left are placed when one filled during a restart (spot, edited and restarted before)',
+      {
+        ...base,
+        market: lowPriced,
+        value: 695,
+        count: 1,
+        tp: 1.5,
+        targets: [30, 30, 40],
+        sl: 45,
+        terminal: 'smart',
+        events: [
+          { do: 'edit', patch: { step: '2.6' } },
+          {
+            do: 'restart',
+            after: 3000,
+            move: 'entry',
+            share: 0.3,
+            down: 37,
+            redis: true,
+          },
+          { do: 'restart', after: 0, share: 1, down: 98, redis: true },
+          { do: 'entry', share: 0.3 },
+          {
+            do: 'restart',
+            after: 45,
+            move: 'profit',
+            share: 1,
+            down: 29,
+            redis: false,
+          },
+        ],
+      },
+    ],
+    // Spec 484 §1.2: the second fill was stored, the process stopped before
+    // it was booked.
+    [
+      'the targets left are placed when one stored as filled was not booked (futures)',
+      {
+        ...base,
+        market: lowPriced,
+        futures: true,
+        value: 695,
+        count: 1,
+        tp: 1.5,
+        targets: [30, 30, 40],
+        sl: 45,
+        terminal: 'smart',
+        events: [
+          { do: 'entry', share: 0.3 },
+          {
+            do: 'restart',
+            after: 25,
+            again: 12,
+            move: 'profit',
+            share: 1,
+            down: 29,
+            redis: false,
+          },
+        ],
+      },
+    ],
+    [
+      'the targets left are placed when one stored as filled was not booked (spot)',
+      {
+        ...base,
+        market: lowPriced,
+        value: 695,
+        count: 1,
+        tp: 1.5,
+        targets: [30, 30, 40],
+        sl: 45,
+        terminal: 'smart',
+        events: [
+          { do: 'entry', share: 0.3 },
+          {
+            do: 'restart',
+            after: 25,
+            again: 12,
+            move: 'profit',
+            share: 1,
+            down: 29,
+            redis: false,
+          },
+        ],
+      },
+    ],
+    // Spec 484 §1.3: placing them again is refused, the balance is held.
+    [
+      'targets that rest are left alone when one filled during a restart (spot)',
+      {
+        ...base,
+        market: lowPriced,
+        value: 695,
+        count: 2,
+        tp: 1.5,
+        targets: [30, 30, 40],
+        sl: 45,
+        terminal: 'smart',
+        events: [
+          {
+            do: 'restart',
+            after: 0,
+            move: 'profit',
+            share: 1,
+            down: 29,
+            redis: true,
+          },
+        ],
+      },
     ],
   ]
   for (const [name, c, hedge] of pinned) {

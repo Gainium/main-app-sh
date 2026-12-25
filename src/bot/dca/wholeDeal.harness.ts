@@ -38,6 +38,8 @@ export type Event =
       share: number
       down: number
       redis: boolean
+      /** The price makes the same move again, this many ms before it dies. */
+      again?: number
       /**
        * What the engine of before main-app spec `589` left behind: additions booked
        * without their id, and each of them this many times more.
@@ -411,6 +413,11 @@ export class Play {
           this.tick()
         }
         await w.pass(e.after)
+        if (e.move && e.again !== undefined) {
+          this.moveTo(leg, e.move, 1)
+          this.tick()
+          await w.pass(e.again)
+        }
         if (!e.redis) {
           w.redis.hashes.clear()
           w.redis.values.clear()
