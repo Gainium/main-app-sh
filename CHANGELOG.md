@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.159.50] - 2026-12-25
+
+### Fixed
+
+- The deal closed alert shows the profit percentage after all fees, including fees paid in a token outside the pair.
+
 ## [1.159.49] - 2026-12-25
 
 ### Added
