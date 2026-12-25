@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.159.54] - 2026-12-25
+
+### Fixed
+
+- A split close keeps selling in its planned pieces after a slice is re-priced or times out, instead of closing the rest in one order
+
 ## [1.159.53] - 2026-12-25
 
 ### Fixed
