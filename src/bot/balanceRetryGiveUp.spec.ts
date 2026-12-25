@@ -271,3 +271,71 @@ describe('spec 434 amendment: balance refusals answered by the cooldown are coun
     expect(bot.counted).to.deep.equal([])
   })
 })
+
+describe('spec 595: an answer from the give-up gate is not a refusal by the exchange', () => {
+  const HELD = `Not sent: the exchange has refused this order since 2026-12-01T11:00:00.000Z. ${VENUE_REASON}`
+  const makeClose = (id: string) => ({
+    ...makeOrder(id, '0.0257'),
+    side: 'BUY',
+    typeOrder: 'dealTP',
+  })
+
+  afterEach(() => {
+    RetryBackoff.prototype.check = originalCheck
+    RetryBackoff.prototype.record = originalRecord
+    RefusalGiveUp.decide = originalDecide
+  })
+
+  it('§1.1 a held close is asked once, not retried, not counted and not recorded', async () => {
+    let decided = 0
+    let widened = 0
+    RefusalGiveUp.decide = (async () => {
+      decided++
+      return { send: false, spell: {}, reason: HELD }
+    }) as any
+    const bot = makeBot({ tripped: true })
+    // The cooldown is on for the in-call retry, as it is after a refusal.
+    RetryBackoff.prototype.check = (async (parts: string[]) => ({
+      suppressed: parts[1] === NEB_ID && decided > 0,
+      until: Date.now() + 3_600_000,
+      attempt: 3,
+    })) as any
+    RetryBackoff.prototype.record = (async () => {
+      widened++
+      return {}
+    }) as any
+
+    const answer = await bot.sendOrderToExchange(makeClose('D-TP-H'), true)
+
+    expect(bot.venueCalls, 'the exchange was not asked').to.have.length(0)
+    expect(decided, 'one gate answer, no in-call retry').to.equal(1)
+    expect(bot.counted, 'our own answer is not a refusal').to.deep.equal([])
+    expect(widened, 'the balance cooldown is not widened').to.equal(0)
+    expect(bot.ordersDb.rows.get('D-TP-H')).to.equal(undefined)
+    expect(`${answer}`).to.equal(HELD)
+  })
+
+  it("§1.2 a refused try whose retry the gate answered keeps the exchange's reason, counted once", async () => {
+    const bot = makeBot({ tripped: false })
+    // The first send is the allowed try; the gate holds everything after it.
+    RefusalGiveUp.decide = (async () =>
+      bot.venueCalls.length
+        ? { send: false, spell: {}, reason: HELD }
+        : { send: true, spell: {} }) as any
+    RetryBackoff.prototype.check = (async () => ({
+      suppressed: false,
+      until: 0,
+      attempt: 0,
+    })) as any
+    RetryBackoff.prototype.record = (async () => ({})) as any
+
+    const answer = await bot.sendOrderToExchange(makeClose('D-TP-P'), true)
+
+    expect(bot.venueCalls, 'the exchange was asked once').to.have.length(1)
+    const row = bot.ordersDb.rows.get('D-TP-P')
+    expect(row?.status).to.equal('CANCELED')
+    expect(row?.refusal?.reason).to.equal(VENUE_REASON)
+    expect(bot.counted).to.deep.equal([{ id: 'D-TP-P', reason: VENUE_REASON }])
+    expect(`${answer}`).to.equal(VENUE_REASON)
+  })
+})

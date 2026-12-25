@@ -212,7 +212,10 @@ export const nextSpell = (
     attempts: fresh || !prev ? 1 : prev.attempts + 1,
     cls,
     stage,
-    reason: input.reason.slice(0, 300),
+    // Our own answer quoted back at us is not a reason of the venue's.
+    reason:
+      unwrapHeldReason(input.reason).slice(0, 300) ||
+      (fresh ? '' : (prev?.reason ?? '')),
     close: input.close,
     exchangeUUID: input.exchangeUUID,
     free: input.free ?? (fresh ? undefined : prev?.free),
@@ -286,8 +289,31 @@ const HELD_PREFIX = 'Not sent: the exchange has refused this order since'
 /** Did the give-up gate answer this, instead of the venue? */
 export const isHeldByGiveUp = (reason: string) => reason.includes(HELD_PREFIX)
 
-const givenUpReason = (spell: RefusalSpell) =>
-  `${HELD_PREFIX} ${new Date(spell.firstAt).toISOString()}. ${spell.reason}`
+/**
+ * Pure: the venue's reason inside our own held answer. Spells stored before
+ * spec 595 can hold the prefix several times over, cut off at 300 characters:
+ * nothing of the venue's words is left then, and the answer is ''.
+ */
+export const unwrapHeldReason = (reason: string): string => {
+  let rest = reason
+  while (rest.startsWith(HELD_PREFIX)) {
+    const end = rest.indexOf('. ', HELD_PREFIX.length)
+    if (end === -1) {
+      return ''
+    }
+    rest = rest.slice(end + 2)
+  }
+  return rest !== reason && HELD_PREFIX.startsWith(rest) ? '' : rest
+}
+
+const givenUpReason = (spell: RefusalSpell) => {
+  // The callers read the refusal class from this text, so a balance spell
+  // whose reason was lost must still say so.
+  const reason =
+    spell.reason ||
+    (spell.cls === 'balance' ? 'Insufficient balance.' : 'Reason not recorded.')
+  return `${HELD_PREFIX} ${new Date(spell.firstAt).toISOString()}. ${reason}`
+}
 
 const logPrefix = '[RefusalGiveUp]'
 const spellKey = (identity: string) => `rg:sp:${identity}`
@@ -300,7 +326,9 @@ const parse = (raw: unknown): RefusalSpell | null => {
   }
   try {
     const s = JSON.parse(raw) as RefusalSpell
-    return Number.isFinite(s.firstAt) && Number.isFinite(s.lastAt) ? s : null
+    return Number.isFinite(s.firstAt) && Number.isFinite(s.lastAt)
+      ? { ...s, reason: unwrapHeldReason(`${s.reason ?? ''}`) }
+      : null
   } catch {
     return null
   }

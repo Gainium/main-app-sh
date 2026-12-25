@@ -787,4 +787,109 @@ describe('trailing take profit close retry (spec 050)', () => {
       ).to.not.contain('checkDealsForTrailing')
     })
   })
+
+  describe('spec 595: a close our own give-up gate held', () => {
+    const HELD =
+      'Not sent: the exchange has refused this order since 2026-12-01T11:00:00.000Z. Insufficient balance.'
+    // What nesting left once the 300 character limit cut the reason off.
+    const CUT =
+      'Not sent: the exchange has refused this order since 2026-12-01T11:00:00.000Z. Not sent: the exchange has refused this order since 2026-12-01T11:'
+    const pausedBy = (reason: string) => ({
+      status: 'paused',
+      attempts: 6,
+      since: 1,
+      lastAttempt: 2,
+      reason,
+      rearmReady: false,
+    })
+
+    for (const reason of [HELD, CUT]) {
+      it(`§1.4 eight held rounds spend no retry, pause nothing, tell nobody (${reason.length} chars)`, async () => {
+        const bot = track(makeBot(makeDeal()))
+        for (let i = 0; i < 8; i++) {
+          const owned = await bot.handleTrailingCloseRefusal(
+            bot.full,
+            reason,
+            DCACloseTriggerEnum.trailing,
+          )
+          expect(owned, 'the caller disarms and restores').to.equal(false)
+        }
+        expect(bot.full.deal.trailingClose).to.equal(undefined)
+        expect(bot.trailingRetryTimers?.size ?? 0).to.equal(0)
+        expect(bot.reported).to.have.length(0)
+        expect(bot.events).to.have.length(0)
+        expect(bot.logs.join('\n')).to.not.contain('refused by the exchange')
+      })
+    }
+
+    it('§1.4 a hold in the middle of a retry sequence ends it', async () => {
+      const bot = track(
+        makeBot(
+          makeDeal({
+            trailingClose: {
+              status: 'retrying',
+              attempts: 5,
+              since: 1,
+              lastAttempt: 2,
+              reason: LOCKOUT,
+            },
+          }),
+        ),
+      )
+      const owned = await bot.handleTrailingCloseRefusal(
+        bot.full,
+        CUT,
+        DCACloseTriggerEnum.trailing,
+      )
+      expect(owned).to.equal(false)
+      expect(bot.full.deal.trailingClose).to.equal(undefined)
+      expect(bot.reported).to.have.length(0)
+    })
+
+    it('§1.6 pause, restart: does not arm below the take profit, arms and gets a level above it', async () => {
+      const deal = makeDeal({
+        trailingMode: TrailingModeEnum.ttp,
+        trailingLevel: 0,
+        trailingClose: pausedBy(CUT),
+      })
+      const below = track(makeBot(deal, ARMING_LINE - 1))
+      await below.resumeTrailingCloseRetry(below.full)
+      expect(below.full.deal.trailingClose).to.equal(undefined)
+      expect(below.full.deal.trailingMode).to.equal(undefined)
+      await below.checkTrailing(BOT_ID, SYMBOL)
+      expect(below.full.deal.trailingMode).to.equal(undefined)
+      expect(below.full.deal.trailingLevel).to.equal(0)
+
+      const above = track(makeBot(below.full.deal, ARMING_LINE + 1))
+      await above.checkTrailing(BOT_ID, SYMBOL)
+      expect(above.full.deal.trailingMode).to.equal(TrailingModeEnum.ttp)
+      expect(above.full.deal.trailingLevel).to.be.greaterThan(0)
+    })
+
+    it('§1.6 leftover ttp at level 0 without a pause is disarmed on load', async () => {
+      const bot = track(makeBot(makeDeal({ trailingLevel: 0 })))
+      await bot.resumeTrailingCloseRetry(bot.full)
+      expect(bot.full.deal.trailingMode).to.equal(undefined)
+      expect(bot.closes).to.have.length(0)
+    })
+
+    it('§1.6 a pause for a real refusal by the exchange is kept', async () => {
+      const bot = track(
+        makeBot(
+          makeDeal({ trailingLevel: 0, trailingClose: pausedBy(LOCKOUT) }),
+        ),
+      )
+      await bot.resumeTrailingCloseRetry(bot.full)
+      expect(bot.full.deal.trailingClose).to.deep.equal(pausedBy(LOCKOUT))
+      expect(bot.full.deal.trailingMode).to.equal(undefined)
+    })
+
+    it('§1.6 an armed trail is left alone on load', async () => {
+      const bot = track(makeBot(makeDeal()))
+      await bot.resumeTrailingCloseRetry(bot.full)
+      expect(bot.full.deal.trailingMode).to.equal(TrailingModeEnum.ttp)
+      expect(bot.full.deal.trailingLevel).to.equal(ARMED_LEVEL)
+      expect(bot.saved).to.have.length(0)
+    })
+  })
 })

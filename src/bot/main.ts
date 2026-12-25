@@ -13043,6 +13043,7 @@ class MainBot<T extends IMainBot> {
         if (
           request.status === StatusEnum.notok &&
           !notEnoughBalanceShortCircuit &&
+          !givenUpShortCircuit &&
           this.isErrorNotEnoughBalance(request.reason)
         ) {
           // Remember how big the refused order was, keeping the SMALLEST the
@@ -13609,9 +13610,11 @@ class MainBot<T extends IMainBot> {
               (order.exchange === ExchangeEnum.bybit && count < 2)) &&
             // A refusal served from our own cooldown is not the venue's
             // transient balance lag this retry waits out; re-asking would only
-            // replay the same cached answer.
+            // replay the same cached answer. Nor is one from the give-up gate,
+            // which quotes the venue's reason (spec 595).
             !notEnoughBalanceShortCircuit &&
             !heldFundsShortCircuit &&
+            !givenUpShortCircuit &&
             request.reason.toLowerCase().indexOf('balance') !== -1 &&
             !order.clientOrderId.includes('D-SR')
           ) {
@@ -13762,15 +13765,17 @@ class MainBot<T extends IMainBot> {
           // above, and it may hold the order.
           const tracked = this.orders && this.orders.size > 0
           // The venue refused this very id for balance a moment ago and the
-          // in-call retry was answered by the cooldown that refusal armed:
-          // the venue's refusal is the answer, so it is written off and
-          // counted on the give-up clock like any other.
-          const venueBalanceReason = notEnoughBalanceShortCircuit
-            ? this.venueBalanceRefusals?.get(order.clientOrderId)
-            : undefined
+          // in-call retry was answered by the cooldown that refusal armed, or
+          // by the give-up gate: the venue's refusal is the answer, so it is
+          // written off and counted on the give-up clock like any other.
+          const venueBalanceReason =
+            notEnoughBalanceShortCircuit || givenUpShortCircuit
+              ? this.venueBalanceRefusals?.get(order.clientOrderId)
+              : undefined
           this.venueBalanceRefusals?.delete(order.clientOrderId)
           if (venueBalanceReason) {
             request = { ...request, reason: venueBalanceReason }
+            givenUpShortCircuit = false
           }
           const servedLocally =
             (notEnoughBalanceShortCircuit && !venueBalanceReason) ||

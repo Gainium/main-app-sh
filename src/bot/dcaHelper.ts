@@ -4612,7 +4612,9 @@ function createDCABotHelper<
         // happens in memory only and the old record reloads on restart.
         const set: Record<string, unknown> = { ...deal }
         const unset: Record<string, 1> = {}
-        for (const key of clearedOnDealEnd) {
+        // `trailingMode` too (spec 595): left behind by a disarm it reloads as
+        // an armed trail with no level, which skips the take profit check.
+        for (const key of [...clearedOnDealEnd, 'trailingMode']) {
           if (key in set && set[key] === undefined) {
             delete set[key]
             unset[key] = 1
@@ -13220,7 +13222,17 @@ function createDCABotHelper<
                           this.botId,
                           `${dealId}`,
                         ]))
-                      if (minValueReported) {
+                      // Spec 595: our own give-up gate answered. Nothing was
+                      // sent, and its notice already told the user.
+                      const heldTrailingTp =
+                        trailingTpClose &&
+                        !heldAgainstMessage &&
+                        isHeldByGiveUp(`${result}`)
+                      if (heldTrailingTp) {
+                        this.handleLog(
+                          `Deal ${dealId} trailing take profit close held back (${result})`,
+                        )
+                      } else if (minValueReported) {
                         this.handleLog(
                           `Deal ${dealId} close still under Hyperliquid's $10 minimum (${result}), already reported`,
                         )
@@ -13344,8 +13356,13 @@ function createDCABotHelper<
                         void this.resumeAfterTrailingTpAbandoned(
                           this.botId,
                           `${dealId}`,
-                          `the exchange refused the closing order (${result})`,
-                          MessageTypeEnum.warning,
+                          heldTrailingTp
+                            ? `the close is held back until the next try (${result})`
+                            : `the exchange refused the closing order (${result})`,
+                          heldTrailingTp
+                            ? MessageTypeEnum.info
+                            : MessageTypeEnum.warning,
+                          !heldTrailingTp,
                         )
                       } else if (!retrying) {
                         await this.restoreOrReportRefusedClose(
@@ -37800,6 +37817,16 @@ function createDCABotHelper<
         return false
       }
       const dealId = d.deal._id
+      if (isHeldByGiveUp(reason)) {
+        // Spec 595: nothing was sent, so no retry is spent and nothing pauses.
+        // The caller's disarm leaves the trail waiting for the take profit,
+        // and the next time it fires the gate is asked again.
+        this.handleLog(
+          `Deal: ${dealId} trailing take profit close was held back, not sent (${reason})`,
+        )
+        await this.clearTrailingRetry(d)
+        return false
+      }
       if (!isRetryableTrailingCloseRejection(reason)) {
         this.handleLog(
           `Deal: ${dealId} trailing take profit refused by the exchange with a reason retrying cannot fix (${reason}). Not retrying`,
@@ -37899,6 +37926,24 @@ function createDCABotHelper<
      * later and the only thing that survived was the armed level.
      */
     async resumeTrailingCloseRetry(d: FullDeal<ExcludeDoc<Deal>>) {
+      // Spec 595 §1.6: a pause our own give-up gate caused, not the venue.
+      if (
+        d.deal.trailingClose?.status === 'paused' &&
+        isHeldByGiveUp(d.deal.trailingClose.reason ?? '')
+      ) {
+        this.handleLog(
+          `Deal: ${d.deal._id} trailing take profit was paused by closes that were never sent. Resuming it`,
+        )
+        await this.clearTrailingRetry(d)
+      }
+      // A disarm that did not reach the database: `ttp` with no level.
+      if (
+        d.deal.trailingClose?.status !== 'retrying' &&
+        d.deal.trailingMode === TrailingModeEnum.ttp &&
+        !d.deal.trailingLevel
+      ) {
+        await this.disarmTrailing(d)
+      }
       const state = d.deal.trailingClose
       if (!state || state.status !== 'retrying') {
         return
@@ -37967,6 +38012,9 @@ function createDCABotHelper<
      * `closeDealById`, which holds it, and `rebuildDealOrders` places through
      * `placeOrders`, which takes it. Same key as `restartDeal`, which runs the
      * same rebuild.
+     *
+     * `notify` false writes no event: the close was held back by our own
+     * give-up gate, whose notice already told the user (spec 595).
      */
     @IdMute(
       mutex,
@@ -37977,6 +38025,7 @@ function createDCABotHelper<
       dealId: string,
       why: string,
       type: MessageTypeEnum,
+      notify = true,
     ) {
       try {
         const dealKey = `${this.botId}${dealId}`
@@ -38001,17 +38050,19 @@ function createDCABotHelper<
         this.handleLog(
           `Deal ${dealId} trailing take profit did not close (${why}); placing the deal's orders again, trailing waits for the take profit`,
         )
-        this.botEventDb.createData({
-          userId: this.userId,
-          botId: this.botId,
-          event: 'Take Profit',
-          botType: this.botType,
-          description: trailingTpAbandonedMessage(why),
-          paperContext: !!this.data?.paperContext,
-          deal: dealId,
-          symbol,
-          type,
-        })
+        if (notify) {
+          this.botEventDb.createData({
+            userId: this.userId,
+            botId: this.botId,
+            event: 'Take Profit',
+            botType: this.botType,
+            description: trailingTpAbandonedMessage(why),
+            paperContext: !!this.data?.paperContext,
+            deal: dealId,
+            symbol,
+            type,
+          })
+        }
         await this.rebuildDealOrders(this.getDeal(dealId) ?? live, dealId)
       } catch (e) {
         this.handleWarn(

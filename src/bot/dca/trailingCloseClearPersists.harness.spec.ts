@@ -142,4 +142,29 @@ describe('a cleared trailing take-profit retry record is cleared in the database
     await flush()
     expect((await reload(id))?.trailingClose).to.deep.equal(next)
   })
+
+  it('spec 595 §1.5: disarming removes the stored trailingMode', async () => {
+    const { bot, full, id } = await seed({
+      trailingMode: 'ttp',
+      trailingLevel: 5,
+      bestPrice: 6,
+    })
+    // The price extremes need a full deal; not under test here.
+    bot.checkDealsPriceExtremum = () => undefined
+    await bot.disarmTrailing(full)
+    await flush()
+    const doc = await reload(id)
+    expect(doc).to.not.have.property('trailingMode')
+    expect(doc?.trailingLevel).to.equal(0)
+    expect(doc?.trailingClose, 'the pause is its own record').to.deep.equal(
+      PAUSED,
+    )
+  })
+
+  it('spec 595 §1.5: a deal that closes keeps its trailingMode', async () => {
+    const { bot, full, id } = await seed({ trailingMode: 'ttp' })
+    await bot.saveDeal(full, { status: DCADealStatusEnum.closed })
+    await flush()
+    expect((await reload(id))?.trailingMode).to.equal('ttp')
+  })
 })

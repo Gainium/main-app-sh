@@ -534,6 +534,37 @@ describe('a trailing take profit that does not close (spec 412)', () => {
     })
   })
 
+  describe('spec 595 §1.4 a close our own give-up gate held', () => {
+    const HELD =
+      'Not sent: the exchange has refused this order since 2026-12-01T11:00:00.000Z. Insufficient balance.'
+    it('puts the deal back without reporting a refusal', async () => {
+      const bot = await closeRefused(
+        { trailingMode: TrailingModeEnum.ttp, refusal: HELD },
+        DCACloseTriggerEnum.trailing,
+      )
+      expect(bot.orderErrors.length, 'no refusal is reported').to.equal(0)
+      expect(bot.resumed.length).to.equal(1)
+      expect(bot.resumed[0][2]).to.not.contain('refused the closing order')
+      expect(bot.resumed[0][4], 'no message to the user').to.equal(false)
+    })
+    it('still answers a held close that is not a trailing take profit', async () => {
+      const bot = await closeRefused({ refusal: HELD })
+      expect(bot.orderErrors.length).to.equal(1)
+    })
+    it('restores the deal without an event when told not to notify', async () => {
+      const bot = makeChaseBot({ price: BELOW })
+      await bot.resumeAfterTrailingTpAbandoned(
+        BOT_ID,
+        DEAL_ID,
+        'held',
+        MessageTypeEnum.info,
+        false,
+      )
+      expect(bot.steps).to.deep.equal(['disarm', 'register', 'rebuild'])
+      expect(bot.events.length).to.equal(0)
+    })
+  })
+
   describe('§2.2 a chasing trailing take profit re-checks break-even', () => {
     it('below break-even: given up, not re-priced', async () => {
       const bot = spyResume(makeChaseBot({ price: BELOW }))

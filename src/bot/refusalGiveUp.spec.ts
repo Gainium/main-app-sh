@@ -23,6 +23,7 @@ import {
   isGiveUpTracked,
   nextSpell,
   refusalIdentity,
+  unwrapHeldReason,
   type RefusalSpell,
 } from './refusalGiveUp'
 import { TypeOrderEnum } from '../../types'
@@ -305,6 +306,73 @@ describe('a close held for balance is sent when the money arrives (spec 434 §2)
     expect(unfundedShortStopLossMessage({ ...sl, held: true })).to.contain(
       'once the account holds enough USDC and',
     )
+  })
+})
+
+describe('the stored reason is the one the exchange gave (spec 595 §1.3)', () => {
+  const PREFIX =
+    'Not sent: the exchange has refused this order since 2026-12-01T00:00:00.000Z. '
+  const VENUE = 'Insufficient balance.'
+  const refuse = (prev: RefusalSpell | null, now: number, reason: string) =>
+    nextSpell(prev, {
+      now,
+      cls: 'balance',
+      reason,
+      close: true,
+      exchangeUUID: 'u',
+    })
+  const held = (s: RefusalSpell) => {
+    const d = decideSend(s, s.lastAt + 1)
+    if (d.send) throw new Error('expected a hold')
+    return d.reason
+  }
+
+  it('does not nest when its own answer comes back, over eight rounds', () => {
+    let s = refuse(refuse(null, T0, VENUE), T0 + D, VENUE)
+    const first = held(s)
+    for (let i = 1; i <= 8; i++) {
+      s = refuse(s, T0 + D + i * H, held(s))
+      expect(s.reason).to.equal(VENUE)
+      expect(held(s)).to.equal(first)
+    }
+  })
+
+  it('unwraps nested and cut-off reasons', () => {
+    expect(unwrapHeldReason(VENUE)).to.equal(VENUE)
+    expect(unwrapHeldReason(PREFIX.repeat(3) + VENUE)).to.equal(VENUE)
+    const cut = (PREFIX.repeat(4) + VENUE).slice(0, 300)
+    expect(cut).to.not.contain('nsufficient')
+    expect(unwrapHeldReason(cut)).to.equal('')
+    expect(unwrapHeldReason(PREFIX.repeat(2).slice(0, 110))).to.equal('')
+    // A reason that only mentions the text later is left alone.
+    expect(unwrapHeldReason(`x ${PREFIX}`)).to.equal(`x ${PREFIX}`)
+  })
+
+  it('a nested, cut-off spell read from storage still says it is about balance', async () => {
+    const stored = {
+      ...refuse(refuse(null, T0, VENUE), T0 + D, VENUE),
+      reason: (PREFIX.repeat(4) + VENUE).slice(0, 300),
+    }
+    const original = RedisClient.getInstance
+    ;(RedisClient as any).getInstance = async () => ({
+      get: async (k: string) =>
+        k.startsWith('rg:sp:') ? JSON.stringify(stored) : null,
+      set: async () => 'OK',
+      setEx: async () => 'OK',
+      expire: async () => 1,
+    })
+    try {
+      const d = await RefusalGiveUp.decide(
+        'b',
+        { ...close, side: 'BUY' },
+        'u',
+        T0 + D + 1,
+      )
+      expect(d.send).to.equal(false)
+      expect((d as any).reason).to.equal(`${PREFIX}${VENUE}`)
+    } finally {
+      ;(RedisClient as any).getInstance = original
+    }
   })
 })
 
