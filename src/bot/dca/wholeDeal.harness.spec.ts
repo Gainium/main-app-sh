@@ -1436,6 +1436,60 @@ describe('DCA whole deals: the check that close orders cover the position (spec 
   })
 })
 
+/**
+ * Spec `485`: a part-filled limit reduce is booked while a close waits to be
+ * sized.
+ */
+describe('a close while a limit reduce is part-filled (spec 485)', () => {
+  const events: Event[] = [
+    { do: 'reduce', share: 0.5, limit: 2 },
+    { do: 'entry', share: 0.6 },
+    { do: 'reduce', share: 0.3 },
+    { do: 'reduce', share: 0.5, limit: 0.4 },
+    { do: 'venueCancel', which: 'entry' },
+  ]
+  const close: Event[] = [
+    { do: 'stopStart', down: 47, move: 'profit' },
+    { do: 'profit', share: 0.3 },
+  ]
+  const c: DealCase = {
+    market: {
+      tickDecimals: 2,
+      step: 0.00001,
+      minQty: 0.00001,
+      minNotional: 5,
+      price: 1343.93,
+    },
+    futures: false,
+    long: false,
+    fee: 0,
+    value: 40,
+    count: 1,
+    step: 2,
+    tp: 3,
+    targets: [],
+    sl: 0,
+    events: [...events, ...close],
+  }
+
+  it('§1.1 the close covers all that is held', async function () {
+    this.timeout(0)
+    await expectFine(c)
+  })
+
+  it('§1.1 also after a restart', async function () {
+    this.timeout(0)
+    await expectFine({
+      ...c,
+      events: [
+        ...events,
+        { do: 'restart', after: 3000, share: 1, down: 57, redis: true },
+        ...close,
+      ],
+    })
+  })
+})
+
 describe('DCA whole deals: generated', () => {
   it('deals keep their books and their exits', async function () {
     this.timeout(0)

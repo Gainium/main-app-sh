@@ -12713,6 +12713,25 @@ function createDCABotHelper<
           ) {
             await sleep(500)
           }
+          // Spec `485`. An order cancelled above can be booked during the
+          // wait, which puts a new copy of the deal in memory. `getTPOrder`
+          // reads that one too, so the close has to be sized from it. Combo
+          // subtracts no closes from its balances and keeps its copy.
+          const held = this.getDeal(dealId)
+          if (!held || held.deal.status !== DCADealStatusEnum.open) {
+            this.endCloseExecution(dealId)
+            if (fastClose) {
+              await closeBuy()
+            }
+            this.handleLog(
+              `Deal ${dealId} is no longer open, not sending a close`,
+            )
+            this.endMethod(_id)
+            return
+          }
+          if (!this.combo) {
+            findDeal = held
+          }
           this.shortCloseBelowMinimum.delete(dealId)
           this.shortCloseCarryInOrder.delete(dealId)
           // Spec `363`. The same order-type rule as `sendOptions.type`
