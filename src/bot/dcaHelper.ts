@@ -29524,6 +29524,7 @@ function createDCABotHelper<
           number: 0,
           type: TypeOrderEnum.dealTP,
           dealId,
+          sl,
         }
         if (
           this.tpAr &&
@@ -32286,6 +32287,7 @@ function createDCABotHelper<
           number: 0,
           type: TypeOrderEnum.dealTP,
           dealId,
+          sl: false,
         }
         const splitShare = await this.profitSplit(deal)
         if (splitShare) {

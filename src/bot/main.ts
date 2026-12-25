@@ -356,7 +356,11 @@ import { isComboFundsOrderRow } from './combo/comboDealFunds'
 import Bot from '.'
 import { SKIP_REDIS } from '../config'
 import { paceAccountLookup } from './reconcilePacing'
-import { orderCreatedEventDescription } from './orderCreatedEvent'
+import {
+  closingOrderSl,
+  orderCreatedEventDescription,
+  orderFilledEventDescription,
+} from './orderCreatedEvent'
 
 type AccountCBFunctions = {
   sort: (a: ExecutionReport, b: ExecutionReport) => number
@@ -10546,7 +10550,10 @@ class MainBot<T extends IMainBot> {
             botId: this.botId,
             event: 'Order',
             botType: this.botType,
-            description: `Order filled: ${orderId}`,
+            description: orderFilledEventDescription(
+              orderId,
+              closingOrderSl(order),
+            ),
             paperContext: !!this.data?.paperContext,
             deal: order.dealId,
             symbol: order.symbol,
@@ -14353,6 +14360,7 @@ class MainBot<T extends IMainBot> {
                   positionSide: requestData.positionSide,
                 }
               : undefined,
+            sl: closingOrderSl(orderToPush),
           }),
           paperContext: !!this.data?.paperContext,
           deal: orderToPush.dealId,
