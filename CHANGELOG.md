@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.159.45] - 2026-12-25
+
+### Fixed
+
+- DCA bots with several take-profit targets: when two targets filled just before a restart, the close orders placed afterwards now match what the deal still holds
+
 ## [1.159.44] - 2026-12-25
 
 ### Fixed
