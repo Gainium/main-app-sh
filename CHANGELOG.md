@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.159.42] - 2026-12-25
+
+### Fixed
+
+- After a restart, the DCA orders of a deal that had already closed are no longer closed a second time with a market order that could reduce other open deals on the same coin.
+
 ## [1.159.41] - 2026-12-24
 
 ### Fixed
