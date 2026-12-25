@@ -302,6 +302,42 @@ export const trailingTpArmingPermitted = (
 }
 
 /**
+ * The arming lines the price handler has to watch for paused trails, one per
+ * symbol, so that both ticks {@link trailingTpArmingPermitted} waits for get
+ * past its price gate.
+ *
+ * `away` is the line of a trail that still needs a tick on the far side. The
+ * nearest one to the price wins: any tick past it has to be looked at. `back`
+ * is the line of a trail that has had that tick and waits for the return.
+ *
+ * A trail that is not paused, or whose line is unknown (0), needs neither.
+ */
+export const trailingRearmLines = (
+  deals: Iterable<{
+    symbol: string
+    state: TrailingCloseRetry | undefined | null
+    armingLine: number
+  }>,
+  isLong: boolean,
+): { away: Map<string, number>; back: Map<string, number> } => {
+  const away = new Map<string, number>()
+  const back = new Map<string, number>()
+  for (const { symbol, state, armingLine } of deals) {
+    if (state?.status !== 'paused' || !(armingLine > 0)) {
+      continue
+    }
+    const lines = state.rearmReady ? back : away
+    const highest = isLong !== !!state.rearmReady
+    const known = lines.get(symbol) ?? armingLine
+    lines.set(
+      symbol,
+      highest ? Math.max(known, armingLine) : Math.min(known, armingLine),
+    )
+  }
+  return { away, back }
+}
+
+/**
  * Spec 049's floor: is a close at `last` still a profit after the round-trip
  * taker fee?
  *

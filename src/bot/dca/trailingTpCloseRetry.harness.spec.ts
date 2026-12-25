@@ -80,6 +80,9 @@ class FakeBase {
   combo = false
   botType = 'dca'
   orders = new Map()
+  // The real base always has these; pausing a trail recomputes the price limits.
+  highestLow = new Map<string, number>()
+  lowestHigh = new Map<string, number>()
   data: any = {
     settings: {},
     status: 'open',

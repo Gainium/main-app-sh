@@ -27,6 +27,7 @@ import {
   isRetryableTrailingCloseRejection,
   nextTrailingRetryDelay,
   trailingRetryStateAfterRefusal,
+  trailingRearmLines,
   trailingTpArmingPermitted,
   trailingCloseFailedMessage,
   isTrailingRetryPending,
@@ -458,5 +459,66 @@ describe('trailingCloseRetry — the message (spec 050 §6.6)', () => {
     // 'was left open on the exchange' is mapped to the `Position left open`
     // subType, which is a different thing — see `dealOutcome.ts`.
     expect(message).to.not.contain('was left open on the exchange')
+  })
+})
+
+describe('trailingCloseRetry — lines a paused trail has to see crossed', () => {
+  const trail = (armingLine: number, rearmReady?: boolean, symbol = 'A') => ({
+    symbol,
+    armingLine,
+    state:
+      rearmReady === undefined
+        ? undefined
+        : {
+            status: 'paused' as const,
+            attempts: 6,
+            since: 1,
+            lastAttempt: 2,
+            reason: 'refused',
+            rearmReady,
+          },
+  })
+
+  it('takes the line met first in each direction', () => {
+    const trails = [
+      trail(100, false),
+      trail(110, false),
+      trail(100, true),
+      trail(110, true),
+      trail(5, false, 'B'),
+    ]
+    const long = trailingRearmLines(trails, true)
+    expect([...long.away]).to.deep.equal([
+      ['A', 110],
+      ['B', 5],
+    ])
+    expect([...long.back]).to.deep.equal([['A', 100]])
+    const short = trailingRearmLines(trails, false)
+    expect([...short.away]).to.deep.equal([
+      ['A', 100],
+      ['B', 5],
+    ])
+    expect([...short.back]).to.deep.equal([['A', 110]])
+  })
+
+  it('has none for a trail that is not paused or has no known line', () => {
+    const retrying = {
+      status: 'retrying' as const,
+      attempts: 1,
+      since: 1,
+      lastAttempt: 2,
+      nextAttempt: 3,
+      reason: 'refused',
+    }
+    const { away, back } = trailingRearmLines(
+      [
+        trail(100),
+        trail(0, false),
+        trail(NaN, true),
+        { symbol: 'A', armingLine: 100, state: retrying },
+      ],
+      true,
+    )
+    expect(away.size + back.size).to.equal(0)
   })
 })

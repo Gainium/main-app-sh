@@ -511,6 +511,7 @@ import {
   isRetryableTrailingCloseRejection,
   isTrailingRetryPending,
   trailingCloseFailedMessage,
+  trailingRearmLines,
   trailingRetryStateAfterRefusal,
   trailingTpArmingPermitted,
 } from './dca/trailingCloseRetry'
@@ -38103,6 +38104,8 @@ function createDCABotHelper<
       // after its own disarm.
       this.dealsForStopLoss.delete(dealId)
       await this.setDealForStopLoss(d)
+      // The disarm refreshed the price gate before the pause was on the deal.
+      this.checkDealsPriceExtremum()
     }
 
     /**
@@ -39273,11 +39276,25 @@ function createDCABotHelper<
           },
           new Map<string, number>(),
         )
+        // A paused trailing take profit starts again on a crossing: a tick back
+        // over its line, then the return.
+        const rearm = trailingRearmLines(
+          [...this.dealsForTrailing.entries()].map(([k, v]) => {
+            const deal = this.getDeal(k)
+            return {
+              symbol: deal?.deal.symbol.symbol ?? '',
+              state: deal?.deal.trailingClose,
+              armingLine: v.trailingTpPrice,
+            }
+          }),
+          this.isLong,
+        )
         if (this.isLong) {
           const slKeys = [
             ...stopLossMin.keys(),
             ...indicatorUnpnlMin.keys(),
             ...dcaByMarketMax.keys(),
+            ...rearm.away.keys(),
           ]
           for (const key of slKeys) {
             this.highestLow.set(
@@ -39286,6 +39303,7 @@ function createDCABotHelper<
                 stopLossMin.get(key) ?? 0,
                 indicatorUnpnlMin.get(key) ?? 0,
                 dcaByMarketMax.get(key) ?? 0,
+                rearm.away.get(key) ?? 0,
               ),
             )
           }
@@ -39311,6 +39329,7 @@ function createDCABotHelper<
                 trailingTpMin.get(key) ?? Infinity,
                 indicatorUnpnlMax.get(key) ?? Infinity,
                 tpLevelMin.get(key) ?? Infinity,
+                rearm.back.get(key) ?? Infinity,
               ),
             )
           }
@@ -39335,6 +39354,7 @@ function createDCABotHelper<
             ...stopLossMin.keys(),
             ...indicatorUnpnlMin.keys(),
             ...dcaByMarketMax.keys(),
+            ...rearm.away.keys(),
           ]
           for (const key of slKeys) {
             this.lowestHigh.set(
@@ -39343,6 +39363,7 @@ function createDCABotHelper<
                 dcaByMarketMax.get(key) ?? Infinity,
                 stopLossMin.get(key) ?? Infinity,
                 indicatorUnpnlMin.get(key) ?? Infinity,
+                rearm.away.get(key) ?? Infinity,
               ),
             )
           }
@@ -39368,6 +39389,7 @@ function createDCABotHelper<
                 trailingTpMin.get(key) ?? 0,
                 indicatorUnpnlMax.get(key) ?? 0,
                 tpLevelMin.get(key) ?? 0,
+                rearm.back.get(key) ?? 0,
               ),
             )
           }
@@ -41285,6 +41307,8 @@ function createDCABotHelper<
           const fresh = this.getDeal(deal) ?? d
           fresh.deal.trailingClose = retryPatch.trailingClose
           await this.saveDeal(fresh, retryPatch)
+          // The price gate watches a different side of the line from here.
+          this.checkDealsPriceExtremum()
         }
       }
     }
