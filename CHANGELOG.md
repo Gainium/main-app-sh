@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.160.0] - 2026-12-26
+
+### Fixed
+
+- A deal or futures grid on a contract the exchange delisted and settled now closes at the settlement price, or as profit unknown when the price cannot be read, instead of staying open; closing it by hand books the settlement too
+
 ## [1.159.63] - 2026-12-26
 
 ### Fixed
