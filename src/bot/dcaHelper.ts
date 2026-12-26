@@ -4487,6 +4487,22 @@ function createDCABotHelper<
       return ladder
     }
 
+    /**
+     * Tell the user about each open deal's pair the exchange stopped trading.
+     * The sync also drops pairs that still trade when a list comes back short,
+     * so the exchange's own word is needed. Spec 498.
+     */
+    override async afterPairsRemoved(pairs: string[]): Promise<void> {
+      for (const p of pairs) {
+        if (
+          this.getOpenDeals(true, p).length &&
+          (await this.exchangeStoppedTrading(p))
+        ) {
+          await this.noticeTradingStopped(p, true)
+        }
+      }
+    }
+
     override async afterUpdateExchangeInfo(pairs: Set<string>): Promise<void> {
       for (const o of pairs) {
         const getOld = this.precisions.get(o)
@@ -40108,6 +40124,13 @@ function createDCABotHelper<
               this.handleWarn(
                 `Exchange info missing for ${p} but it has an open deal — keeping pair and deal`,
               )
+              if (this.getOpenDeals(true, p).length) {
+                this.exchangeStoppedTrading(p)
+                  .then((stopped) =>
+                    stopped ? this.noticeTradingStopped(p, true) : undefined,
+                  )
+                  .catch(() => undefined)
+              }
             }
           }
           if (removablePairs.length) {

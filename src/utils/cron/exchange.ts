@@ -74,7 +74,8 @@ const providers = [
 
 export const updateExchangeInfo = async (ec = ExchangeChooser) => {
   const updateBotMap: Map<ExchangeEnum, ClearPairsSchema[]> = new Map()
-  const deleteBotMap: Map<ExchangeEnum, string[]> = new Map()
+  const deleteBotMap: Map<ExchangeEnum, { ids: string[]; names: string[] }> =
+    new Map()
   // Exchanges tag tokenized ETFs as stocks; the US ETF registry reclassifies
   // them (see `classifyAssetClass`). Empty if Nasdaq is unreachable.
   const etfTickers = await etfTickerNames()
@@ -87,6 +88,7 @@ export const updateExchangeInfo = async (ec = ExchangeChooser) => {
         const updateMap: Map<string, ClearPairsSchema> = new Map()
         const createMap: Omit<ClearPairsSchema, '_id'>[] = []
         const deleteSet: Set<string> = new Set()
+        const deleteNames: string[] = []
         // OKX Europe docs (`source: 'my'`) share this exchange id but are owned
         // by reconcileEuPairs. The global feed doesn't list them, so reading
         // them here deleted every EU pair each run until the EU refresher
@@ -283,6 +285,7 @@ export const updateExchangeInfo = async (ec = ExchangeChooser) => {
             const find = exchangeInfo.data.find((p) => p.pair === old.pair)
             if (!find) {
               deleteSet.add(old._id.toString())
+              deleteNames.push(old.pair)
             }
           }
           for (const [_id, data] of updateMap) {
@@ -325,7 +328,10 @@ export const updateExchangeInfo = async (ec = ExchangeChooser) => {
             })
           }
           if (deleteSet.size !== 0) {
-            deleteBotMap.set(provider, [...deleteSet])
+            deleteBotMap.set(provider, {
+              ids: [...deleteSet],
+              names: deleteNames,
+            })
             await pairDb
               .deleteManyData({ _id: { $in: Array.from(deleteSet) } })
               .then((res) => {
@@ -368,7 +374,12 @@ export const updateExchangeInfo = async (ec = ExchangeChooser) => {
       const redis = await RedisClient.getInstance()
       redis?.publish(
         'updateexchangeInfo',
-        JSON.stringify({ exchange: k, deletePairs: v }),
+        JSON.stringify({
+          exchange: k,
+          deletePairs: v.ids,
+          // `deletePairs` holds row ids; the bots know pairs by name (spec 498).
+          deletePairNames: v.names,
+        }),
       )
     }
   }

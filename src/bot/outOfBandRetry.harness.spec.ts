@@ -36,6 +36,7 @@ import {
   isAheadOfMarket,
   isWithinBand,
 } from './outOfBandRetry'
+import { StoppedPairs } from './tradingStopped'
 
 const BAND_20 =
   'the trade price of rxyz/usdt cannot exceed the current price, 20%.'
@@ -417,9 +418,12 @@ describe('Binance percent-price refusals are held and placed in range (spec 283)
   let previousGetInstance: unknown
   before(() => {
     previousGetInstance = (RedisClient as any).getInstance
+    // Every pair here still trades (spec 498); do not ask the real exchange.
+    StoppedPairs.getInstance().has = async () => false
   })
   after(() => {
     ;(RedisClient as any).getInstance = previousGetInstance
+    delete (StoppedPairs.getInstance() as any).has
   })
   beforeEach(() => {
     store.clear()

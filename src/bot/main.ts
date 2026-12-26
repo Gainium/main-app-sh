@@ -173,7 +173,13 @@ import {
   isAheadOfMarket,
   isWithinBand,
 } from './outOfBandRetry'
-import { UserNotice, userNoticePayload, userNoticeRow } from './userNotice'
+import {
+  UserNotice,
+  tradingStoppedMessage,
+  userNoticePayload,
+  userNoticeRow,
+} from './userNotice'
+import { StoppedPairs } from './tradingStopped'
 import {
   getSubTypeBehavior,
   getSubTypeLogPolicy,
@@ -3502,6 +3508,12 @@ class MainBot<T extends IMainBot> {
     if (!(await OutOfBandNotice.claim(this.botId, key))) {
       return
     }
+    // A learned band holds the order without asking the venue, so nothing else
+    // here would show that the pair no longer trades. Spec 498.
+    if (await this.exchangeStoppedTrading(order.symbol)) {
+      await this.noticeTradingStopped(order.symbol, !!order.dealId)
+      return
+    }
     const price = Number(order.origPrice) || Number(order.price)
     const side = order.side === 'BUY' ? 'buy' : 'sell'
     const away = `more than ${Math.round(band * 100)}% from the ${order.symbol} price ${market}, which ${this.data.exchange} refuses`
@@ -3533,6 +3545,54 @@ class MainBot<T extends IMainBot> {
       false,
       order.symbol,
     )
+  }
+
+  /**
+   * Does the exchange itself say that it stopped trading `symbol`? Not knowing
+   * is a no, and a pair missing from a list or from our rows is not knowing.
+   * Spec 498.
+   */
+  protected exchangeStoppedTrading(symbol: string): Promise<boolean> {
+    return StoppedPairs.getInstance().has(
+      removePaperFormExchangeName(this.data?.exchange ?? ExchangeEnum.binance),
+      symbol,
+    )
+  }
+
+  /** Pairs whose trading-stopped notice is being written right now. */
+  protected tradingStoppedNoticing?: Set<string>
+
+  /**
+   * Tell the user once per pair that the exchange stopped trading it.
+   * `openDeal`: the bot has a deal there. Changes nothing else. Spec 498.
+   */
+  protected async noticeTradingStopped(symbol: string, openDeal: boolean) {
+    if (this.ignoreErrors || !this.shouldProceed()) {
+      return
+    }
+    // Several held orders of one pair arrive together; the claim is not atomic.
+    const noticing = (this.tradingStoppedNoticing ??= new Set())
+    if (noticing.has(symbol)) {
+      return
+    }
+    noticing.add(symbol)
+    try {
+      if (
+        !(await OutOfBandNotice.claim(this.botId, `tradingStopped|${symbol}`))
+      ) {
+        return
+      }
+      const spotDeal = openDeal && !this.futures
+      await this.postUserNotice(
+        tradingStoppedMessage(symbol, openDeal, this.futures),
+        symbol,
+        MessageTypeEnum.warning,
+        'Bot warning',
+        spotDeal ? positionLeftOpen : undefined,
+      )
+    } finally {
+      noticing.delete(symbol)
+    }
   }
 
   /**
@@ -4380,11 +4440,17 @@ class MainBot<T extends IMainBot> {
     return
   }
 
+  /** The sync dropped `pairs` (any pair, not only the bot's). */
+  public async afterPairsRemoved(_pairs: string[]) {
+    return
+  }
+
   public updateExchangeInfo(msg: string) {
     try {
       const data = JSON.parse(msg) as {
         exchange: ExchangeEnum
-        pairs: string[]
+        pairs?: string[]
+        removedPairs?: string[]
       }
       if (
         data.exchange !==
@@ -4392,9 +4458,14 @@ class MainBot<T extends IMainBot> {
       ) {
         return
       }
+      if (data.removedPairs?.length) {
+        this.afterPairsRemoved(data.removedPairs).catch((e) =>
+          this.handleWarn(`Cannot process removed pairs ${e}`),
+        )
+      }
       let count = 0
       const updatedPairs = new Set<string>()
-      for (const i of data.pairs) {
+      for (const i of data.pairs ?? []) {
         if (this.pairs.has(i)) {
           updatedPairs.add(i)
           count++

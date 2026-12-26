@@ -37,6 +37,7 @@ import {
   heldOutOfBandReason,
   isHeldOutOfBandReason,
 } from './outOfBandRetry'
+import { StoppedPairs } from './tradingStopped'
 
 const store = new Map<string, string>()
 const fakeRedis = {
@@ -221,9 +222,12 @@ describe('held take profits are per-deal notices, never bot errors', () => {
   let previousGetInstance: unknown
   before(() => {
     previousGetInstance = (RedisClient as any).getInstance
+    // Every pair here still trades (spec 498); do not ask the real exchange.
+    StoppedPairs.getInstance().has = async () => false
   })
   after(() => {
     ;(RedisClient as any).getInstance = previousGetInstance
+    delete (StoppedPairs.getInstance() as any).has
   })
   let DCA: any
   before(function () {

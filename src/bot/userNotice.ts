@@ -85,6 +85,25 @@ export const userFeeMissingStopMessage = (pair: string) =>
 export const exchangeInfoMissingPairRemovedMessage = (pair: string) =>
   `${pair} was removed from the bot's pairs: the exchange did not return trading rules for it. The pair may be delisted or temporarily unavailable.`
 
+/**
+ * The exchange halted or delisted `symbol`. An exchange that ends a futures
+ * contract settles its positions, so a position there may be gone already.
+ */
+export const tradingStoppedMessage = (
+  symbol: string,
+  openDeal: boolean,
+  futures: boolean,
+) => {
+  const orders =
+    'The bot cannot place orders on this pair while trading is stopped.'
+  if (!openDeal) {
+    return `The exchange stopped trading ${symbol}. ${orders}`
+  }
+  return futures
+    ? `The exchange stopped trading ${symbol}, where the bot has an open deal. ${orders} If the exchange has ended the contract, it settles open positions itself: check the position on the exchange.`
+    : `The exchange stopped trading ${symbol}, so the bot cannot close the position there. Its take profit and other orders on this pair cannot be placed while trading is stopped.`
+}
+
 export const closeRefusedForStatusMessage = (
   dealId: string,
   symbol: string,

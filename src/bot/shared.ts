@@ -340,6 +340,7 @@ class BotSharedData {
         | {
             exchange: ExchangeEnum
             deletePairs: string[]
+            deletePairNames?: string[]
           }
       if ('pairs' in data) {
         const { pairs, exchange } = data
@@ -358,6 +359,12 @@ class BotSharedData {
         const { deletePairs, exchange } = data
         for (const pair of deletePairs) {
           await this.exchangeInfo.deleteData(`${exchange}@${pair}`)
+        }
+        if (data.deletePairNames?.length) {
+          this.redis?.publish(
+            `botUpdateExchangeInfo${threadId}`,
+            JSON.stringify({ exchange, removedPairs: data.deletePairNames }),
+          )
         }
       }
     } catch (e) {
