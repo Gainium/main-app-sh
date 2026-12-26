@@ -958,7 +958,7 @@ describe('spec 408 §5 — trailing reduce funds as a chasing limit', () => {
       return side === 'SELL' ? last + 0.01 : last - 0.01
     }
     bot.baseAssetPrecision = async () => 5
-    bot.percentFundsBasis = async () => 10
+    bot.percentFundsBasis = () => 10
     bot.getOrderFromMap = (id: string) => orders.get(id)
     bot.findOwnOrder = async (id: string) => stored.get(id)
     // `updateDeal`: books a reduce fill once per order and takes its
@@ -1043,6 +1043,27 @@ describe('spec 408 §5 — trailing reduce funds as a chasing limit', () => {
       stopTimers()
     }
     return { ...env, orders, stored, sends, cancels, booked, dropped, sides, stopTimers, fire }
+  }
+
+  for (const [asked, chased] of [
+    ['100', 10.01],
+    ['50', 5],
+  ] as const) {
+    it(`spec 494 §1.6: ${asked}% of 10 coins that take 10.01 to close chases ${chased}`, async () => {
+      const env = setup(false)
+      const { bot, deal } = env
+      bot.getTPOrder = async () => [{ qty: 10.01 }]
+      bot.getOrdersByStatusAndDealId = () => []
+      await bot.startReduceChase(bot.getDeal(DEAL_ID), {
+        qty: asked,
+        asset: OrderSizeTypeEnum.base,
+        type: 'perc',
+        useLimitPrice: false,
+        execution: { mode: 'chase', repriceSec: 10, maxChasePerc: 0, timeoutSec: 30 },
+      })
+      env.stopTimers()
+      expect(deal.reduceChase.qty).to.equal(chased)
+    })
   }
 
   it('long: fire → sell limit at the book → re-price → timeout → the rest at market', async () => {

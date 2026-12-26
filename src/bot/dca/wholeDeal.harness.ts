@@ -58,9 +58,22 @@ export type Event =
   /** the user saves the bot's settings */
   | { do: 'save' }
   /** `entry`: another entry of a single position (spec `139`) */
-  | { do: 'add'; share: number; limit?: number; entry?: boolean }
+  /** `perc`: asked for as a percentage of the deal, not as an amount */
+  | {
+      do: 'add'
+      share: number
+      limit?: number
+      entry?: boolean
+      perc?: boolean
+    }
   /** `stopAfter`: the process dies this many ms after the user asked */
-  | { do: 'reduce'; share: number; limit?: number; stopAfter?: number }
+  | {
+      do: 'reduce'
+      share: number
+      limit?: number
+      stopAfter?: number
+      perc?: boolean
+    }
   | { do: 'edit'; patch: Record<string, unknown> }
   /** the exchange cancels a resting order on its own */
   | { do: 'venueCancel'; which: 'entry' | 'close' }
@@ -213,6 +226,8 @@ class Leg {
   }
   /** Asked to close, by an order that can rest. */
   closing = false
+  /** The last percentage add or reduce: held before, moved, deal over after. */
+  asked?: { held: number; moved: number; ended: boolean }
   /** Not sold yet of the reduces asked for. */
   get reducing() {
     const reduces = new Set(
@@ -461,9 +476,11 @@ export class Play {
         }
         const ask = () =>
           bot[adds ? 'addDealFunds' : 'reduceDealFunds'](leg.id, leg.dealId, {
-            qty: size(e.share, leg.held),
+            qty: e.perc
+              ? `${+(e.share * 100).toFixed(4)}`
+              : size(e.share, leg.held),
             asset: 'base',
-            type: 'fixed',
+            type: e.perc ? 'perc' : 'fixed',
             useLimitPrice: !!limit,
             ...(e.do === 'add' && e.entry ? { positionEntry: true } : {}),
             ...(limit ? { limitPrice: `${limit}` } : {}),
@@ -551,9 +568,17 @@ export class Play {
         if (leg.ended) continue
         w.log.push(`=== ${i + 1} ${JSON.stringify(e)} at ${w.venue.price}`)
         const before = e.do === 'restart' ? this.books(leg) : undefined
+        const held = leg.held
         try {
           await this.apply(leg, e)
           out = await this.settled()
+          if ((e.do === 'add' || e.do === 'reduce') && e.perc) {
+            leg.asked = {
+              held: +held,
+              moved: +leg.held.minus(held).abs(),
+              ended: leg.ended,
+            }
+          }
         } catch (err) {
           return [`event ${i + 1} ${e.do}: ${(err as Error).message}`]
         }

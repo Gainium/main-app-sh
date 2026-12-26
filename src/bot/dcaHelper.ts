@@ -42859,11 +42859,16 @@ function createDCABotHelper<
       const precision = await this.baseAssetPrecision(symbol)
       const raw =
         settings.type === AddFundsTypeEnum.perc
-          ? (await this.percentFundsBasis(deal.deal)) * (+settings.qty / 100)
+          ? this.percentFundsBasis(deal) * (+settings.qty / 100)
           : settings.asset === OrderSizeTypeEnum.base
             ? +settings.qty
             : +settings.qty / price
-      const qty = this.math.round(raw, precision)
+      const qty = this.math.round(
+        this.isWholeReduce(settings)
+          ? Math.max(raw, (await this.wholeCloseQty(deal, price)).closeQty)
+          : raw,
+        precision,
+      )
       if (!(qty > 0) || !Number.isFinite(qty)) {
         return this.handleErrors(`Reduce funds order qty is 0`, '', '', false)
       }
@@ -47930,44 +47935,80 @@ function createDCABotHelper<
     }
 
     /**
-     * Base quantity that a 100% add/reduce-funds request resolves to — i.e.
-     * the position the deal currently holds.
-     *
-     * `usage.current.quote` is the deal's cost basis, accumulated as quote
-     * spent (net of realised profit). The only price that turns a cost basis
-     * back into the quantity it bought is the price it was bought at, so the
-     * divisor is `avgPrice` — the deal's VWAP over its filled orders — and
-     * `costBasis / avgPrice` is the base acquired, by construction.
-     *
-     * It used to divide by `deal.lastPrice`, which reads like a live price but
-     * is a running MINIMUM (long) / MAXIMUM (short) of fill prices — see the
-     * assignment in `updateDeal`. Cost basis over the *lowest* fill resolves to
-     * more base than the deal holds, by exactly the deal's drawdown ratio
-     * `avgPrice/lastPrice`, so a long over-sized further the deeper its ladder
-     * had filled and a futures short under-sized. That was never the intended
-     * quantity: the help article has documented this as "the percentage of the
-     * current position" — 1 ETH, 20% => 0.2 ETH — since 2024-10-08. It became
-     * wrong when `lastPrice` was redefined into an extreme (2025-01-08) without
-     * revisiting the consumers that were reading it as a price.
-     *
-     * The branches that hold a base amount already (spot short, coin-M) never
-     * needed a price and are unchanged.
-     *
-     * Shared by `addDealFunds` and `reduceDealFunds` deliberately: the two
-     * copies of this expression drifted apart for five months once already.
+     * What a resting DCA order has bought so far. It is in the position, but
+     * in neither the deal's books nor its take profit until that order
+     * completes. A spot SHORT take profit counts it already (`livePartFills`,
+     * spec `458`), so it is 0 there.
      */
-    async percentFundsBasis(deal: ExcludeDoc<Deal>) {
-      // A deal with no filled orders has no avgPrice; it also has no position,
-      // so the caller's existing zero/finite guards reject it either way.
-      const costPrice = deal.avgPrice || deal.lastPrice
-      return this.futures
-        ? (this.coinm
-            ? deal.usage.current.base
-            : deal.usage.current.quote / costPrice) *
-            (await this.getLeverageMultipler(deal))
-        : this.isLong
-          ? deal.usage.current.quote / costPrice
-          : deal.usage.current.base
+    private partBought(dealId: string): number {
+      return this.botType === BotType.dca &&
+        !this.coinm &&
+        (this.futures || this.isLong)
+        ? this.getOrdersByStatusAndDealId({
+            status: 'PARTIALLY_FILLED',
+            dealId,
+          })
+            .filter((o) => o.typeOrder === TypeOrderEnum.dealRegular)
+            .reduce((sum, o) => sum + +o.executedQty, 0)
+        : 0
+    }
+
+    /**
+     * Base quantity that a 100% add/reduce-funds request resolves to — i.e.
+     * the position the deal currently holds. Documented to users as "the
+     * percentage of the current position": 1 ETH, 20% => 0.2 ETH.
+     *
+     * Spec `494`: read from the base ledger, which is booked coin by coin,
+     * plus what a DCA order still working has filled. Never from a cost
+     * divided by a price: `usage.current.quote` moves by the sale price of
+     * every partial exit and by its profit and fees, and `avgPrice` averages
+     * coins already sold, so after an exit no price turns it back into the
+     * coins held, and it could even go negative.
+     *
+     * A deal that holds nothing has no basis: NaN, which every caller rejects,
+     * so the request is not raised to the exchange minimum.
+     *
+     * Shared by `addDealFunds`, `reduceDealFunds` and `startReduceChase`
+     * deliberately: copies of this expression drifted apart once already.
+     */
+    percentFundsBasis(deal: FullDeal<ExcludeDoc<Deal>>): number {
+      const held = this.liquidationDealPosition(deal)
+      const dealId = `${deal.deal._id}`
+      return held > 0
+        ? held + this.partBought(dealId) + this.livePartFills(dealId).base
+        : NaN
+    }
+
+    /** Spec `494`: a reduce asked for as the whole position. */
+    private isWholeReduce(settings: AddFundsSettings): boolean {
+      return settings.type === AddFundsTypeEnum.perc && +settings.qty >= 100
+    }
+
+    /**
+     * The size that closes the deal: its take profit, plus what a resting DCA
+     * order has filled so far, which a smaller reduce must not close the deal
+     * over. On a spot SHORT it is above the coins held, by the fee the buy
+     * back pays in the coin.
+     */
+    private async wholeCloseQty(
+      deal: FullDeal<ExcludeDoc<Deal>>,
+      price: number,
+    ): Promise<{ tpQty: number; closeQty: number }> {
+      const dealId = `${deal.deal._id}`
+      const tpOrder = await this.getTPOrder(
+        deal.deal.symbol.symbol,
+        price,
+        deal.initialOrders,
+        deal.deal.avgPrice,
+        deal.deal.initialPrice,
+        dealId,
+        deal.deal,
+        true,
+        false,
+        price,
+      )
+      const tpQty = tpOrder?.[0]?.qty ?? 0
+      return { tpQty, closeQty: tpQty + this.partBought(dealId) }
     }
 
     async addFundsForAllDeals(
@@ -48491,7 +48532,7 @@ function createDCABotHelper<
           ? this.math.round(price, ed.priceAssetPrecision)
           : price
       if (settings.type === AddFundsTypeEnum.perc) {
-        const qtyPerc = await this.percentFundsBasis(deal.deal)
+        const qtyPerc = this.percentFundsBasis(deal)
         this.handleDebug(`Add funds | qtyPerc ${qtyPerc}`)
         origQty = `${this.math.round(
           qtyPerc * (+settings.qty / 100),
@@ -48773,7 +48814,7 @@ function createDCABotHelper<
           ? this.math.round(price, ed.priceAssetPrecision)
           : price
       if (settings.type === AddFundsTypeEnum.perc) {
-        const qtyPerc = await this.percentFundsBasis(deal.deal)
+        const qtyPerc = this.percentFundsBasis(deal)
         this.handleDebug(`Reduce funds | qtyPerc ${qtyPerc}`)
         origQty = `${this.math.round(
           qtyPerc * (+settings.qty / 100),
@@ -48824,35 +48865,11 @@ function createDCABotHelper<
           false,
         )
       }
-      const tpOrder = await this.getTPOrder(
-        deal.deal.symbol.symbol,
-        price,
-        deal.initialOrders,
-        deal.deal.avgPrice,
-        deal.deal.initialPrice,
-        dealId,
-        deal.deal,
-        true,
-        false,
-        price,
-      )
-      const tpQty = tpOrder?.[0]?.qty ?? 0
-      // What a resting DCA order has filled so far is in the position, but not
-      // in the take profit until that order completes: a smaller reduce must
-      // not close the deal over it. A spot SHORT take profit counts it already
-      // (`livePartFills`, spec `458`), so there it is not added again.
-      const partBought =
-        this.botType === BotType.dca &&
-        !this.coinm &&
-        (this.futures || this.isLong)
-          ? this.getOrdersByStatusAndDealId({
-              status: 'PARTIALLY_FILLED',
-              dealId,
-            })
-              .filter((o) => o.typeOrder === TypeOrderEnum.dealRegular)
-              .reduce((sum, o) => sum + +o.executedQty, 0)
-          : 0
-      if (tpQty + partBought <= +origQty) {
+      const { tpQty, closeQty } = await this.wholeCloseQty(deal, price)
+      if (this.isWholeReduce(settings)) {
+        origQty = `${Math.max(+origQty, closeQty)}`
+      }
+      if (closeQty <= +origQty) {
         // Nothing is left to keep, so the reduce is fulfilled by closing the
         // deal below. The message must say so: it used to claim the requested
         // qty was "more than" the position even when the two were equal (a

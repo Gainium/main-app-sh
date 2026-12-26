@@ -1560,6 +1560,125 @@ describe('a close while a limit reduce is part-filled (spec 485)', () => {
   })
 })
 
+/**
+ * Spec `494`: a percentage add or reduce is a percentage of the coins the deal
+ * holds, also after it sold some of them.
+ */
+describe('percentage add and reduce funds (spec 494)', () => {
+  const kinds: [string, boolean, boolean][] = [
+    ['spot long', false, true],
+    ['spot short', false, false],
+    ['futures long', true, true],
+    ['futures short', true, false],
+  ]
+  /** Plays the deal; what its last percentage request found and moved. */
+  const asked = async (c: DealCase) => {
+    const deal = new Play(c)
+    const out = await deal.run()
+    expect(out, JSON.stringify(c)).to.deep.equal([])
+    return deal.legs[0].asked!
+  }
+  const expectShare = async (c: DealCase, last: Event & { share: number }) => {
+    const { held, moved } = await asked({ ...c, events: [...c.events, last] })
+    expect(held).to.be.greaterThan(0)
+    // one lot of rounding, and the fee kept in the coin
+    expect(moved).to.be.closeTo(held * last.share, 0.001 + held * c.fee)
+  }
+
+  for (const [kind, futures, long] of kinds) {
+    const away = long ? -1 : 1
+    for (const fee of [0, 0.001]) {
+      const c = { ...base, futures, long, fee, count: 0, tp: 30 }
+      const name = `${kind}, fee ${fee}`
+      // Bought, mostly sold, bought again at another price.
+      const traded: Event[] = [
+        { do: 'add', share: 1 },
+        { do: 'reduce', share: 0.9 },
+        { do: 'drift', perc: away * 8 },
+        { do: 'add', share: 9 },
+      ]
+
+      it(`§1.1 ${name}: 100% closes a deal that sold coins before`, async function () {
+        this.timeout(0)
+        const { ended } = await asked({
+          ...c,
+          events: [
+            ...traded,
+            { do: 'reduce', share: 0.9 },
+            { do: 'reduce', share: 1, perc: true },
+          ],
+        })
+        expect(ended).to.equal(true)
+      })
+
+      it(`§1.2 ${name}: a part is that part of the coins held`, async function () {
+        this.timeout(0)
+        await expectShare(
+          { ...c, events: traded },
+          { do: 'reduce', share: 0.611983, perc: true },
+        )
+      })
+
+      it(`§1.2 ${name}: an addition is sized the same way`, async function () {
+        this.timeout(0)
+        await expectShare(
+          { ...c, events: traded },
+          { do: 'add', share: 0.5, perc: true },
+        )
+      })
+
+      it(`§1.3 ${name}: a deal that sold nothing is sized as before`, async function () {
+        this.timeout(0)
+        await expectShare(
+          {
+            ...c,
+            count: 3,
+            events: [
+              { do: 'entry', share: 1 },
+              { do: 'entry', share: 1 },
+            ],
+          },
+          { do: 'reduce', share: 0.25, perc: true },
+        )
+      })
+    }
+
+    it(`§1.4 ${kind}: 100% closes the deal beside a part filled DCA order`, async function () {
+      this.timeout(0)
+      const { ended } = await asked({
+        ...base,
+        futures,
+        long,
+        fee: 0,
+        count: 1,
+        tp: 30,
+        events: [
+          { do: 'entry', share: 0.6 },
+          { do: 'reduce', share: 1, perc: true },
+        ],
+      })
+      expect(ended).to.equal(true)
+    })
+
+    it(`§1.5 ${kind}: coins a take-profit target sold are not counted`, async function () {
+      this.timeout(0)
+      await expectShare(
+        {
+          ...base,
+          futures,
+          long,
+          fee: 0,
+          count: 0,
+          tp: 4,
+          targets: [50, 50],
+          events: [{ do: 'profit', share: 1 }],
+        },
+        { do: 'reduce', share: 0.5, perc: true },
+      )
+    })
+  }
+})
+
 describe('DCA whole deals: generated', () => {
   it('deals keep their books and their exits', async function () {
     this.timeout(0)
