@@ -19,6 +19,8 @@ import { classifyAssetClass, resolveUnderlying } from '../assetClass'
 import { etfTickerNames } from '../etfRegistry'
 import { normalizePairLeverage } from '../pairLeverage'
 import { normalizeDeliveryTime } from '../../bot/deliveryCutoff'
+import { StoppedPairs } from '../../bot/tradingStopped'
+import { missDue, nextMiss } from './pairMisses'
 import { Kraken } from 'node-kraken-api'
 import { fetchReferenceRates, mergeFiatRates } from '../fiatRates'
 import { backfillFxHistory, recordFxDay } from '../fxHistory'
@@ -72,6 +74,84 @@ const providers = [
   ExchangeEnum.paperAster,
 ]
 
+/** The exchange a paper provider copies; any other provider is its own. */
+const realExchangeOf = (provider: ExchangeEnum): ExchangeEnum => {
+  if (!isPaper(provider)) {
+    return provider
+  }
+  const realName = provider.replace(/^paper/, '')
+  return (realName.charAt(0).toLowerCase() + realName.slice(1)) as ExchangeEnum
+}
+
+/**
+ * How long one sync may ask an exchange which absent pairs ended. Most answer
+ * for all pairs in one request, some need a request per pair.
+ */
+const ENDED_CHECK_MS = 30_000
+
+/**
+ * Record which stored pairs the exchange's answer leaves out, and return those
+ * to remove: absent for long enough, or reported as ended by the exchange
+ * itself. An answer can come back short, so one absence proves nothing.
+ * Spec 500.
+ */
+const trackMissingPairs = async (
+  provider: ExchangeEnum,
+  stored: ClearPairsSchema[],
+  received: Set<string>,
+): Promise<ClearPairsSchema[]> => {
+  const now = Date.now()
+  const write = async (
+    pairs: ClearPairsSchema[],
+    update: Parameters<typeof pairDb.updateManyData>[1],
+  ) => {
+    if (!pairs.length) {
+      return
+    }
+    const res = await pairDb.updateManyData(
+      { _id: { $in: pairs.map((p) => p._id.toString()) } },
+      update,
+    )
+    if (res.status === StatusEnum.notok) {
+      logger.error(
+        `Pairs update | ${provider} missing pairs record error, reason: ${res.reason}`,
+      )
+    }
+  }
+  const missing = stored.filter((p) => !received.has(p.pair))
+  await write(
+    stored.filter((p) => p.missing && received.has(p.pair)),
+    { $unset: { missing: 1 } },
+  )
+  await write(
+    missing.filter((p) => !p.missing),
+    { $set: { missing: nextMiss(undefined, now) } },
+  )
+  await write(
+    missing.filter((p) => p.missing),
+    { $inc: { 'missing.syncs': 1 } },
+  )
+  const remove: ClearPairsSchema[] = []
+  for (const p of missing) {
+    if (
+      missDue(nextMiss(p.missing, now), now) ||
+      (Date.now() - now < ENDED_CHECK_MS &&
+        (await StoppedPairs.getInstance().has(
+          realExchangeOf(provider),
+          p.pair,
+        )))
+    ) {
+      remove.push(p)
+    }
+  }
+  if (missing.length) {
+    logger.info(
+      `Pairs update | ${provider} received ${received.size}, stored ${stored.length}, missing ${missing.length}, removed ${remove.length}`,
+    )
+  }
+  return remove
+}
+
 export const updateExchangeInfo = async (ec = ExchangeChooser) => {
   const updateBotMap: Map<ExchangeEnum, ClearPairsSchema[]> = new Map()
   const deleteBotMap: Map<ExchangeEnum, { ids: string[]; names: string[] }> =
@@ -120,11 +200,8 @@ export const updateExchangeInfo = async (ec = ExchangeChooser) => {
             >
           | undefined
         if (isPaper(provider)) {
-          const realName = provider.replace(/^paper/, '')
-          const realExchange = (realName.charAt(0).toLowerCase() +
-            realName.slice(1)) as ExchangeEnum
           const realPairs = await pairDb.readData<ClearPairsSchema>(
-            { exchange: realExchange },
+            { exchange: realExchangeOf(provider) },
             {
               pair: 1,
               assetCategory: 1,
@@ -281,12 +358,14 @@ export const updateExchangeInfo = async (ec = ExchangeChooser) => {
               })
             }
           }
-          for (const old of allDbPairs.data.result) {
-            const find = exchangeInfo.data.find((p) => p.pair === old.pair)
-            if (!find) {
-              deleteSet.add(old._id.toString())
-              deleteNames.push(old.pair)
-            }
+          const gone = await trackMissingPairs(
+            provider,
+            allDbPairs.data.result,
+            new Set(exchangeInfo.data.map((p) => p.pair)),
+          )
+          for (const old of gone) {
+            deleteSet.add(old._id.toString())
+            deleteNames.push(old.pair)
           }
           for (const [_id, data] of updateMap) {
             await pairDb

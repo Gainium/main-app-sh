@@ -1404,6 +1404,8 @@ const pairsSchema: Schema<PairsSchema> = new Schema({
   // Delivery time (ms epoch) of a dated futures contract, from the exchange's
   // instrument info. Absent = perpetual / spot. See `deliveryCutoff.ts`.
   deliveryTime: Number,
+  // Set while the exchange's list leaves the pair out (pairs cron).
+  missing: { since: Number, syncs: Number },
   ...CreatedUpdated,
 })
 

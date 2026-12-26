@@ -4077,6 +4077,12 @@ export interface PairsSchema extends SchemaI {
    * dashboard keeps such pairs out of bulk selection.
    */
   deliveryTime?: number
+  /**
+   * Set while the exchange's list leaves the pair out: ms epoch of the first
+   * sync without it, and the number of successful syncs without it. The pair
+   * still counts as listed. Written by the pairs cron (`pairMisses.ts`).
+   */
+  missing?: { since: number; syncs: number }
 }
 
 export interface StoreFilesSchema extends SchemaI {
