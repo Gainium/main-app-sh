@@ -5296,11 +5296,31 @@ function createDCABotHelper<
     }
 
     /**
+     * The deal's rows with a fill, for a cancel. The deal's orders are taken
+     * off the exchange after the cancel is booked, so an order that is still
+     * filling counts too.
+     */
+    private executedRows(deal: ExcludeDoc<Deal>) {
+      return this.getOrdersByStatusAndDealId({
+        dealId: `${deal._id}`,
+        status: ['FILLED', 'CANCELED', 'PARTIALLY_FILLED'],
+      }).filter(
+        (o) =>
+          +o.executedQty > 0 &&
+          ![
+            TypeOrderEnum.br,
+            TypeOrderEnum.rebalance,
+            TypeOrderEnum.funding,
+          ].includes(o.typeOrder),
+      )
+    }
+
+    /**
      * Spec 316. The profit a deal's `tpHistory` fills realised, for a cancel:
      * gross from `tpHistoryRealized`, and the fee of the sold part. That fee
      * is the full fee of the take-profit rows that made the fills plus the sold
-     * share of the entry rows' fees. It is read by `getCommDeal` from the same
-     * executed FILLED/CANCELED rows `closeDeal` books from. Nothing when the
+     * share of the entry rows' fees. It is read by `getCommDeal` from the
+     * deal's `executedRows`. Nothing when the
      * history is empty.
      */
     async cancelledTpBooking(deal: ExcludeDoc<Deal>) {
@@ -5316,18 +5336,7 @@ function createDCABotHelper<
       )
       if (!(qty > 0) || !Number.isFinite(gross)) return
       const tpIds = new Set((deal.tpHistory ?? []).map((h) => h.id))
-      const rows = this.getOrdersByStatusAndDealId({
-        dealId: `${deal._id}`,
-        status: ['FILLED', 'CANCELED'],
-      }).filter(
-        (o) =>
-          +o.executedQty > 0 &&
-          ![
-            TypeOrderEnum.br,
-            TypeOrderEnum.rebalance,
-            TypeOrderEnum.funding,
-          ].includes(o.typeOrder),
-      )
+      const rows = this.executedRows(deal)
       const entrySide = this.isLong ? OrderSideEnum.buy : OrderSideEnum.sell
       const tpRows = rows.filter((o) => tpIds.has(o.clientOrderId))
       const entryRows = rows.filter(
@@ -5348,13 +5357,14 @@ function createDCABotHelper<
       }
     }
     /**
-     * Spec `352`. The part of the deal's fees already taken out of its
-     * `profit.total` before the close. A DCA deal books no profit until it
-     * closes, so nothing: the combo helper overrides this for the grid fills
-     * it books net of their own fee.
+     * Specs `352` and `495`. The part of the deal's fees already taken out of
+     * its `profit.total`. A DCA deal books profit before it ends only when it
+     * is partly closed, and `commission` then holds every fee charged so far.
+     * The combo helper overrides this for the grid fills it books net of
+     * their own fee.
      */
-    async getFeeNettedIntoProfit(_deal: ExcludeDoc<Deal>): Promise<number> {
-      return 0
+    async getFeeNettedIntoProfit(deal: ExcludeDoc<Deal>): Promise<number> {
+      return deal.commission ?? 0
     }
     /**
      * The deal's total fee, in the deal's profit currency.
@@ -6916,7 +6926,8 @@ function createDCABotHelper<
             base: feeBaseFull,
             quote: feeQuoteFull,
           }
-          findDeal.deal.commission += commDeal
+          // Spec `495`: `commDeal` is the whole deal's fee, not this fill's.
+          findDeal.deal.commission = commDeal
           if (tpOrder.acBefore && tpOrder.acAfter) {
             findDeal.deal.ac = {
               before: tpOrder.acBefore,
@@ -7186,8 +7197,9 @@ function createDCABotHelper<
           // its profit. Booked, they turned a deal that lost on the price move
           // into a stored gain counted by the bot and the user profit totals.
           // What it realised before the close (combo grid levels) stays.
-          // Spec `352`. A combo grid fill is booked into `profit.total` already
-          // net of its own fee, so only the fees not netted yet are taken here.
+          // Specs `352` and `495`. Combo grid fills and partial exits are booked
+          // into `profit.total` already net of fees, so only the fees not netted
+          // yet are taken here.
           // `commission` still lists the fees of every fill.
           const bookedComm = isProfitUnknown(findDeal.deal)
             ? 0
@@ -12655,14 +12667,22 @@ function createDCABotHelper<
           const profitBase = await this.profitBase(findDeal.deal)
           const rate = await this.getUsdRate(findDeal.deal.symbol.symbol)
           // A deal that carried no profit before books only its sold part's
-          // fee; one that did keeps the fee it has always been charged.
+          // fee. One that did pays every fee, less those its partial exits
+          // already took from the profit (spec 495; combo is left as it was).
           const commDeal =
             !carried && tpBooking
               ? tpBooking.fee
-              : await this.getCommDeal(findDeal.deal)
+              : await this.getCommDeal(
+                  findDeal.deal,
+                  this.combo ? undefined : this.executedRows(findDeal.deal),
+                )
+          const newFees =
+            this.combo || (!carried && tpBooking)
+              ? commDeal
+              : commDeal - (await this.getFeeNettedIntoProfit(findDeal.deal))
           const commUsd =
-            commDeal * (!profitBase ? 1 : findDeal.deal.lastPrice) * rate
-          realized.total -= commDeal
+            newFees * (!profitBase ? 1 : findDeal.deal.lastPrice) * rate
+          realized.total -= newFees
           realized.totalUsd -= commUsd
           findDeal.deal.commission = commDeal
           this.data.profit.total += realized.total
@@ -16070,7 +16090,11 @@ function createDCABotHelper<
             this.handleLog(`Multiple TP order FILLED ${order.clientOrderId}`)
           }
           const settings = await this.getAggregatedSettings(findDeal.deal)
+          // Spec `495`: only the fees earlier exits have not charged yet. It is
+          // negative, a refund, on a deal that was charged too much before.
           const commDeal = await this.getCommDeal(findDeal.deal)
+          const newFees =
+            commDeal - (await this.getFeeNettedIntoProfit(findDeal.deal))
           // A partial liquidation booked after later entries is realised at
           // the average held when it happened (spec `279`).
           const avgPrice =
@@ -16084,7 +16108,7 @@ function createDCABotHelper<
                 : avgPrice * qty - qty * price
               : this.isLong
                 ? qty * (price / avgPrice - 1)
-                : qty * (avgPrice / price - 1)) - commDeal
+                : qty * (avgPrice / price - 1)) - newFees
           const rate = await this.getUsdRate(order.symbol)
           const totalUsd =
             total *
@@ -16163,7 +16187,7 @@ function createDCABotHelper<
               false,
             )
           }
-          findDeal.deal.commission += commDeal
+          findDeal.deal.commission = commDeal
           findDeal.closeByTp = false
           // This branch resets `notCheckSl` on purpose (above); keep it.
           this.carryStopLossLatches(findDeal, true)
