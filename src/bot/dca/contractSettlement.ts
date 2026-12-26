@@ -38,10 +38,22 @@ const settlementFills = (fills: AccountFill[]) =>
   fills.filter((f) => `${f.fillType ?? ''}` === 'settlement')
 
 /**
+ * The entry price that sizes a deal in contracts, where the venue settles
+ * 1-USD contracts and the deal is kept in coins: the coins of one contract
+ * change with the price. `undefined` elsewhere, where coins compare as they are.
+ */
+export const contractEntry = (
+  exchange: ExchangeEnum | undefined,
+  avgPrice: unknown,
+): number | undefined =>
+  exchange === ExchangeEnum.bitgetCoinm ? Number(avgPrice) : undefined
+
+/**
  * What the settlement closed of one deal, or `undefined` when the venue's
  * settlement fills, less what they closed of other deals, do not cover it.
  * Only the deal's own quantity is taken: the rest of the account's position is
- * nobody's here.
+ * nobody's here. With an `entry` (see `contractEntry`) quantities are compared
+ * in contracts, and the answer is still in the deal's own coins.
  */
 export const settlementEvidence = (
   fills: AccountFill[],
@@ -50,20 +62,33 @@ export const settlementEvidence = (
     long: boolean
     sinceMs: number
     qty: number
+    entry?: number
   },
-  claims: ClaimedClose[] = [],
+  claims: (ClaimedClose & { entry?: number })[] = [],
 ): VenueCloseEvidence | undefined => {
-  const { symbol, sinceMs, qty: dealQty } = deal
+  const { symbol, sinceMs, qty, entry } = deal
+  const inContracts = entry !== undefined
   const closeSide = deal.long ? 'SELL' : 'BUY'
-  return venueCloseEvidence(
-    withoutClaimedFills(settlementFills(fills), { symbol, closeSide }, claims),
-    { symbol, closeSide, sinceMs, dealQty },
+  const evidence = venueCloseEvidence(
+    withoutClaimedFills(
+      settlementFills(fills).map((f) =>
+        inContracts ? { ...f, quantity: `${+f.quantity * +f.price}` } : f,
+      ),
+      { symbol, closeSide },
+      claims.map((c) =>
+        inContracts ? { ...c, qty: c.qty * (c.entry ?? NaN) } : c,
+      ),
+    ),
+    { symbol, closeSide, sinceMs, dealQty: inContracts ? qty * entry : qty },
   )
+  return evidence && inContracts
+    ? { ...evidence, qty: evidence.qty / entry }
+    : evidence
 }
 
 /**
- * `unmarked`: the fills were read through a connector that still drops Bybit's
- * settlements (it says `settlements` once it does not), so a missing settlement
+ * `unmarked`: the fills were read through a connector that still drops this
+ * venue's settlements, or for an account it cannot list them for (it says `settlements` once it does not), so a missing settlement
  * fill means nothing yet.
  */
 export type FillsRead = 'ok' | 'failed' | 'unmarked'
@@ -76,7 +101,8 @@ export const settlementFillsRead = (
     ? 'failed'
     : !answer.settlements &&
         (exchange === ExchangeEnum.bybitUsdm ||
-          exchange === ExchangeEnum.bybitCoinm)
+          exchange === ExchangeEnum.bybitCoinm ||
+          exchange === ExchangeEnum.bitgetCoinm)
       ? 'unmarked'
       : 'ok'
 

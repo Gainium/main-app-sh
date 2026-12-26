@@ -5,13 +5,14 @@
  */
 import { describe, it } from 'mocha'
 import { expect } from 'chai'
-import type { AccountFill } from '../../../types'
+import { ExchangeEnum, StatusEnum, type AccountFill } from '../../../types'
 import {
   decideSettlement,
   isSettlementOrderId,
   SETTLEMENT_GRACE_MS,
   SETTLEMENT_UNREADABLE_GRACE_MS,
   settlementEvidence,
+  settlementFillsRead,
 } from './contractSettlement'
 
 const NOW = Date.UTC(2027, 0, 10)
@@ -66,6 +67,60 @@ describe('spec 501 settlement rules', () => {
         undefined,
       )
     }
+  })
+
+  // 100 USD contracts bought at 2 are 50 coins; settled at 2.5 they are 40.
+  const coinm = { ...deal, symbol: 'AAAUSD', qty: 50, entry: 2 }
+  const coinmFill = (o: Partial<AccountFill> = {}) =>
+    fill({ symbol: 'AAAUSD', price: '2.5', quantity: '40', ...o })
+
+  it('§3 a deal in 1-USD contracts is covered whatever the price did', () => {
+    expect(settlementEvidence([coinmFill()], coinm)).to.include({
+      price: 2.5,
+      qty: 50,
+    })
+    expect(
+      settlementEvidence([coinmFill({ price: '1', quantity: '100' })], coinm),
+    ).to.include({ price: 1, qty: 50 })
+  })
+
+  it('§3 fewer contracts than the deal holds do not cover it', () => {
+    // 60 coins at 1 are 60 contracts of the deal's 100.
+    expect(
+      settlementEvidence([coinmFill({ price: '1', quantity: '60' })], coinm),
+    ).to.equal(undefined)
+    expect(
+      settlementEvidence([coinmFill()], { ...coinm, entry: 0 }),
+      'no entry to size it by',
+    ).to.equal(undefined)
+  })
+
+  it('§3 other deals take their contracts by their own entry', () => {
+    // 180 contracts: 100 of this deal, 80 of one that bought 20 coins at 4.
+    const other = (qty: number) => ({
+      sinceMs: NOW - 1000,
+      untilMs: NOW,
+      qty,
+      entry: 4,
+    })
+    const all = [coinmFill({ quantity: '72' })]
+    expect(settlementEvidence(all, coinm, [other(20)])?.qty).to.equal(50)
+    expect(settlementEvidence(all, coinm, [other(25)])).to.equal(undefined)
+  })
+
+  it('§4 no settlement listed counts only where the connector lists them', () => {
+    const read = (e: ExchangeEnum, o = {}) =>
+      settlementFillsRead(e, {
+        status: StatusEnum.ok,
+        data: [],
+        reason: null,
+        ...o,
+      } as any)
+    for (const e of [ExchangeEnum.bybitUsdm, ExchangeEnum.bitgetCoinm]) {
+      expect(read(e)).to.equal('unmarked')
+      expect(read(e, { settlements: true })).to.equal('ok')
+    }
+    expect(read(ExchangeEnum.krakenUsdm)).to.equal('ok')
   })
 
   const base = {

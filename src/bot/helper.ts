@@ -21,6 +21,7 @@ import {
   type VenuePositionProbe,
 } from './dca/positionReconcile'
 import {
+  contractEntry,
   decideSettlement,
   SETTLEMENT_CUTOFF_MS,
   SETTLEMENT_GRACE_MS,
@@ -2769,13 +2770,15 @@ function createBotHelper<
             long,
             sinceMs: +(this.data?.created ?? 0) || 0,
             qty,
+            entry: contractEntry(this.data.exchange, this.data.position.price),
           },
         )
         const flat =
           !evidence && contract.state === 'settled'
             ? await holdsNoPosition(
-                () => this.exchange!.futures_getPositions(pair),
+                (s) => this.exchange!.futures_getPositions(s),
                 pair,
+                this.data?.exchange,
               )
             : undefined
         if (contract.state === 'settled') {

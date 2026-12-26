@@ -347,7 +347,7 @@ describe('spec 501: the exchange settles a delisted futures contract', () => {
         stopConsumerHeartbeat() {}
       } as any,
     )
-    const read = (list: 'dca' | 'combo') => async (filter: any) =>
+    const read = (list: 'dca' | 'combo') => async (filter: any, fields: any) =>
       stored.fail
         ? { status: StatusEnum.notok, data: null, reason: 'down' }
         : {
@@ -355,11 +355,18 @@ describe('spec 501: the exchange settles a delisted futures contract', () => {
             reason: null,
             data: {
               count: 0,
-              result: stored[list].filter(
-                (d) =>
-                  d._id !== filter._id.$ne &&
-                  d.closeTrigger === filter.closeTrigger,
-              ),
+              result: stored[list]
+                .filter(
+                  (d) =>
+                    d._id !== filter._id.$ne &&
+                    d.closeTrigger === filter.closeTrigger,
+                )
+                // Only what was asked for, as the database answers.
+                .map((d) =>
+                  Object.fromEntries(
+                    Object.entries(d).filter(([k]) => k in fields),
+                  ),
+                ),
             },
           }
     ;(dcaDealsDb as any).readData = read('dca')
@@ -701,6 +708,101 @@ describe('spec 501: the exchange settles a delisted futures contract', () => {
         expect(calls.refusals).to.have.length(1)
       })
     }
+  })
+
+  describe('§4 Kraken futures: settled without a price to read', () => {
+    const removed = (data: any[]) =>
+      ({ ...answer(data), removedContracts: true }) as any
+    const kraken = {
+      exchange: ExchangeEnum.krakenUsdm,
+      contract: { state: 'settled' } as any,
+      fills: answer([]),
+    }
+
+    it('expired and flat: profit unknown after the hour', async () => {
+      const { bot, calls, deals } = makeBot({
+        ...kraken,
+        positions: removed([]),
+      })
+      await bot.sweepSettledContracts()
+      expect(deals[0].status, 'a price may still come').to.equal('open')
+      clock.tick(HOUR + 1)
+      await bot.sweepSettledContracts()
+      expect(deals[0].status).to.equal('closed')
+      expect(calls.booked[0].price).to.equal(undefined)
+      expect(calls.booked[0].flags).to.include(DCADealFlags.profitUnknown)
+      expect(calls.sent).to.have.length(0)
+    })
+
+    for (const [name, positions] of [
+      ['still held', removed([{ symbol: PAIR, positionAmt: '351.69' }])],
+      ['a connector that cannot see removed contracts', flat],
+      ['a failed read', refused],
+    ] as const) {
+      it(`${name}: stays open, a manual close included`, async () => {
+        const { bot, calls, deals } = makeBot({
+          ...kraken,
+          positions,
+          noInfo: true,
+        })
+        await bot.sweepSettledContracts()
+        clock.tick(48 * HOUR)
+        await bot.sweepSettledContracts()
+        await close(bot)
+        expect(deals[0].status).to.equal('open')
+        expect(calls.booked).to.have.length(0)
+      })
+    }
+  })
+
+  describe('§3 Bitget coin-margined: 1-USD contracts', () => {
+    // 351.69 coins at 3.15 and 100 at 5: 1607.82 contracts, 382.82 coins at 4.2.
+    const two = () => [
+      makeDeal('d1', 351.69),
+      makeDeal('d2', 100, { avgPrice: 5 }),
+    ]
+    const settled = (quantity: number) =>
+      ({
+        ...answer([
+          fill({ price: '4.2', quantity: `${quantity}`, fee: undefined }),
+        ]),
+        settlements: true,
+      }) as any
+    const bitget = {
+      exchange: ExchangeEnum.bitgetCoinm,
+      contract: { state: 'settled' } as any,
+    }
+
+    it('deals of different entries share one settlement above both', async () => {
+      const { bot, calls, deals } = makeBot({
+        ...bitget,
+        deals: two(),
+        fills: settled((351.69 * 3.15 + 100 * 5) / 4.2),
+      })
+      stored.dca = deals
+      await bot.sweepSettledContracts()
+      expect(calls.booked.map((b) => b.price)).to.deep.equal([4.2, 4.2])
+      expect(deals.map((d) => d.closeTrigger)).to.deep.equal([
+        'settlement',
+        'settlement',
+      ])
+      // No fee reported: the taker rate on the deal's own coins.
+      expect(calls.booked[0].fee).to.be.closeTo(351.69 * 4.2 * 0.0005, 1e-6)
+    })
+
+    it('a connector that does not list settlements: stays open', async () => {
+      const { bot, calls, venue, deals } = makeBot({
+        ...bitget,
+        fills: answer([]),
+      })
+      await bot.sweepSettledContracts()
+      clock.tick(48 * HOUR)
+      await bot.sweepSettledContracts()
+      expect(deals[0].status).to.equal('open')
+      venue.fills = settled((351.69 * 3.15) / 4.2)
+      await bot.sweepSettledContracts()
+      expect(calls.booked[0].price).to.equal(4.2)
+    })
   })
 
   describe('§8 a repair books a settlement proven elsewhere', () => {

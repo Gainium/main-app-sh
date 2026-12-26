@@ -121,6 +121,43 @@ const bitgetContract: Source = {
   },
 }
 
+/**
+ * The v2 endpoint calls every coin-margined contract removed, traded ones
+ * included. v3 answers 40309 only for a removed one, a row for a traded one
+ * and another error for a name it never had.
+ */
+const bitgetCoinContract: Source = {
+  url: (c) =>
+    `https://api.bitget.com/api/v3/market/instruments?category=COIN-FUTURES&symbol=${encodeURIComponent(`${c.symbol}_CM`)}`,
+  read: (b, c) => {
+    if (`${b.code}` === '40309') {
+      return { state: 'settled' }
+    }
+    return Array.isArray(b.data) &&
+      b.data.some((r: any) => r.symbol === `${c.symbol}_CM`)
+      ? { state: 'live' }
+      : UNKNOWN
+  },
+}
+
+/**
+ * Kraken's list of expired contracts, without a time. Traded ones are not in
+ * it, so it never says `live`.
+ */
+const krakenPerps: Source = {
+  url: () =>
+    'https://futures.kraken.com/derivatives/api/v3/instruments?expired=true&contractType=flexible_futures',
+  read: (b, c) => {
+    const base = c.baseAsset === 'BTC' ? 'XBT' : c.baseAsset
+    const name = `PF_${base}${c.quoteAsset}`.toUpperCase()
+    return b.instruments.some(
+      (r: any) => r.symbol === name && r.isExpired === true,
+    )
+      ? { state: 'settled' }
+      : UNKNOWN
+  },
+}
+
 /** Its builder markets carry their dex in the name: `xyz:CL`. */
 const hyperliquidPerps: Source = {
   url: () => 'https://api.hyperliquid.xyz/info',
@@ -139,9 +176,7 @@ const hyperliquidPerps: Source = {
 
 /**
  * Venues whose own answer tells a settled contract from one that is merely
- * missing. OKX gives one error for both, and no settled Kraken contract has
- * been seen, so neither has an entry. Bitget calls every coin-margined
- * contract removed, traded ones included, so that market has none either.
+ * missing. OKX gives one error for both, so it has no entry.
  */
 const SOURCES: Partial<Record<ExchangeEnum, Source>> = {
   [ExchangeEnum.binanceUsdm]: futuresInfo(
@@ -159,20 +194,34 @@ const SOURCES: Partial<Record<ExchangeEnum, Source>> = {
   [ExchangeEnum.kucoinLinear]: kucoinContract,
   [ExchangeEnum.kucoinInverse]: kucoinContract,
   [ExchangeEnum.bitgetUsdm]: bitgetContract,
+  [ExchangeEnum.bitgetCoinm]: bitgetCoinContract,
+  [ExchangeEnum.krakenUsdm]: krakenPerps,
   [ExchangeEnum.hyperliquidLinear]: hyperliquidPerps,
 }
 
 /**
  * `true` only when a successful read shows no position on `symbol`, on either
- * side. `undefined`: the venue did not answer.
+ * side. `undefined`: the venue did not answer, or the read cannot tell. A Kraken
+ * read counts only when it says it includes contracts no longer listed. Bitget
+ * coin-margined is read whole, as asking for a removed contract is refused.
  */
 export const holdsNoPosition = async (
-  read: (() => Promise<BaseReturn<PositionInfo[]>>) | undefined,
+  read:
+    | ((
+        symbol?: string,
+      ) => Promise<BaseReturn<PositionInfo[]> & { removedContracts?: boolean }>)
+    | undefined,
   symbol: string,
+  exchange?: ExchangeEnum,
 ): Promise<boolean | undefined> => {
   const answer = await Promise.resolve()
-    .then(() => read?.())
+    .then(() =>
+      read?.(exchange === ExchangeEnum.bitgetCoinm ? undefined : symbol),
+    )
     .catch(() => undefined)
+  if (exchange === ExchangeEnum.krakenUsdm && !answer?.removedContracts) {
+    return undefined
+  }
   return answer?.status === StatusEnum.ok && Array.isArray(answer.data)
     ? !answer.data.some(
         (p) => p.symbol === symbol && Number(p.positionAmt) !== 0,

@@ -146,6 +146,22 @@ describe('spec 501 §7 a futures grid on a settled contract', () => {
     })
   }
 
+  it('Bitget coin-margined: covered in contracts, booked in its own coins', async () => {
+    // 10 coins at 3 are 30 contracts, 7.5 coins at 4.
+    const g = makeGrid({
+      contract: { state: 'settled' },
+      data: { exchange: ExchangeEnum.bitgetCoinm },
+      fills: {
+        status: StatusEnum.ok,
+        data: [fill({ price: '4', quantity: '7.5' })],
+        settlements: true,
+      },
+    })
+    await g.settleGridPosition('sweep')
+    expect(g.booked).to.have.length(1)
+    expect(g.booked[0]).to.include({ price: '4', executedQty: '10' })
+  })
+
   it('no price: clears the position, books nothing and says so', async () => {
     const g = makeGrid({ fills: { status: StatusEnum.ok, data: [] } })
     await g.settleGridPosition('sweep')
@@ -171,6 +187,10 @@ describe('spec 501 §7 a futures grid on a settled contract', () => {
       { fills: { status: StatusEnum.notok, data: null } },
       // §4: a connector that still drops Bybit settlements.
       { fills: none, data: { exchange: ExchangeEnum.bybitUsdm } },
+      // The same for Bitget coin-margined, and a Kraken read that cannot see
+      // contracts no longer listed.
+      { fills: none, data: { exchange: ExchangeEnum.bitgetCoinm } },
+      { fills: none, data: { exchange: ExchangeEnum.krakenUsdm } },
     ]) {
       const g = makeGrid(o)
       await g.settleGridPosition('sweep')

@@ -536,6 +536,7 @@ import {
   type VenueCloseEvidence,
 } from './dca/venueCloseEvidence'
 import {
+  contractEntry,
   decideSettlement,
   settlementEvidence,
   settlementFillsRead,
@@ -44385,8 +44386,9 @@ function createDCABotHelper<
       const flat =
         contract.state === 'settled'
           ? await holdsNoPosition(
-              () => this.exchange!.futures_getPositions(symbol),
+              (s) => this.exchange!.futures_getPositions(s),
               symbol,
+              this.data?.exchange,
             )
           : undefined
       if (flat) {
@@ -44459,6 +44461,7 @@ function createDCABotHelper<
         long: this.isLong,
         sinceMs: +live.deal.createTime || 0,
         qty: this.settledQuantity(live),
+        entry: contractEntry(this.data?.exchange, live.deal.avgPrice),
       }
       if (!settlementEvidence(fills, own)) {
         return undefined
@@ -44479,6 +44482,7 @@ function createDCABotHelper<
           } as any
           const fields = {
             size: 1,
+            avgPrice: 1,
             createTime: 1,
             closeTime: 1,
             flags: 1,
@@ -44502,6 +44506,7 @@ function createDCABotHelper<
               sinceMs: +d.createTime || 0,
               untilMs: +(d.closeTime ?? 0) || Date.now(),
               qty: Math.abs(Number(d.size)) - d.sold,
+              entry: contractEntry(this.data?.exchange, d.avgPrice),
             }))
           const evidence = settlementEvidence(fills, own, claims)
           if (!evidence) {

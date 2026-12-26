@@ -191,11 +191,54 @@ describe('spec 501 §1 settled contracts', () => {
     expect(post.lastCall.args[1]).to.deep.equal({ type: 'meta', dex: 'xyz' })
   })
 
+  it('Kraken: expired in its own list, nothing else', async () => {
+    const row = (symbol: string, isExpired: unknown) => ({ symbol, isExpired })
+    get.resolves({
+      data: {
+        result: 'success',
+        instruments: [
+          row('PF_AAAUSD', true),
+          row('PF_XBTUSD', true),
+          row('PF_BBBUSD', false),
+          row('FF_CCCUSD_261225', true),
+        ],
+      },
+    })
+    const ask = (b: string) =>
+      contracts.get(ExchangeEnum.krakenUsdm, c(b, 'USD', `${b}-USD`))
+    expect(await ask('AAA')).to.deep.equal({ state: 'settled' })
+    expect((await ask('BTC')).state).to.equal('settled')
+    for (const b of ['BBB', 'CCC', 'DDD']) {
+      expect((await ask(b)).state, b).to.equal('unknown')
+    }
+    expect(get.callCount, 'one list for all').to.equal(1)
+    expect(get.firstCall.args[0]).to.contain('expired=true')
+  })
+
+  it('Bitget coin-margined: removed, traded and never listed differ', async () => {
+    get.callsFake(async (url: string) => ({
+      data: url.includes('symbol=AAAUSD_CM')
+        ? { code: '40309', msg: 'The symbol has been removed', data: null }
+        : url.includes('symbol=BBBUSD_CM')
+          ? { code: '00000', data: [{ symbol: 'BBBUSD_CM' }] }
+          : url.includes('symbol=CCCUSD_CM')
+            ? { code: '25100', msg: 'Trading pair does not exist' }
+            : { code: '00000', data: [] },
+    }))
+    const ask = async (b: string) =>
+      (await contracts.get(ExchangeEnum.bitgetCoinm, c(b, 'USD', `${b}USD`)))
+        .state
+    expect(await ask('AAA')).to.equal('settled')
+    expect(await ask('BBB')).to.equal('live')
+    expect(await ask('CCC')).to.equal('unknown')
+    expect(await ask('DDD')).to.equal('unknown')
+    expect(get.firstCall.args[0]).to.contain('/api/v3/')
+  })
+
   it('a venue without a usable status is never asked', async () => {
     for (const e of [
       ExchangeEnum.okxLinear,
-      ExchangeEnum.krakenUsdm,
-      ExchangeEnum.bitgetCoinm,
+      ExchangeEnum.okxInverse,
       ExchangeEnum.binance,
     ]) {
       expect(await contracts.get(e, c('AAA'))).to.deep.equal({
@@ -237,5 +280,34 @@ describe('spec 501 §1 settled contracts', () => {
       }, 'AAAUSDT'),
     ).to.equal(undefined)
     expect(await holdsNoPosition(undefined, 'AAAUSDT')).to.equal(undefined)
+  })
+
+  it('Kraken: only a read that includes removed contracts shows no position', async () => {
+    const read =
+      (data: unknown[], o = {}) =>
+      async () =>
+        ({ status: StatusEnum.ok, data, reason: null, ...o }) as any
+    const ask = (r: any) =>
+      holdsNoPosition(r, 'AAA-USD', ExchangeEnum.krakenUsdm)
+    expect(await ask(read([]))).to.equal(undefined)
+    expect(await ask(read([], { removedContracts: true }))).to.equal(true)
+    expect(
+      await ask(
+        read([{ symbol: 'AAA-USD', positionAmt: '1' }], {
+          removedContracts: true,
+        }),
+      ),
+    ).to.equal(false)
+  })
+
+  it('Bitget coin-margined: the positions are read without a name', async () => {
+    const asked: unknown[] = []
+    const read = async (symbol?: string) => {
+      asked.push(symbol)
+      return { status: StatusEnum.ok, data: [], reason: null } as any
+    }
+    await holdsNoPosition(read, 'AAAUSD', ExchangeEnum.bitgetCoinm)
+    await holdsNoPosition(read, 'AAAUSDT', ExchangeEnum.bitgetUsdm)
+    expect(asked).to.deep.equal([undefined, 'AAAUSDT'])
   })
 })
