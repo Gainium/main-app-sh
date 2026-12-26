@@ -265,3 +265,41 @@ export const dealClosedOutsideProfitUnknownMessage = ({
   `(for example by hand, by a liquidation or by another tool). ` +
   `The deal has been closed, but ${exchange} did not report the fills that closed it, so its profit is unknown: ` +
   `the profit shown for this deal does not include that close. Check the position history on the exchange for the real result.`
+
+/**
+ * Spec `501`. What the user reads when the exchange settled a delisted futures
+ * contract under a deal. With a price the result is real; without one the
+ * profit shown is not the deal's result, and the text says so.
+ */
+export const dealSettledByExchangeMessage = ({
+  dealId,
+  symbol,
+  exchange,
+  evidence,
+}: {
+  dealId: string
+  symbol: string
+  exchange: string
+  evidence?: { price: number; qty: number }
+}): string =>
+  `Deal ${dealId} (${symbol}): ${exchange} delisted this contract and settled its position` +
+  (evidence
+    ? ` at ${evidence.price}. The deal has been closed at that settlement price (${evidence.qty}), so its profit includes the settlement.`
+    : `. The deal has been closed, but ${exchange} did not report the settlement price, so its profit is unknown: ` +
+      `the profit shown for this deal does not include the settlement. Check the position history on the exchange for the real result.`)
+
+/** {@link dealSettledByExchangeMessage} for the position of a grid bot. */
+export const gridSettledByExchangeMessage = ({
+  symbol,
+  exchange,
+  evidence,
+}: {
+  symbol: string
+  exchange: string
+  evidence?: { price: number; qty: number }
+}): string =>
+  `${exchange} delisted ${symbol} and settled this grid's position` +
+  (evidence
+    ? ` at ${evidence.price}. The bot has booked the position at that settlement price (${evidence.qty}) and stopped.`
+    : `. The bot has cleared the position and stopped, but ${exchange} did not report the settlement price, so the result of the settlement is not included in the bot's profit. ` +
+      `Check the position history on the exchange for the real result.`)

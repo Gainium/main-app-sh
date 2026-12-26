@@ -1,3 +1,4 @@
+import { isSettlementOrderId } from './dca/contractSettlement'
 import { v4 } from 'uuid'
 import { isMainThread, threadId } from 'worker_threads'
 
@@ -204,7 +205,8 @@ class SharedStream {
     if (!clientOrderId) {
       return
     }
-    if (parse.liquidation) {
+    // Spec 501: the venue's own settlement order is no bot's order either.
+    if (parse.liquidation || isSettlementOrderId(clientOrderId)) {
       const all = this.subscribers.get(key)
       for (const botId of all || []) {
         this.listeners.get(botId)?.(parse)

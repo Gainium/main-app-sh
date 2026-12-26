@@ -135,6 +135,7 @@ import {
   priceBandRepriceTarget,
   repricesOnPriceBand,
 } from './priceBandReprice'
+import { isSettlementOrderId } from './dca/contractSettlement'
 import { isMarketBeyondLadder } from './dca/gridBreakpoints'
 import { keepRebuildBooking } from './dca/rebuildCancel'
 import {
@@ -5757,6 +5758,7 @@ class MainBot<T extends IMainBot> {
     type: MessageTypeEnum = MessageTypeEnum.warning,
     event = 'Bot warning',
     subType?: string,
+    deal?: string,
   ): Promise<void> {
     if (this.ignoreErrors || !this.shouldProceed()) {
       return
@@ -5791,6 +5793,7 @@ class MainBot<T extends IMainBot> {
         paperContext: !!this.data?.paperContext,
         symbol,
         type,
+        ...(deal ? { deal } : {}),
       })
       const saved = await this.messagesDb.createData(
         userNoticeRow(notice, time),
@@ -11177,6 +11180,12 @@ class MainBot<T extends IMainBot> {
   }
 
   /**
+   * Spec `501` §2: the exchange settled the contract `symbol`. The bots that
+   * hold futures positions close what they have on it.
+   */
+  protected onVenueSettlement(_symbol: string): void {}
+
+  /**
    * Callback on account update event<br />
    *
    * If event = 'executionReport' - find order in {@link MainBot#orders}<br />
@@ -11213,6 +11222,12 @@ class MainBot<T extends IMainBot> {
           ? msg.newClientOrderId || (msg.liquidation ? `liq_${v4()}` : '')
           : msg.clientOrderId || (msg.liquidation ? `liq_${v4()}` : '')
       if (!clientOrderId) {
+        return
+      }
+      if (isSettlementOrderId(clientOrderId)) {
+        if (msg.orderStatus === 'FILLED') {
+          this.onVenueSettlement(msg.symbol)
+        }
         return
       }
       if (!this.ordersKeys.has(clientOrderId) && !msg.liquidation) {

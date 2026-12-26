@@ -190,6 +190,10 @@ const buildBot = (
     }
     async processError() {}
     exchange: any = {}
+    /** The contract still trades: a refused close asks (spec 501 §6). */
+    async contractState() {
+      return { state: 'live' }
+    }
     async clearNotEnoughBalanceForClose() {}
     async holdForTokenRatioChange() {
       return false

@@ -1966,6 +1966,8 @@ export enum DCACloseTriggerEnum {
   timer = 'timer',
   indicator = 'indicator',
   base = 'base',
+  /** Spec `501`: the exchange settled the delisted futures contract. */
+  settlement = 'settlement',
 }
 
 export interface FundingHistoryEntry {

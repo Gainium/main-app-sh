@@ -16,13 +16,29 @@ import { isPositionAlreadyClosedReason } from './positionAlreadyClosed'
 import { RetryBackoff } from './retryBackoff'
 import { withExchangeCaller } from '../exchange/requestContext'
 import {
+  gridSettledByExchangeMessage,
   reconcileDealAgainstVenue,
   type VenuePositionProbe,
 } from './dca/positionReconcile'
+import {
+  decideSettlement,
+  SETTLEMENT_CUTOFF_MS,
+  SETTLEMENT_GRACE_MS,
+  settlementEvidence,
+  settlementFillsRead,
+} from './dca/contractSettlement'
+import {
+  holdsNoPosition,
+  SettledContracts,
+  type ContractRef,
+  type ContractState,
+} from './settledContracts'
+import { removePaperFormExchangeName } from '../exchange/helpers'
 import { heldAgainst } from './dca/opposingNetPosition'
 import { heldAgainstCloseDelay } from './gridCloseHeldAgainst'
 import {
   OrderSideEnum,
+  OrderTypeEnum,
   StatusEnum,
   TypeOrderEnum,
   BotStatusEnum,
@@ -183,6 +199,10 @@ const gridPositionGoneReadings = new RetryBackoff({
 const GRID_POSITION_GONE_MIN_GAP_MS = 5 * 60 * 1000
 /** Spec 436 §4.2: the re-probe fires this long after the probe window. */
 const GRID_POSITION_REPROBE_MARGIN_MS = 5 * 1000
+/** Spec 501 §7: the regular check for a settled contract. */
+const GRID_SETTLEMENT_EVERY_MS = 10 * 60 * 1000
+/** The settlement fill can reach the trade history after the stream. */
+const GRID_SETTLEMENT_READS_MS = [5_000, 60_000]
 
 function createBotHelper<
   Schema extends BotSchema = BotSchema,
@@ -2636,6 +2656,187 @@ function createBotHelper<
       }
     }
 
+    private gridSettlementTimers?: NodeJS.Timeout[]
+    private gridSettlementInFlight?: boolean
+    /** When this process first saw the grid's contract settled. */
+    private gridSettlementSeenAt?: number
+
+    /** What the exchange says about a contract. Answers are shared and kept. */
+    protected contractState(
+      { symbol, baseAsset, quoteAsset }: ContractRef,
+      maxAgeMs?: number,
+    ): Promise<ContractState> {
+      return SettledContracts.getInstance().get(
+        removePaperFormExchangeName(this.data?.exchange as ExchangeEnum),
+        { symbol, baseAsset, quoteAsset },
+        maxAgeMs,
+      )
+    }
+
+    /** Spec `501` §7. The user stream delivered the settlement order. */
+    protected override onVenueSettlement(symbol: string) {
+      if (symbol !== this.data?.settings.pair) {
+        return
+      }
+      for (const delay of GRID_SETTLEMENT_READS_MS) {
+        setTimeout(() => void this.settleGridPosition('event'), delay).unref?.()
+      }
+    }
+
+    override startConsumerHeartbeat() {
+      super.startConsumerHeartbeat()
+      this.stopGridSettlementCheck()
+      if (!this.futures || this.data?.paperContext) {
+        return
+      }
+      const run = () => void this.settleGridPosition('sweep')
+      this.gridSettlementTimers = [
+        // Spread out: every bot of a worker starts at once.
+        setTimeout(run, (0.2 + Math.random() * 0.8) * GRID_SETTLEMENT_EVERY_MS),
+        setInterval(run, GRID_SETTLEMENT_EVERY_MS),
+      ]
+      this.gridSettlementTimers.forEach((t) => t.unref?.())
+    }
+
+    override stopConsumerHeartbeat() {
+      super.stopConsumerHeartbeat()
+      this.stopGridSettlementCheck()
+    }
+
+    private stopGridSettlementCheck() {
+      for (const t of this.gridSettlementTimers ?? []) {
+        clearTimeout(t)
+        clearInterval(t)
+      }
+      this.gridSettlementTimers = undefined
+    }
+
+    /**
+     * Spec `501` §7. Book the grid's position at the exchange's settlement fill
+     * and stop the bot, as a liquidation does. Without a price the position is
+     * cleared and the user is told its result is missing. Places no order.
+     */
+    async settleGridPosition(by: 'sweep' | 'event'): Promise<void> {
+      const open = () =>
+        !!this.data &&
+        this.data.status !== BotStatusEnum.closed &&
+        this.data.position?.qty > 0
+      if (
+        this.gridSettlementInFlight ||
+        !this.futures ||
+        !this.exchange ||
+        !this.data?.exchangeUUID ||
+        this.data.paperContext ||
+        !this.loadingComplete ||
+        !this.shouldProceed() ||
+        !open()
+      ) {
+        return
+      }
+      this.gridSettlementInFlight = true
+      try {
+        const pair = this.data.settings.pair
+        const { qty, side } = this.data.position
+        const long = side !== PositionSide.SHORT
+        const contract = await this.contractState(
+          { ...this.data.symbol, symbol: pair },
+          by === 'event' ? 60_000 : undefined,
+        )
+        const settledAt =
+          contract.state === 'settled' ? contract.settledAt : undefined
+        if (
+          by === 'sweep' &&
+          (contract.state !== 'settled' ||
+            (settledAt ?? Infinity) < SETTLEMENT_CUTOFF_MS)
+        ) {
+          return
+        }
+        const now = +new Date()
+        const answer = await Promise.resolve()
+          .then(() =>
+            this.exchange?.getAccountFills?.(
+              settledAt && settledAt + SETTLEMENT_GRACE_MS < now
+                ? settledAt + SETTLEMENT_GRACE_MS
+                : undefined,
+              pair,
+            ),
+          )
+          .catch(() => undefined)
+        const evidence = settlementEvidence(
+          answer?.status === StatusEnum.ok ? (answer.data ?? []) : [],
+          {
+            symbol: pair,
+            long,
+            sinceMs: +(this.data?.created ?? 0) || 0,
+            qty,
+          },
+        )
+        const flat =
+          !evidence && contract.state === 'settled'
+            ? await holdsNoPosition(
+                () => this.exchange!.futures_getPositions(pair),
+                pair,
+              )
+            : undefined
+        if (contract.state === 'settled') {
+          this.gridSettlementSeenAt ??= now
+        }
+        if (
+          decideSettlement({
+            covered: !!evidence,
+            contract,
+            flat,
+            fillsRead: settlementFillsRead(this.data?.exchange, answer),
+            firstSeenAt: this.gridSettlementSeenAt ?? now,
+            now,
+          }) === 'wait' ||
+          !open() ||
+          this.data?.position.qty !== qty ||
+          this.data.position.side !== side
+        ) {
+          return
+        }
+        if (evidence) {
+          await this.profitAfterPositionClosed({
+            symbol: pair,
+            clientOrderId: '',
+            side: long ? OrderSideEnum.sell : OrderSideEnum.buy,
+            type: OrderTypeEnum.market,
+            price: `${evidence.price}`,
+            executedQty: `${evidence.qty}`,
+            updateTime: now,
+            ...(evidence.fee
+              ? {
+                  feePaid: `${evidence.fee}`,
+                  feeSide: 'quote',
+                }
+              : {}),
+          } as Order)
+        }
+        await this.postUserNotice(
+          gridSettledByExchangeMessage({
+            symbol: pair,
+            exchange: `${this.data.exchange ?? ''}`,
+            evidence,
+          }),
+          pair,
+          MessageTypeEnum.warning,
+          'Position',
+        )
+        this.data.lastPositionChange = now
+        this.updateData({ lastPositionChange: now })
+        this.emit('bot settings update', { lastPositionChange: now })
+        this.resetPosition()
+        await this.stop(true)
+      } catch (e) {
+        this.handleWarn(
+          `Settlement of the grid position failed: ${(e as Error)?.message ?? e}`,
+        )
+      } finally {
+        this.gridSettlementInFlight = false
+      }
+    }
+
     private async reconcileGridPositionGone(): Promise<void> {
       if (
         !this.data ||
@@ -2737,6 +2938,16 @@ function createBotHelper<
         this.data.status === BotStatusEnum.closed ||
         !(this.data.position.qty > 0)
       ) {
+        return
+      }
+      if (
+        !this.data.paperContext &&
+        (await this.contractState({ ...this.data.symbol, symbol: pair }))
+          .state === 'settled'
+      ) {
+        // Spec 501 §7: settled, not closed by hand. What this read misses is
+        // left to the regular check.
+        await this.settleGridPosition('event')
         return
       }
       const { qty } = this.data.position

@@ -536,6 +536,19 @@ import {
   type VenueCloseEvidence,
 } from './dca/venueCloseEvidence'
 import {
+  decideSettlement,
+  settlementEvidence,
+  settlementFillsRead,
+  SETTLEMENT_CUTOFF_MS,
+  SETTLEMENT_GRACE_MS,
+} from './dca/contractSettlement'
+import {
+  holdsNoPosition,
+  SettledContracts,
+  type ContractRef,
+  type ContractState,
+} from './settledContracts'
+import {
   spotShortfallVerdict,
   spotShortfallHeldMessage,
 } from './dca/spotBaseShortfall'
@@ -554,6 +567,7 @@ import {
   restingTpPositionGoneMessage,
   dealClosedFromVenueFillsMessage,
   dealClosedOutsideProfitUnknownMessage,
+  dealSettledByExchangeMessage,
   type PositionReconcileVerdict,
   type VenuePositionProbe,
 } from './dca/positionReconcile'
@@ -1007,6 +1021,9 @@ const LIQUIDATION_FILL_PAGES = 5
 /** Spec `279` §3: first sweep after a start, then every 30 minutes. */
 const LIQUIDATION_SWEEP_FIRST_MS = 90 * 1000
 const LIQUIDATION_SWEEP_EVERY_MS = 30 * 60 * 1000
+/** Spec `501` §5: the settled-contract check, and the reads after an event. */
+const SETTLEMENT_SWEEP_EVERY_MS = 10 * 60 * 1000
+const SETTLEMENT_EVENT_READS_MS = [5_000, 60_000]
 
 /** A reconcile settle that posts its own user-facing event. */
 type SelfDescribingSettle = (() => Promise<unknown>) & {
@@ -1442,6 +1459,14 @@ function createDCABotHelper<
     liquidationRealiseAvg?: Map<string, number>
     /** Spec `279` §3: the partial-liquidation fills sweep. */
     liquidationSweepTimers?: ReturnType<typeof setTimeout>[]
+    /** Spec `501` §5: the settled-contract check. */
+    settlementSweepTimers?: ReturnType<typeof setTimeout>[]
+    /** Spec `501`: when this process first saw a contract settled. */
+    settlementSeen?: Map<string, number>
+    /** Spec `501`: deals a settlement is being read for right now. */
+    settlingDeals?: Set<string>
+    /** Spec `501` §8: deals being closed without a message or a new deal. */
+    silentCloses?: Set<string>
     /**
      * Spec `226`. Close-path remainder sweeps still being reported on, by
      * client order id. See `trackRemainderSweep`.
@@ -8692,6 +8717,8 @@ function createDCABotHelper<
         botType: this.combo ? BotType.combo : BotType.dca,
         dealId,
       })
+      // Spec `501` §8: read now, the deal is gone from memory further down.
+      const silent = !!this.silentCloses?.has(dealId)
       const deal = this.getDeal(dealId)
       this.pendingClose.delete(dealId)
       if (!deal) {
@@ -8861,7 +8888,7 @@ function createDCABotHelper<
           deal.deal.closeExecution = null
           deal.deal.executionSplit = null
 
-          if (this.shouldProceed()) {
+          if (this.shouldProceed() && !silent) {
             this.botEventDb.createData({
               userId: this.userId,
               botId: this.botId,
@@ -8873,7 +8900,7 @@ function createDCABotHelper<
               symbol: deal.deal.symbol.symbol,
             })
           }
-          if (deal.deal.status === DCADealStatusEnum.closed) {
+          if (deal.deal.status === DCADealStatusEnum.closed && !silent) {
             this.sendDealClosedAlert(deal.deal, order)
           }
         }
@@ -8885,7 +8912,9 @@ function createDCABotHelper<
           deal.deal.symbol.symbol,
         )
         const openDeals = this.getOpenDeals()
-        await this.checkClosedDeals()
+        if (!silent) {
+          await this.checkClosedDeals()
+        }
         await this.afterDealClose(dealId, profit)
         if (cancel) {
           await this.finishCloseSweep(dealId)
@@ -8906,7 +8935,7 @@ function createDCABotHelper<
         if (!reopen) {
           this.handleDebug(`Not reopen after ${dealId}`)
         }
-        if (reopen) {
+        if (reopen && !silent) {
           // Spec `226` §1.1.1: the next deal's entry must not sit in the way of
           // this deal's remainder sweep, or the venue cancels the sweep as a
           // self trade and its coins stay in the account, tracked by no deal.
@@ -12894,6 +12923,21 @@ function createDCABotHelper<
             marketClose,
             !marketClose && +price > 0 ? +price : undefined,
           )
+          // Spec `501` §6: each of these ends the deal without an order, so at
+          // its fees alone. A pair the exchange removed cannot be sized.
+          if (
+            this.futures &&
+            (!tpOrder ||
+              tpOrder.qty <= 0 ||
+              (this.combo && count === this.slippageRetry)) &&
+            (await this.closedBySettlement(dealId, closeTrigger))
+          ) {
+            if (fastClose) {
+              await closeBuy()
+            }
+            this.endMethod(_id)
+            return
+          }
           if (tpOrder) {
             if (tpOrder.qty <= 0) {
               if (fastClose) {
@@ -13135,6 +13179,19 @@ function createDCABotHelper<
                   result = fallback.result
                 }
                 realFeeFateUnconfirmed = !!fallback.fateUnconfirmed
+              }
+              if (
+                this.futures &&
+                (!result ||
+                  (typeof result === 'string' &&
+                    !this.isPositionAlreadyClosedReason(result))) &&
+                (await this.closedBySettlement(dealId, closeTrigger, true))
+              ) {
+                if (fastClose) {
+                  await closeBuy()
+                }
+                this.endMethod(_id)
+                return
               }
               if (!result) {
                 // Spec 242 — nothing was placed, so no limit close is running.
@@ -13673,6 +13730,13 @@ function createDCABotHelper<
             } else {
               if (fastClose) {
                 await closeBuy()
+              }
+              if (
+                this.futures &&
+                (await this.closedBySettlement(dealId, closeTrigger))
+              ) {
+                this.endMethod(_id)
+                return
               }
               this.handleWarn(
                 `No symbol found. Close ${dealId} ${findDeal.deal.symbol.symbol}`,
@@ -35714,6 +35778,7 @@ function createDCABotHelper<
      */
     override startConsumerHeartbeat() {
       super.startConsumerHeartbeat()
+      this.armSettlementSweep()
       this.stopLiquidationSweep()
       if (!this.partialLiquidationBookable()) {
         return
@@ -35735,6 +35800,7 @@ function createDCABotHelper<
     override stopConsumerHeartbeat() {
       super.stopConsumerHeartbeat()
       this.stopLiquidationSweep()
+      this.stopSettlementSweep()
     }
 
     protected stopLiquidationSweep() {
@@ -44201,6 +44267,482 @@ function createDCABotHelper<
       return await this.settleExternallyClosedDeal(dealId)
     }
 
+    /** What the exchange says about a contract. Answers are shared and kept. */
+    protected contractState(
+      { symbol, baseAsset, quoteAsset }: ContractRef,
+      maxAgeMs?: number,
+      wait?: boolean,
+    ): Promise<ContractState> {
+      return SettledContracts.getInstance().get(
+        removePaperFormExchangeName(this.data?.exchange as ExchangeEnum),
+        { symbol, baseAsset, quoteAsset },
+        maxAgeMs,
+        wait,
+      )
+    }
+
+    /** Paper accounts are not settled: the simulator keeps the position. */
+    protected settlesContracts() {
+      return !!(
+        this.futures &&
+        this.exchange &&
+        this.data?.exchangeUUID &&
+        !this.data.paperContext
+      )
+    }
+
+    /**
+     * Spec `501`. Close an open futures deal whose contract the exchange
+     * settled: at the settlement fill's price, or with its profit unknown once
+     * the exchange says the contract is settled, holds no position, and has had
+     * time to publish the fill. Places no order.
+     *
+     * Takes no lock of its own: `closeDealById` calls it under the deal's close
+     * lock. Everything else goes through {@link settleContractDealLocked}.
+     *
+     * @param by `sweep` the regular check, `event` the settlement order on the
+     *   user stream, `close` a close of the deal that is already running
+     * @param refused an order was refused: `asked` by the user, or `auto`. The
+     *   contract usually still trades, so nothing but its status is read unless
+     *   that says settled, and an `auto` close does not wait for the status:
+     *   its callers go through the bot's other deals after it.
+     * @returns `settled` closed; `waiting` settled or settling, a later check
+     *   finishes it; `no` nothing proves a settlement
+     */
+    protected async settleContractDeal(
+      dealId: string,
+      by: 'sweep' | 'event' | 'close' = 'close',
+      refused?: 'asked' | 'auto',
+    ): Promise<'settled' | 'waiting' | 'no'> {
+      const live = this.getDeal(dealId)
+      if (
+        !live ||
+        live.deal.status !== DCADealStatusEnum.open ||
+        !this.settlesContracts() ||
+        !this.shouldProceed()
+      ) {
+        return 'no'
+      }
+      this.settlingDeals ??= new Set()
+      if (this.settlingDeals.has(dealId)) {
+        return 'waiting'
+      }
+      this.settlingDeals.add(dealId)
+      try {
+        const contract = await this.contractState(
+          live.deal.symbol,
+          by === 'sweep' || refused === 'auto' ? undefined : 60_000,
+          refused !== 'auto',
+        )
+        if (
+          (contract.state === 'live' && by !== 'event') ||
+          (contract.state === 'unknown' && refused)
+        ) {
+          return 'no'
+        }
+        const outcome = await this.settleOnContract(live, contract, by)
+        if (outcome === 'held') {
+          return 'waiting'
+        }
+        // The regular check leaves older settlements alone, so nothing would
+        // come back for this one: let the close go on as it always has.
+        return outcome === 'waiting' &&
+          (contract.state !== 'settled' ||
+            (contract.settledAt ?? Infinity) < SETTLEMENT_CUTOFF_MS)
+          ? 'no'
+          : outcome
+      } finally {
+        this.settlingDeals.delete(dealId)
+      }
+    }
+
+    protected async settleOnContract(
+      live: FullDeal<ExcludeDoc<Deal>>,
+      contract: ContractState,
+      by: 'sweep' | 'event' | 'close',
+    ): Promise<'settled' | 'waiting' | 'held'> {
+      const symbol = live.deal.symbol.symbol
+      const now = Date.now()
+      const settledAt =
+        contract.state === 'settled' ? contract.settledAt : undefined
+      // The venue answers the week before the moment it is asked for.
+      const readTo =
+        settledAt && settledAt + SETTLEMENT_GRACE_MS < now
+          ? settledAt + SETTLEMENT_GRACE_MS
+          : undefined
+      const answer = await Promise.resolve()
+        .then(() => this.exchange?.getAccountFills?.(readTo, symbol))
+        .catch(() => undefined)
+      const fills = answer?.status === StatusEnum.ok ? (answer.data ?? []) : []
+      const claim = await this.claimSettlementFills(live, fills)
+      if (claim === 'unreadable') {
+        return 'waiting'
+      }
+      if (claim) {
+        await this.bookOutsideClose(live, claim, true)
+        return 'settled'
+      }
+      const flat =
+        contract.state === 'settled'
+          ? await holdsNoPosition(
+              () => this.exchange!.futures_getPositions(symbol),
+              symbol,
+            )
+          : undefined
+      if (flat) {
+        // Closed by hand or liquidated before the contract was settled.
+        const outside = venueCloseEvidence(
+          fills.filter((f) => `${f.fillType ?? ''}` !== 'settlement'),
+          {
+            symbol,
+            closeSide: this.isLong ? 'SELL' : 'BUY',
+            sinceMs: +live.deal.createTime || 0,
+            dealQty: this.settledQuantity(live),
+          },
+        )
+        if (outside) {
+          await this.bookOutsideClose(live, outside)
+          return 'settled'
+        }
+      }
+      this.settlementSeen ??= new Map()
+      if (contract.state === 'settled' && !this.settlementSeen.has(symbol)) {
+        this.settlementSeen.set(symbol, now)
+      }
+      const fillsRead = settlementFillsRead(this.data?.exchange, answer)
+      if (contract.state === 'settled' && fillsRead === 'unmarked') {
+        return 'held'
+      }
+      const decision = decideSettlement({
+        covered: false,
+        contract,
+        flat,
+        fillsRead,
+        // A close somebody asked for does not wait out a venue that gives no
+        // settlement time.
+        firstSeenAt:
+          by === 'close' ? 0 : (this.settlementSeen.get(symbol) ?? now),
+        now,
+      })
+      if (decision !== 'unknown') {
+        return 'waiting'
+      }
+      await this.bookOutsideClose(live, undefined, true)
+      return 'settled'
+    }
+
+    /** What a settlement closes of the deal: its own part of the position. */
+    protected settledQuantity(live: FullDeal<ExcludeDoc<Deal>>) {
+      return this.combo
+        ? Math.abs(+(live.deal.size ?? 0))
+        : this.dealOwnBasePosition(live)
+    }
+
+    /**
+     * Spec `501` §3. The settlement fills of the deal's own quantity, claimed
+     * for it. Several deals, of any bot on the account, can share one settled
+     * position, so the claim is taken under a lock per account and contract and
+     * saved on the deal before the lock is released.
+     *
+     * @returns the evidence, `undefined` when the fills do not cover the deal,
+     *   `unreadable` when who else they closed could not be told
+     */
+    protected async claimSettlementFills(
+      live: FullDeal<ExcludeDoc<Deal>>,
+      fills: AccountFill[],
+    ): Promise<VenueCloseEvidence | 'unreadable' | undefined> {
+      const dealId = `${live.deal._id}`
+      const symbol = live.deal.symbol.symbol
+      const exchangeUUID = this.data?.exchangeUUID
+      const own = {
+        symbol,
+        long: this.isLong,
+        sinceMs: +live.deal.createTime || 0,
+        qty: this.settledQuantity(live),
+      }
+      if (!settlementEvidence(fills, own)) {
+        return undefined
+      }
+      const claim = await FundingLock.getInstance().run(
+        `${exchangeUUID}:contractSettle:${symbol}`,
+        async (
+          lease,
+        ): Promise<VenueCloseEvidence | 'unreadable' | undefined> => {
+          const filter = {
+            userId: this.userId,
+            status: { $in: [DCADealStatusEnum.open, DCADealStatusEnum.closed] },
+            exchangeUUID,
+            'symbol.symbol': symbol,
+            strategy: this.isLong ? StrategyEnum.long : StrategyEnum.short,
+            closeTrigger: DCACloseTriggerEnum.settlement,
+            _id: { $ne: dealId },
+          } as any
+          const fields = {
+            size: 1,
+            createTime: 1,
+            closeTime: 1,
+            flags: 1,
+          }
+          const [dca, combo] = await Promise.all([
+            dcaDealsDb.readData(filter, { ...fields, tpHistory: 1 }, {}, true),
+            comboDealsDb.readData(filter, fields, {}, true),
+          ])
+          if (dca.status !== StatusEnum.ok || combo.status !== StatusEnum.ok) {
+            return 'unreadable'
+          }
+          const claims = [
+            ...dca.data.result.map((d) => ({
+              ...d,
+              sold: (d.tpHistory ?? []).reduce((n, t) => n + +t.qty, 0),
+            })),
+            ...combo.data.result.map((d) => ({ ...d, sold: 0 })),
+          ]
+            .filter((d) => !d.flags?.includes(DCADealFlags.profitUnknown))
+            .map((d) => ({
+              sinceMs: +d.createTime || 0,
+              untilMs: +(d.closeTime ?? 0) || Date.now(),
+              qty: Math.abs(Number(d.size)) - d.sold,
+            }))
+          const evidence = settlementEvidence(fills, own, claims)
+          if (!evidence) {
+            return undefined
+          }
+          if (!(await lease.owned())) {
+            return 'unreadable'
+          }
+          const saved = await this.dealsDb.updateData({ _id: dealId }, {
+            $set: {
+              closeTrigger: DCACloseTriggerEnum.settlement,
+              flags: [
+                ...new Set([
+                  ...(live.deal.flags ?? []),
+                  DCADealFlags.closedExternally,
+                ]),
+              ],
+            },
+          } as any)
+          return saved.status === StatusEnum.ok ? evidence : 'unreadable'
+        },
+        this.botId,
+      )
+      if (!claim.acquired) {
+        this.handleWarn(
+          `Deal ${dealId}: settlement fills of ${symbol} not claimed: ${claim.reason}`,
+        )
+        return 'unreadable'
+      }
+      return claim.value
+    }
+
+    /**
+     * Spec `501` §8. Close an open deal at a settlement that has already been
+     * proven elsewhere, for a one-off repair: the same booking as
+     * {@link settleContractDeal}, with no message to the user and no new deal
+     * after it. Refuses when the deal is no longer the one the proof was read
+     * for. Places no order, never throws.
+     *
+     * @param expected the deal's quantity and average entry as the repair read
+     *   them, and the settlement's price and fee for that quantity
+     * @returns `booked`, or `refused: <why>`
+     */
+    @IdMute(mutex, (botId: string, dealId: string) => `${botId}${dealId}`)
+    async bookProvenSettlement(
+      _botId: string,
+      dealId: string,
+      expected: { qty: number; avgPrice: number; price: number; fee?: number },
+    ): Promise<string> {
+      try {
+        if (!this.loadingComplete || !this.data) {
+          return 'refused: bot data not loaded yet'
+        }
+        if (!this.shouldProceed()) {
+          return 'refused: the bot is not running'
+        }
+        const live = this.getDeal(dealId)
+        if (!live || live.deal.status !== DCADealStatusEnum.open) {
+          return 'refused: the deal is not open'
+        }
+        if (!this.settlesContracts()) {
+          return 'refused: not a live futures bot'
+        }
+        if (this.settlingDeals?.has(dealId)) {
+          return 'refused: the deal is being settled'
+        }
+        if (!(expected.price > 0) || !(expected.qty > 0)) {
+          return 'refused: no settlement price or quantity'
+        }
+        const same = (a: number, b: number) =>
+          Math.abs(a - b) <= Math.max(Math.abs(a), Math.abs(b)) * 1e-6
+        if (
+          !same(this.settledQuantity(live), expected.qty) ||
+          !same(+live.deal.avgPrice, expected.avgPrice)
+        ) {
+          return 'refused: the deal changed since it was read'
+        }
+        this.settlingDeals ??= new Set()
+        this.silentCloses ??= new Set()
+        this.settlingDeals.add(dealId)
+        this.silentCloses.add(dealId)
+        try {
+          await this.bookOutsideClose(
+            live,
+            {
+              price: expected.price,
+              qty: expected.qty,
+              fee: expected.fee,
+              fills: 0,
+              liquidation: false,
+            },
+            true,
+          )
+        } finally {
+          this.settlingDeals.delete(dealId)
+          this.silentCloses.delete(dealId)
+        }
+        return 'booked'
+      } catch (e) {
+        return `refused: ${(e as Error)?.message ?? e}`
+      }
+    }
+
+    /** {@link settleContractDeal} for callers outside the deal's close lock. */
+    @IdMute(mutex, (botId: string, dealId: string) => `${botId}${dealId}`)
+    async settleContractDealLocked(
+      _botId: string,
+      dealId: string,
+      by: 'sweep' | 'event',
+    ) {
+      return await this.settleContractDeal(dealId, by)
+    }
+
+    /** Spec `501` §2. The user stream delivered the settlement order. */
+    protected override onVenueSettlement(symbol: string) {
+      if (!this.settlesContracts()) {
+        return
+      }
+      // The fill can reach the trade history a little after the stream. What
+      // these reads miss is left to the regular check.
+      for (const delay of SETTLEMENT_EVENT_READS_MS) {
+        setTimeout(() => {
+          if (this.loadingComplete && this.shouldProceed()) {
+            void this.settleOpenDealsOn(symbol, 'event')
+          }
+        }, delay).unref?.()
+      }
+    }
+
+    protected async settleOpenDealsOn(symbol: string, by: 'sweep' | 'event') {
+      for (const d of this.getOpenDeals(false)) {
+        if (d.deal.symbol.symbol !== symbol) {
+          continue
+        }
+        await this.settleContractDealLocked(
+          this.botId,
+          `${d.deal._id}`,
+          by,
+        ).catch((e: unknown) =>
+          this.handleWarn(
+            `Settlement of deal ${d.deal._id} failed: ${(e as Error)?.message ?? e}`,
+          ),
+        )
+      }
+    }
+
+    /**
+     * Spec `501` §5. Catch a settlement the user stream never delivered. Reads
+     * the account only for a contract the exchange itself calls settled, and
+     * leaves the ones settled before {@link SETTLEMENT_CUTOFF_MS} alone.
+     */
+    async sweepSettledContracts() {
+      if (
+        !this.settlesContracts() ||
+        !this.loadingComplete ||
+        !this.shouldProceed()
+      ) {
+        return
+      }
+      const contracts = new Map(
+        this.getOpenDeals(false).map((d) => [
+          d.deal.symbol.symbol,
+          d.deal.symbol,
+        ]),
+      )
+      for (const [symbol, ref] of contracts) {
+        const contract = await this.contractState(ref)
+        if (
+          contract.state === 'settled' &&
+          (contract.settledAt ?? Infinity) >= SETTLEMENT_CUTOFF_MS
+        ) {
+          await this.settleOpenDealsOn(symbol, 'sweep')
+        }
+      }
+    }
+
+    protected armSettlementSweep() {
+      this.stopSettlementSweep()
+      if (!this.settlesContracts()) {
+        return
+      }
+      const run = () => {
+        void this.sweepSettledContracts().catch((e: unknown) =>
+          this.handleWarn(
+            `Settled contract check failed: ${(e as Error)?.message ?? e}`,
+          ),
+        )
+      }
+      this.settlementSweepTimers = [
+        // Spread out: every bot of a worker starts at once.
+        setTimeout(
+          run,
+          (0.2 + Math.random() * 0.8) * SETTLEMENT_SWEEP_EVERY_MS,
+        ),
+        setInterval(run, SETTLEMENT_SWEEP_EVERY_MS),
+      ]
+      this.settlementSweepTimers.forEach((t) => t.unref?.())
+    }
+
+    protected stopSettlementSweep() {
+      for (const t of this.settlementSweepTimers ?? []) {
+        clearTimeout(t)
+        clearInterval(t)
+      }
+      this.settlementSweepTimers = undefined
+    }
+
+    /**
+     * Spec `501` §6. A close found nothing to close with: the order was not
+     * placed, or the pair is gone. If that is because the exchange settled the
+     * contract, the settlement closes the deal.
+     *
+     * @returns true when the close is over
+     */
+    protected async closedBySettlement(
+      dealId: string,
+      closeTrigger?: DCACloseTriggerEnum,
+      refused = false,
+    ): Promise<boolean> {
+      const symbol = this.getDeal(dealId)?.deal.symbol.symbol
+      const asked =
+        closeTrigger === DCACloseTriggerEnum.manual ||
+        closeTrigger === DCACloseTriggerEnum.api
+      const outcome = await this.settleContractDeal(
+        dealId,
+        'close',
+        refused ? (asked ? 'asked' : 'auto') : undefined,
+      )
+      if (outcome === 'no') {
+        return false
+      }
+      this.endCloseExecution(dealId)
+      if (outcome === 'waiting' && asked) {
+        await this.reportUserRefusal(
+          `${this.data?.exchange} delisted ${symbol} and is settling its positions, so no order can close deal ${dealId}. The deal closes by itself once the settlement is published. If it is still open in an hour, close it again`,
+          symbol,
+        )
+      }
+      return true
+    }
+
     /**
      * Spec `277`. Close a futures deal whose position was closed on the
      * exchange without the bot — by its liquidation engine, by hand, by another
@@ -44218,8 +44760,28 @@ function createDCABotHelper<
       if (!live || live.deal.status !== DCADealStatusEnum.open) {
         return
       }
+      // Spec 501: a contract the exchange settled is not a close by hand.
+      if (!given && (await this.settleContractDeal(dealId)) !== 'no') {
+        return
+      }
       // Spec 298 passes the spot fills it has already read.
-      const evidence = given ?? (await this.venueCloseEvidenceFor(live))
+      return await this.bookOutsideClose(
+        live,
+        given ?? (await this.venueCloseEvidenceFor(live)),
+      )
+    }
+
+    /**
+     * Close `live` at what the venue's fills say, or with its profit marked
+     * unknown when there are none, and tell the user. `settlement`: it was the
+     * exchange settling the contract (spec `501`).
+     */
+    protected async bookOutsideClose(
+      live: FullDeal<ExcludeDoc<Deal>>,
+      evidence: VenueCloseEvidence | undefined,
+      settlement = false,
+    ) {
+      const dealId = `${live.deal._id}`
       const symbol = live.deal.symbol.symbol
       const exchange = `${this.data?.exchange ?? ''}`
       const flags = [
@@ -44230,21 +44792,36 @@ function createDCABotHelper<
         ]),
       ]
       live.deal.flags = flags
-      const closeTrigger = evidence
-        ? evidence.liquidation
-          ? DCACloseTriggerEnum.liquidation
-          : DCACloseTriggerEnum.manual
-        : undefined
+      const closeTrigger = settlement
+        ? DCACloseTriggerEnum.settlement
+        : evidence
+          ? evidence.liquidation
+            ? DCACloseTriggerEnum.liquidation
+            : DCACloseTriggerEnum.manual
+          : undefined
       if (closeTrigger) {
         live.deal.closeTrigger = closeTrigger
       }
       this.saveDeal(live, { flags, ...(closeTrigger ? { closeTrigger } : {}) })
       this.handleLog(
-        evidence
-          ? `Deal ${dealId}: position closed outside the bot; venue fills show ${evidence.qty} closed at ${evidence.price}${evidence.liquidation ? ' by liquidation' : ''} — closing the deal at that price`
-          : `Deal ${dealId}: position closed outside the bot and the venue fills do not account for it — closing the deal, profit unknown`,
+        settlement
+          ? `Deal ${dealId}: ${exchange} settled ${symbol} — closing the deal ${evidence ? `at ${evidence.price} for ${evidence.qty}` : 'with profit unknown'}`
+          : evidence
+            ? `Deal ${dealId}: position closed outside the bot; venue fills show ${evidence.qty} closed at ${evidence.price}${evidence.liquidation ? ' by liquidation' : ''} — closing the deal at that price`
+            : `Deal ${dealId}: position closed outside the bot and the venue fills do not account for it — closing the deal, profit unknown`,
       )
-      if (this.shouldProceed()) {
+      if (this.silentCloses?.has(dealId)) {
+        this.handleLog(`Deal ${dealId}: repair close, the user is not told`)
+      } else if (settlement) {
+        await this.postUserNotice(
+          dealSettledByExchangeMessage({ dealId, symbol, exchange, evidence }),
+          symbol,
+          MessageTypeEnum.warning,
+          'Deal',
+          undefined,
+          dealId,
+        )
+      } else if (this.shouldProceed()) {
         this.botEventDb.createData({
           userId: this.userId,
           botId: this.botId,

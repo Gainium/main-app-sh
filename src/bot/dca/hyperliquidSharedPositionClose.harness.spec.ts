@@ -139,6 +139,11 @@ const buildBot = (venue: Venue) => {
     public liveOrders: any[] = []
     public restoring = false
 
+    /** The contract still trades: a refused close asks (spec 501 §6). */
+    async contractState() {
+      return { state: 'live' }
+    }
+
     data: any = { ...new FakeBase().data, exchange: venue.exchange }
     exchange: any = {
       futures_getPositions: async () => {

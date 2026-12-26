@@ -911,6 +911,8 @@ export class World {
         consume: async () => undefined,
       }
       b.botService = { callBotFunctionFromMeta: async () => undefined }
+      // Spec 501 §6: a refused close asks. The simulated contract trades.
+      b.contractState = async () => ({ state: 'live' })
       return b
     })
     const seen = new Map<any, (r: any) => void>()
