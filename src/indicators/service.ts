@@ -385,6 +385,15 @@ class InternalIndicator {
     volume: '0',
   }
   private closed = false
+  /**
+   * The exchange removed the pair (spec 499). Its last candle is then no longer
+   * served in place of a missing one: that value would be made up.
+   */
+  private pairMissing = false
+  /** Only a candle that opened at or after this time shows the pair is back. */
+  private resumeFrom: number | null = null
+  /** The o/h/l/c/v below are a carried candle, not one from the exchange. */
+  private candleIsSynthetic = false
   private allowedToProcessPriceUpdate = false
   /**
    * Boot id of the price connector this indicator last armed its candle
@@ -408,6 +417,7 @@ class InternalIndicator {
     symbol: _symbol,
     exchange: _exchange,
     symbolCode,
+    pairMissingSince,
   }: IndicatorCreationConfig) {
     this.indicatorName =
       indicatorConfig.type === IndicatorEnum.ma
@@ -441,6 +451,9 @@ class InternalIndicator {
     this.exchange = _exchange
     this.test = !!test
     this.limitMultiplier = limitMultiplier ?? 0
+    if (pairMissingSince) {
+      this.setPairMissing(pairMissingSince)
+    }
     this.id = getId(
       indicatorConfig,
       this.exchange,
@@ -585,6 +598,13 @@ class InternalIndicator {
     this.handleDebug(`Unsubscribe ${id}. Left - ${this.subscribers.length}`)
     return this.subscribers.length
   }
+  /** `since`: when the pair was found missing; null: it is listed again. */
+  public setPairMissing(since: number | null) {
+    this.pairMissing = since !== null
+    if (since !== null) {
+      this.resumeFrom = since
+    }
+  }
 
   @IdMute(mutex, (id: string) => id)
   private async checkCandle(_id: string, _start: number) {
@@ -711,6 +731,21 @@ class InternalIndicator {
     }
     const { open: o, close: c, high: h, low: l, volume: v } = msg
     const start = +msg.start
+    if (
+      !synthetic &&
+      this.resumeFrom !== null &&
+      start >= this.resumeFrom &&
+      [o, c, h, l].every((p) => +p > 0)
+    ) {
+      this.pairMissing = false
+      this.resumeFrom = null
+      // Resume at this candle. Otherwise a stream that closes a candle on the
+      // next one's first tick would publish the carried or outdated candle.
+      if (this.candleIsSynthetic || start > this.start + this.period) {
+        this.start = start
+      }
+    }
+    this.candleIsSynthetic = synthetic
     this.lastCandleTime = start
     this.lastCandleTimestamp = +new Date()
     const old = {
@@ -804,7 +839,7 @@ class InternalIndicator {
             )
           }
         }
-      } else {
+      } else if (!synthetic || !this.pairMissing) {
         this.updateValue(
           { o: old.o, h: old.h, l: old.l, c: old.c, v: old.v },
           this.start,
@@ -1087,18 +1122,20 @@ class InternalIndicator {
               `${this.indicatorName}@${this.symbol}@${this.exchange}@${this.interval} | filled with last candle `,
               new Date(time),
             )
-            this.updateValue(
-              {
-                o: lastCandle.close,
-                h: lastCandle.close,
-                l: lastCandle.close,
-                c: lastCandle.close,
-                v: 0,
-              },
-              time,
-              is1d ? false : time + this.period * 2 > limit + this.period,
-              filter1d,
-            )
+            if (!this.pairMissing) {
+              this.updateValue(
+                {
+                  o: lastCandle.close,
+                  h: lastCandle.close,
+                  l: lastCandle.close,
+                  c: lastCandle.close,
+                  v: 0,
+                },
+                time,
+                is1d ? false : time + this.period * 2 > limit + this.period,
+                filter1d,
+              )
+            }
             lastTime = time
             time += this.period
             fillCount++

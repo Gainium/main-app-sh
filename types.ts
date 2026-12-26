@@ -7100,6 +7100,8 @@ export type IndicatorCreationConfig = {
   test?: boolean
   limitMultiplier?: number
   load1d?: boolean
+  /** When the pair was found missing from `pairs`; unset for a listed pair. */
+  pairMissingSince?: number
 }
 
 export type SubscribeInternalIndicatorReponse = {
@@ -7170,6 +7172,14 @@ export type IndicatorServiceParentMessageRemoveCallback = {
   response: string
 }
 
+export type IndicatorServiceParentMessageSetPairMissing = {
+  event: 'setPairMissing'
+  /** When the pair was found missing, or null when it is listed again */
+  payload: [number | null]
+  id: string
+  response: string
+}
+
 export type IndicatorState = {
   id: string
   type: IndicatorEnum
@@ -7229,6 +7239,7 @@ export type IndicatorServiceParentMessage =
   | IndicatorServiceParentMessageSubscribeIndicator
   | IndicatorServiceParentMessageUnsubscribeIndicator
   | IndicatorServiceParentMessageRemoveCallback
+  | IndicatorServiceParentMessageSetPairMissing
   | IndicatorServiceParentMessageDeleteIndicator
   | IndicatorServiceParentMessageGetState
   | IndicatorUpdateLogLevelIndicator
@@ -7237,6 +7248,7 @@ export type IndicatorServiceParentMessageMethods =
   | IndicatorServiceParentMessageSubscribeIndicator
   | IndicatorServiceParentMessageUnsubscribeIndicator
   | IndicatorServiceParentMessageRemoveCallback
+  | IndicatorServiceParentMessageSetPairMissing
   | IndicatorServiceParentMessageGetState
 
 export interface MigrationSchema extends SchemaI {

@@ -99,6 +99,7 @@ parentPort?.on('message', (data: IndicatorServiceParentMessage) => {
     data.event === 'removeCallback' ||
     data.event === 'subscribe' ||
     data.event === 'unsubscribe' ||
+    data.event === 'setPairMissing' ||
     data.event === 'getState'
   ) {
     IndicatorOperations.getInstance().methodIndicator(data)

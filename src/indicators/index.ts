@@ -17,6 +17,7 @@ import type {
   IdicatorServiceChildMessageUnsubscribeIndicator,
   IndicatorServiceParentMessageUnsubscribeIndicator,
   IndicatorServiceParentMessageRemoveCallback,
+  IndicatorServiceParentMessageSetPairMissing,
   IndicatorServiceChildMessageDeleteIndicator,
   IndicatorServiceParentMessageDeleteIndicator,
   IndicatorServiceParentMessageGetState,
@@ -383,52 +384,75 @@ class InternalIndicatorsFactory {
   }
 
   /**
-   * A pair vanished from the exchange: the `updateExchangeInfo` cron pruned it
-   * from `pairs` and published `deletePairs` on the `updateexchangeInfo` Redis
-   * channel (`core/src/utils/cron/exchange.ts`). That signal used to be consumed
-   * only by bot workers, so nothing tore down the indicator Services already
-   * running for the pair — they outlived it. Their self-rescheduling
-   * `checkCandle` kept probing a dead symbol forever, and the "serve last
-   * candle" fallback kept publishing FABRICATED flat values (volume 0 → VO -100,
-   * frozen ADX) to live subscribers as if they were real indicator output.
-   * Seen with ESUSDT@bitget and AERGOUSDT@binanceUsdm. Close them explicitly.
+   * The pair sync removed pairs from `pairs` on this exchange: tell every
+   * indicator service whether its pair still has a row (spec 499). A service
+   * without one stops serving its last candle, whose flat values are made up,
+   * but stays open with its subscribers: one incomplete exchange answer removes
+   * live pairs until the next sync restores them.
+   *
+   * Reads the collection, not the message: the rows are deleted before the
+   * message goes out, and a pair can keep a row from another source.
+   * Returns how many services were newly flagged.
    */
-  public async closeDeletedPairs(exchange: ExchangeEnum, pairs: string[]) {
-    if (!isMainThread || !pairs.length) {
+  @IdMute(mutex, () => 'checkPair')
+  public async flagMissingPairs(exchange: ExchangeEnum) {
+    if (!isMainThread) {
       return 0
     }
-    const dead = new Set(pairs)
-    // Snapshot the ids first — deleteIndicator mutates this.indicators.
-    const ids = [...this.indicators.values()]
-      .filter(
-        (i) =>
-          i.config.exchange === exchange &&
-          (dead.has(i.config.symbol) ||
-            (!!i.config.symbolCode && dead.has(i.config.symbolCode))),
+    const pairs = await pairDb.readData({ exchange }, {}, {}, true)
+    if (pairs.status === StatusEnum.notok) {
+      logger.error(
+        `${this.loggerPrefix} Error reading pairs in db: ${pairs.reason}`,
       )
-      .map((i) => i.id)
-    // Drop the pair from the local cache too, so checkPair rejects any new
-    // subscription for it without waiting on the 10min expiry. Keep pairsSize in
-    // step or checkPair would treat the shrink as "stale" and reload from db.
-    for (const pair of dead) {
-      this.pairs.delete(`${pair}-${exchange}`)
+      return 0
     }
-    this.pairsSize = this.pairs.size
-    for (const id of ids) {
-      try {
-        await this.deleteIndicator(id)
-      } catch (e) {
-        logger.error(
-          `${this.loggerPrefix} Failed to close indicator ${id} for delisted pair: ${e}`,
-        )
+    const listed = new Set((pairs.data?.result ?? []).map((p) => p.pair))
+    if (!listed.size) {
+      return 0
+    }
+    // Drop the pairs from the cache too, so checkPair refuses a new
+    // subscription at once. Keep pairsSize in step, or checkPair would reload;
+    // but only if it was in step, or an expired cache would pass as complete.
+    const cacheInStep = this.pairsSize === this.pairs.size
+    const now = +new Date()
+    let flagged = 0
+    for (const { id, config } of [...this.indicators.values()]) {
+      if (config.exchange !== exchange) {
+        continue
       }
+      if (listed.has(config.symbol)) {
+        this.setPairMissing(id, null)
+        continue
+      }
+      this.pairs.delete(`${config.symbol}-${exchange}`)
+      if (!config.pairMissingSince) {
+        flagged++
+      }
+      this.setPairMissing(id, now)
     }
-    if (ids.length) {
-      logger.info(
-        `${this.loggerPrefix} Closed ${ids.length} indicator service(s) for ${dead.size} delisted pair(s) on ${exchange}`,
-      )
+    if (cacheInStep) {
+      this.pairsSize = this.pairs.size
     }
-    return ids.length
+    return flagged
+  }
+
+  /** Kept in the config too, so a service rebuilt after a crash has it. */
+  private setPairMissing(id: string, since: number | null) {
+    const indicator = this.indicators.get(id)
+    if (!indicator || (since === null && !indicator.config.pairMissingSince)) {
+      return
+    }
+    indicator.config = {
+      ...indicator.config,
+      pairMissingSince: since ?? undefined,
+    }
+    const payload: IndicatorServiceParentMessageSetPairMissing = {
+      event: 'setPairMissing',
+      payload: [since],
+      id,
+      response: '',
+    }
+    this.getWorkerById(indicator.workerId)?.postMessage(payload)
   }
 
   private async subscribeIndicator(idi: string, id?: string, load1d?: boolean) {
@@ -636,6 +660,11 @@ class InternalIndicatorsFactory {
           })
         }
         this.pairsSize = this.pairs.size
+        for (const { id, config } of [...this.indicators.values()]) {
+          if (this.pairs.has(`${config.symbol}-${config.exchange}`)) {
+            this.setPairMissing(id, null)
+          }
+        }
       }
     }
     return !!this.pairs.get(`${pair}-${exchange}`)
