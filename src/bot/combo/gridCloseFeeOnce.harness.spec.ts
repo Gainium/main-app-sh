@@ -367,3 +367,62 @@ describe('combo cancel books each grid fee once (spec 496)', function () {
     expect(deal.deal.profit.total).to.be.closeTo(7.660236, 1e-9)
   })
 })
+
+/** Spec `497`: the same rule for a deal closed on the venue at a price. */
+describe('combo closed on the venue books the whole deal once (spec 497)', function () {
+  this.timeout(30_000)
+
+  before(function () {
+    this.timeout(240_000)
+    const req = createRequire(__filename)
+    Dca ??= req('../dcaHelper').default(FakeBase as any)
+    Combo ??= req('../comboHelper').default(Dca)
+  })
+
+  const CLOSE_FEE = 0.4
+  const QTY = 0.5
+  const QUOTE_LEFT = 3700
+  const LIQ = 780
+
+  it('§1.1/§1.2/§1.3 quote profit: grid profit reaches the bot, every fee is taken once', async () => {
+    const { bot, deal, booked } = build(Combo, {
+      combo: true,
+      preTotal: 2 - GRID_FEE,
+      fills: [
+        { typeOrder: 'dealStart', fee: ENTRY_FEE },
+        { typeOrder: 'dealGrid', fee: GRID_FEE },
+      ],
+      rows: [{ side: 'SELL', feeQuote: GRID_FEE, priceSell: PRICE }],
+    })
+    deal.deal.currentBalances = { base: QTY, quote: QUOTE_LEFT }
+    const gross = QUOTE_LEFT + QTY * LIQ - 4108.5267
+    await bot.closeDeal(bot.botId, DEAL_ID, undefined, LIQ, CLOSE_FEE)
+    const expected = gross - ENTRY_FEE - GRID_FEE - CLOSE_FEE
+    expect(deal.deal.profit.total).to.be.closeTo(expected, 1e-9)
+    expect(deal.deal.profit.totalUsd).to.be.closeTo(expected, 1e-9)
+    expect(bot.data.profit.total).to.be.closeTo(expected, 1e-9)
+    expect(bot.data.profit.totalUsd).to.be.closeTo(expected, 1e-9)
+    expect(booked).to.have.length(1)
+    expect(booked[0]).to.be.closeTo(expected, 1e-9)
+  })
+
+  it('§1.1/§1.2 coin profit: grid profit is counted once', async () => {
+    const { bot, deal, booked } = build(Combo, {
+      combo: true,
+      baseProfit: true,
+      preTotal: 0.01,
+      fills: [
+        { typeOrder: 'dealStart', fee: 0.002 },
+        { typeOrder: 'dealGrid', fee: 0.001 },
+      ],
+      rows: [{ side: 'SELL', feeBase: 0.001, feeQuote: 0, priceSell: PRICE }],
+    })
+    deal.deal.currentBalances = { base: QTY, quote: QUOTE_LEFT }
+    const gross = (QUOTE_LEFT + QTY * LIQ - 4108.5267) / LIQ
+    await bot.closeDeal(bot.botId, DEAL_ID, undefined, LIQ, CLOSE_FEE)
+    const expected = gross - 0.003 - CLOSE_FEE / LIQ
+    expect(deal.deal.profit.total).to.be.closeTo(expected, 1e-9)
+    expect(bot.data.profit.total).to.be.closeTo(expected, 1e-9)
+    expect(booked[0]).to.be.closeTo(deal.deal.profit.totalUsd, 1e-9)
+  })
+})

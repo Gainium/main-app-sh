@@ -7114,18 +7114,19 @@ function createDCABotHelper<
           }
           findDeal.deal.updateTime = +new Date()
 
+          // Spec `497`. The balances hold every fill, so this is the whole
+          // deal's result, exits already booked on the deal included. The bot
+          // and the profit history have seen none of it yet: all three get
+          // the same amount.
           const pureQuote =
             findDeal.deal.currentBalances.quote -
-            (findDeal.deal.initialBalances.quote +
-              (findDeal.deal.profit.pureQuote ?? 0))
+            findDeal.deal.initialBalances.quote
           const pureBase =
             findDeal.deal.currentBalances.base -
-            (findDeal.deal.initialBalances.base +
-              (findDeal.deal.profit.pureBase ?? 0))
+            findDeal.deal.initialBalances.base
           const total = !profitBase
             ? findDeal.deal.currentBalances.quote -
-              (findDeal.deal.initialBalances.quote +
-                findDeal.deal.profit.total) +
+              findDeal.deal.initialBalances.quote +
               (findDeal.deal.currentBalances.base -
                 findDeal.deal.initialBalances.base) *
                 findDeal.deal.lastPrice
@@ -7143,14 +7144,18 @@ function createDCABotHelper<
           }
           const net = total - (commDeal ?? 0)
           const rate = await this.getUsdRate(findDeal.deal.symbol.symbol)
+          // Exits already booked keep the USD rate they were booked at.
           const totalUsd =
-            net * (!profitBase ? 1 : findDeal.deal.lastPrice) * rate
+            findDeal.deal.profit.totalUsd +
+            (net - findDeal.deal.profit.total) *
+              (!profitBase ? 1 : findDeal.deal.lastPrice) *
+              rate
           findDeal.deal.profit = {
             ...findDeal.deal.profit,
-            pureBase: (findDeal.deal.profit.pureBase ?? 0) + pureBase,
-            pureQuote: (findDeal.deal.profit.pureQuote ?? 0) + pureQuote,
-            total: findDeal.deal.profit.total + net,
-            totalUsd: findDeal.deal.profit.totalUsd + totalUsd,
+            pureBase,
+            pureQuote,
+            total: net,
+            totalUsd,
           }
           this.data.profit = {
             freeTotal: 0,
@@ -7163,7 +7168,13 @@ function createDCABotHelper<
           this.saveProfitToDb(
             totalUsd,
             findDeal.deal.closeTime ?? +new Date(),
-            fiatPartFromUsd(findDeal.deal.symbol.quoteAsset, totalUsd, rate),
+            !profitBase
+              ? { asset: findDeal.deal.symbol.quoteAsset, amount: net }
+              : fiatPartFromUsd(
+                  findDeal.deal.symbol.quoteAsset,
+                  totalUsd,
+                  rate,
+                ),
           )
           this.saveDeal(findDeal, {
             profit: findDeal.deal.profit,

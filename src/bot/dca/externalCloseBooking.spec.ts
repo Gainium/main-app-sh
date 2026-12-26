@@ -125,8 +125,10 @@ describe('spec 277 §1.1 — closeDeal books an outside close from the venue fil
     )
     // A loss of several USDT, not a few cents.
     expect(deal.deal.profit.total).to.be.lessThan(-6)
+    // Spec `497` §1.2: the bot gets the whole deal, what the earlier exits
+    // booked on it (-0.0015) included.
     expect(bot.data.profit.total).to.be.closeTo(
-      priced - ENTRY_FEES - EXIT_FEE,
+      -0.0015 + priced - ENTRY_FEES - EXIT_FEE,
       1e-9,
     )
     expect(bot.saved.at(-1).commission).to.be.closeTo(ENTRY_FEES + EXIT_FEE, 1e-12)
