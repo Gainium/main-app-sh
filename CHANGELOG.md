@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.159.61] - 2026-12-26
+
+### Fixed
+
+- When an exchange stops trading a pair, bots with an open deal on it now say so, instead of promising that the held take profit will be placed later or saying nothing
+
 ## [1.159.60] - 2026-12-26
 
 ### Fixed
