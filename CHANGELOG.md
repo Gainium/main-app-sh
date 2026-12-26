@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.159.60] - 2026-12-26
+
+### Fixed
+
+- A deal liquidated or closed on the exchange after partial exits or grid profit now adds its whole result to the bot total and the profit history, and coin-profit deals no longer count the earlier exits twice
+
 ## [1.159.59] - 2026-12-26
 
 ### Fixed
