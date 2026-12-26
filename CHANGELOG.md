@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.159.62] - 2026-12-26
+
+### Fixed
+
+- Indicators no longer repeat the last candle as new values for a pair the exchange removed, and resume by themselves if the pair comes back
+
 ## [1.159.61] - 2026-12-26
 
 ### Fixed
