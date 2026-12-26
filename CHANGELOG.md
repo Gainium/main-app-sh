@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.159.57] - 2026-12-26
+
+### Fixed
+
+- Adding or reducing DCA deal funds by a percentage now uses the coins the deal holds, also after an earlier partial exit, so a 100% reduce closes the deal
+
 ## [1.159.56] - 2026-12-25
 
 ### Fixed
