@@ -9,7 +9,8 @@ process.env.NODE_ENV = 'testing'
  * only take the fees not netted yet.
  *
  * Drives the REAL `closeDeal` of the combo helper (and of the DCA helper for
- * the control); only I/O is stubbed. Numbers: an okxLinear long combo deal
+ * the control); only I/O is stubbed. Spec `496` adds the same rule for a cancel
+ * and drives the real `closeDealById`. Numbers: an okxLinear long combo deal
  * checked against venue fills — gross 7.917, entry fee 0.119082, grid fees
  * 0.068841. Fixture ids are synthetic — this file is public.
  *
@@ -19,6 +20,7 @@ import { describe, it, before } from 'mocha'
 import { expect } from 'chai'
 import { createRequire } from 'module'
 import {
+  CloseDCATypeEnum,
   DCADealFlags,
   DCADealStatusEnum,
   ExchangeEnum,
@@ -72,6 +74,8 @@ const build = (
     rows?: Record<string, unknown>[]
     readFails?: boolean
     flags?: string[]
+    baseProfit?: boolean
+    usdRate?: number
   },
 ) => {
   const deal: any = {
@@ -92,9 +96,11 @@ const build = (
       lastPrice: PRICE,
       avgPrice: 0,
       size: 0,
+      levels: { complete: 1, all: 5 },
     },
   }
   const reads: unknown[] = []
+  const booked: number[] = []
   class TestBot extends Helper {
     getDeal() {
       return deal
@@ -104,15 +110,23 @@ const build = (
     }
     async finishDealFunding() {}
     async profitBase() {
-      return false
+      return !!opts.baseProfit
     }
     async getUsdRate() {
-      return 1
+      return opts.usdRate ?? 1
     }
     async getCommDeal(_d: any, rows: Fill[] = opts.fills) {
       return rows.reduce((a, o) => a + o.fee, 0)
     }
-    saveProfitToDb() {}
+    saveProfitToDb(usd: number) {
+      booked.push(usd)
+    }
+    async getAggregatedSettings() {
+      return {}
+    }
+    async processDealCloseHoldingLock() {
+      return false
+    }
     saveDeal() {}
     updateData() {}
     emit() {}
@@ -147,7 +161,7 @@ const build = (
           }
     },
   }
-  return { bot, deal, reads }
+  return { bot, deal, reads, booked }
 }
 
 describe('combo close without TP books each grid fee once (spec 352)', function () {
@@ -273,5 +287,83 @@ describe('combo close without TP books each grid fee once (spec 352)', function 
         ),
       ).to.be.closeTo(0.08 / 800 + 0.0002, 1e-12)
     })
+  })
+})
+
+describe('combo cancel books each grid fee once (spec 496)', function () {
+  this.timeout(30_000)
+
+  before(function () {
+    this.timeout(240_000)
+    const req = createRequire(__filename)
+    Dca ??= req('../dcaHelper').default(FakeBase as any)
+    Combo ??= req('../comboHelper').default(Dca)
+  })
+
+  const fills = [
+    { typeOrder: 'dealStart', fee: ENTRY_FEE },
+    { typeOrder: 'dealGrid', fee: GRID_FEE },
+  ]
+  const rows = [{ side: 'SELL', feeQuote: GRID_FEE, priceSell: PRICE }]
+  const cancel = (bot: any) =>
+    bot.closeDealById(bot.botId, DEAL_ID, CloseDCATypeEnum.cancel, false)
+
+  it('§1.1/§1.2/§1.3 deal, bot and profit history are gross minus every fee once', async () => {
+    const { bot, deal, booked } = build(Combo, {
+      combo: true,
+      preTotal: GROSS - GRID_FEE,
+      fills,
+      rows,
+    })
+    await cancel(bot)
+    expect(deal.deal.status).to.equal(DCADealStatusEnum.canceled)
+    expect(deal.deal.profit.total).to.be.closeTo(7.729077, 1e-9)
+    expect(deal.deal.profit.totalUsd).to.be.closeTo(7.729077, 1e-9)
+    // The bot and the history are credited here, with the deal's whole profit.
+    expect(bot.data.profit.total).to.be.closeTo(7.729077, 1e-9)
+    expect(bot.data.profit.totalUsd).to.be.closeTo(7.729077, 1e-9)
+    expect(booked).to.have.length(1)
+    expect(booked[0]).to.be.closeTo(7.729077, 1e-9)
+    expect(deal.deal.commission).to.be.closeTo(ENTRY_FEE + GRID_FEE, 1e-9)
+  })
+
+  it('§1.1 base profit: the fee still owed is priced in USD at the last price', async () => {
+    const { bot, deal, booked } = build(Combo, {
+      combo: true,
+      baseProfit: true,
+      usdRate: 2,
+      preTotal: 1,
+      fills: [
+        { typeOrder: 'dealStart', fee: 0.002 },
+        { typeOrder: 'dealGrid', fee: 0.001 },
+      ],
+      rows: [{ side: 'SELL', feeBase: 0.001, feeQuote: 0, priceSell: PRICE }],
+    })
+    await cancel(bot)
+    expect(deal.deal.profit.total).to.be.closeTo(1 - 0.002, 1e-12)
+    expect(booked[0]).to.be.closeTo(1 - 0.002 * PRICE * 2, 1e-9)
+  })
+
+  it('§1.4 a grid fill with no booked transaction still has its fee taken once', async () => {
+    const UNBOOKED = 0.01
+    const { bot, deal } = build(Combo, {
+      combo: true,
+      preTotal: GROSS - GRID_FEE,
+      fills: [...fills, { typeOrder: 'dealGrid', fee: UNBOOKED }],
+      rows,
+    })
+    await cancel(bot)
+    expect(deal.deal.profit.total).to.be.closeTo(7.729077 - UNBOOKED, 1e-9)
+  })
+
+  it('§1.5 transactions unreadable: every fee is taken, never more profit than proven', async () => {
+    const { bot, deal } = build(Combo, {
+      combo: true,
+      preTotal: GROSS - GRID_FEE,
+      readFails: true,
+      fills,
+    })
+    await cancel(bot)
+    expect(deal.deal.profit.total).to.be.closeTo(7.660236, 1e-9)
   })
 })

@@ -12667,8 +12667,9 @@ function createDCABotHelper<
           const profitBase = await this.profitBase(findDeal.deal)
           const rate = await this.getUsdRate(findDeal.deal.symbol.symbol)
           // A deal that carried no profit before books only its sold part's
-          // fee. One that did pays every fee, less those its partial exits
-          // already took from the profit (spec 495; combo is left as it was).
+          // fee. One that did pays every fee, less those already taken from
+          // the profit: by its partial exits (spec 495) or, on a combo deal,
+          // by its grid fills (spec 496).
           const commDeal =
             !carried && tpBooking
               ? tpBooking.fee
@@ -12677,7 +12678,7 @@ function createDCABotHelper<
                   this.combo ? undefined : this.executedRows(findDeal.deal),
                 )
           const newFees =
-            this.combo || (!carried && tpBooking)
+            !carried && tpBooking
               ? commDeal
               : commDeal - (await this.getFeeNettedIntoProfit(findDeal.deal))
           const commUsd =
