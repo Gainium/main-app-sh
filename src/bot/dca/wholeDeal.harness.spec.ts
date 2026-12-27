@@ -843,6 +843,69 @@ describe('DCA whole deals: faults found', () => {
         ],
       },
     ],
+    // Spec 502 §1.1: added funds and a DCA order filled together, the process
+    // stopped once the take profit for both was placed. After the start one of
+    // the same size and another price was sent beside it.
+    ...[false, true].map((hedge): [string, DealCase, boolean] => [
+      `a take profit is replaced by one of the same size at another price after a restart (${hedge ? 'hedge' : 'futures'})`,
+      {
+        ...plain,
+        market: {
+          tickDecimals: 2,
+          step: 0.001,
+          minQty: 0.001,
+          minNotional: 0,
+          price: 8.87,
+        },
+        futures: true,
+        count: 2,
+        events: [
+          { do: 'entry', share: 1 },
+          { do: 'venueCancel', which: 'close' },
+          { do: 'add', share: 1, limit: 2 },
+          { do: 'drift', perc: -1.88 },
+          {
+            do: 'restart',
+            after: 28,
+            move: 'entry',
+            share: 1,
+            down: 47,
+            redis: true,
+          },
+        ],
+      },
+      hedge,
+    ]),
+    // Spec 482 §1.1: the last DCA fill was counted twice, so the final close
+    // left the deal open.
+    [
+      'a deal closes in full when a DCA order filled just before a restart (hedge)',
+      {
+        ...plain,
+        futures: true,
+        events: [
+          {
+            do: 'restart',
+            after: 42,
+            move: 'profit',
+            share: 0.3,
+            down: 105,
+            redis: false,
+          },
+          { do: 'entry', share: 0.3 },
+          { do: 'entry', share: 1 },
+          {
+            do: 'restart',
+            after: 500,
+            move: 'entry',
+            share: 1,
+            down: 41,
+            redis: true,
+          },
+        ],
+      },
+      true,
+    ],
   ]
   for (const [name, c, hedge] of pinned) {
     it(name, async function () {

@@ -28713,13 +28713,23 @@ function createDCABotHelper<
                   `Deal TP ${tp[0].clientOrderId} was sized to the free balance (${restingTpQty} of ${tp[0].acBefore}); the balance now funds ${room}. Re-size it`,
                 )
               }
+              // Spec `502`. The check above found no order of this price and
+              // size, so one of the same size rests at another price: the
+              // plan before a restart priced it. The diff does not list it, and
+              // both would close the whole deal.
+              const samePositionTp =
+                this.botType === BotType.dca &&
+                restingTpQty === order.qty &&
+                !tp[0]?.tpSlTarget &&
+                !order.tpSlTarget &&
+                !order.sl
               if (
                 tp.length > 0 &&
-                restingTpQty < order.qty &&
+                (restingTpQty < order.qty || samePositionTp) &&
                 !settings.useMultiTp
               ) {
                 this.handleLog(
-                  `Deal already has a TP order with lower qty. Wait until cancel the order ${tp[0].clientOrderId}`,
+                  `Deal already has a TP order with ${samePositionTp ? 'the same qty at another price' : 'lower qty'}. Wait until cancel the order ${tp[0].clientOrderId}`,
                 )
                 // The fills on a TP we are cancelling in order to RE-SIZE it
                 // are a partial take profit, not a close: `tpHistory` already
