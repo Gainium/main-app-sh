@@ -202,6 +202,28 @@ describe('verifyFailureMessage', () => {
         true,
       )
     })
+    it('a key refused by Kraken Futures is told Futures needs its own key', () => {
+      for (const provider of [ExchangeEnum.krakenUsdm, ExchangeEnum.kraken]) {
+        const full = buildVerifyFailureReason({
+          provider,
+          tradeType: TradeTypeEnum.futures,
+          reason: 'authenticationError',
+        })
+        expect(full).to.include('Kraken did not accept this key and secret')
+        expect(full).to.include('Kraken Futures needs its own API key')
+        expect(full).to.include('Kraken replied: "authenticationError"')
+      }
+    })
+    it('a key refused by Kraken spot is not told about Futures', () => {
+      const full = buildVerifyFailureReason({
+        provider: ExchangeEnum.kraken,
+        tradeType: TradeTypeEnum.spot,
+        reason: 'EAPI:Invalid key',
+      })
+      expect(full).to.include('Kraken did not accept this key and secret')
+      expect(full).not.to.include('Kraken Futures')
+      expect(full).to.include('Kraken replied: "EAPI:Invalid key"')
+    })
     it('the same text on another venue is not claimed by the Kraken rule', () => {
       expect(
         interpretVerifyFailure({

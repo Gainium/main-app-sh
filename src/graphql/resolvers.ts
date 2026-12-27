@@ -124,6 +124,7 @@ import {
 import { getExchangeTradeType } from '../exchange/helpers'
 import {
   buildVerifyFailureReason,
+  combinedKeyRefusal,
   isOkxOriginSuspect,
 } from '../exchange/verifyFailureMessage'
 import {
@@ -7158,6 +7159,14 @@ const resolvers = <
         const user = await findUser(token)
         if (user.status === StatusEnum.notok) {
           return user
+        }
+        const combinedRefusal = combinedKeyRefusal(provider, tradeType)
+        if (combinedRefusal) {
+          return {
+            status: StatusEnum.notok,
+            reason: combinedRefusal,
+            data: null,
+          }
         }
         const tradeTypesToUse =
           tradeType === TradeTypeEnum.all

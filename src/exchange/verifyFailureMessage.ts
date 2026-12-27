@@ -350,19 +350,17 @@ export const interpretVerifyFailure = (
   }
 
   if (provider.startsWith('kraken')) {
+    const futuresHint =
+      ctx.provider === ExchangeEnum.krakenUsdm ||
+      ctx.provider === ExchangeEnum.krakenCoinm ||
+      ctx.tradeType === TradeTypeEnum.futures
+        ? ' Kraken Futures needs its own API key, created in the Kraken Futures API settings — a Kraken spot key will not work here.'
+        : ''
     if (isKrakenLocalSigningFailure(ctx.provider, said)) {
-      const futures =
-        ctx.provider === ExchangeEnum.krakenUsdm ||
-        ctx.provider === ExchangeEnum.krakenCoinm ||
-        ctx.tradeType === TradeTypeEnum.futures
-      return `This API secret is not in Kraken's format, so the request could not be signed and never reached Kraken. It is most likely truncated, or the key and secret were pasted into each other's fields. Copy the secret again in full from Kraken and try again.${
-        futures
-          ? ' Kraken Futures needs its own API key, created in the Kraken Futures API settings — a Kraken spot key will not work here.'
-          : ''
-      }`
+      return `This API secret is not in Kraken's format, so the request could not be signed and never reached Kraken. It is most likely truncated, or the key and secret were pasted into each other's fields. Copy the secret again in full from Kraken and try again.${futuresHint}`
     }
     if (matches(said, /eapi:invalid key|authenticationerror/i)) {
-      return 'Kraken did not accept this key and secret. Check that both were copied in full — a Kraken secret is long and easy to truncate — and that the key has not been deleted.'
+      return `Kraken did not accept this key and secret. Check that both were copied in full — a Kraken secret is long and easy to truncate — and that the key has not been deleted.${futuresHint}`
     }
     if (matches(said, /egeneral:permission denied/i)) {
       return 'The key reached Kraken but is missing a permission Gainium needs. Edit the key on Kraken and enable the query and trade permissions for the account you are connecting.'
@@ -409,6 +407,20 @@ export const interpretVerifyFailure = (
 
   return undefined
 }
+
+/**
+ * Why a new connection is refused before its key is verified, or undefined.
+ *
+ * Kraken issues separate API keys for spot and futures, so one live key can
+ * never pass both checks. Paper Kraken needs no key and is not affected.
+ */
+export const combinedKeyRefusal = (
+  provider: ExchangeEnum,
+  tradeType: TradeTypeEnum,
+): string | undefined =>
+  provider === ExchangeEnum.kraken && tradeType === TradeTypeEnum.all
+    ? 'Kraken uses separate API keys for spot and futures, so one key cannot connect both. Add them as two separate connections: Kraken SPOT with your Kraken spot key, and Kraken USDⓈ-M Futures with a key created in the Kraken Futures API settings.'
+    : undefined
 
 /** Display name for the venue, for the "<X> replied:" line. */
 const venueLabel = (provider: ExchangeEnum): string => {
