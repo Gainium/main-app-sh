@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.160.2] - 2026-12-27
+
+### Fixed
+
+- Adding a live Kraken account as spot and futures together is now refused up front with a clear reason: Kraken uses separate API keys for each, so add them as two connections.
+- When Kraken refuses a futures key, the message now says that Kraken Futures needs its own API key.
+
 ## [1.160.1] - 2026-12-26
 
 ### Fixed
