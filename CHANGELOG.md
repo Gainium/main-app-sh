@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.160.8] - 2026-12-28
+
+### Fixed
+
+- DCA levels sent as market orders are sized for the exchange's minimum order value at the current price, so a level the market has already passed is no longer refused as too small.
+- A DCA level the exchange refused can be executed by hand from the deal.
+
 ## [1.160.7] - 2026-12-28
 
 ### Fixed
