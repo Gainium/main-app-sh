@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.160.12] - 2026-12-28
+
+### Fixed
+
+- A close the exchange keeps refusing is now really offered again every 6 hours: moving its price into the exchange's allowed range no longer counts as a second attempt, and the next attempt no longer waits for a restart
+
 ## [1.160.11] - 2026-12-28
 
 ### Fixed
