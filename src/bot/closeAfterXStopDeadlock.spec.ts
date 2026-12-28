@@ -152,6 +152,10 @@ describe('spec 202 — close-after-X auto-stop inside a deal close', () => {
       countData: async () => ({ status: StatusEnum.ok, data: { result: 5 } }),
       readData: async () => ({ status: StatusEnum.ok, data: { result: null } }),
     }
+    // The close checks the stored orders when memory holds none (spec `503`).
+    b.ordersDb = {
+      readData: async () => ({ status: StatusEnum.ok, data: { result: [] } }),
+    }
     b.botEventDb = { createData: async () => undefined }
 
     // ── bookkeeping / I/O the close path touches, none of it under test ──

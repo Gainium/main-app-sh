@@ -876,6 +876,13 @@ describe('spec 501: the exchange settles a delisted futures contract', () => {
             ...bot.data.settings,
             startCondition: 'ASAP',
           }),
+          // Memory holds no order here, so the close checks the stored ones.
+          ordersDb: {
+            readData: async () => ({
+              status: StatusEnum.ok,
+              data: { result: [] },
+            }),
+          },
           dealsDb: {
             readData: async () => ({
               status: StatusEnum.ok,

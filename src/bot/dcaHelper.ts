@@ -7965,9 +7965,13 @@ function createDCABotHelper<
     /**
      * Spec `182` §4.1. The sweep is over. Its record stays while an order of the
      * deal is still live (a refused cancel, spec `180`), for the next start.
+     * Spec `503`: also while the deal's orders could not be read (`!swept`).
      */
-    protected async finishCloseSweep(dealId: string) {
+    protected async finishCloseSweep(dealId: string, swept = true) {
       this.closeSweepsInFlight.delete(dealId)
+      if (!swept) {
+        return
+      }
       const live = this.getOrdersByStatusAndDealId({
         status: this.orderStatuses,
         dealId,
@@ -8011,6 +8015,49 @@ function createDCABotHelper<
     }
 
     /**
+     * Cancel what a closed deal still has open, going by this bot's stored
+     * order rows instead of memory. `false` when they could not be read.
+     */
+    private async cancelStoredDealOrders(dealId: string): Promise<boolean> {
+      const read = await this.ordersDb.readData(
+        {
+          botId: this.botId,
+          dealId,
+          status: { $in: ['NEW', 'PARTIALLY_FILLED'] },
+          typeOrder: {
+            $nin: [TypeOrderEnum.liquidation, TypeOrderEnum.br],
+          },
+        },
+        undefined,
+        {},
+        true,
+      )
+      if (read.status === StatusEnum.notok) {
+        this.handleWarn(
+          `Cannot read the open orders of closed deal ${dealId}: ${read.reason}`,
+        )
+        return false
+      }
+      const rows = read.data.result
+      if (rows.length) {
+        this.handleLog(
+          `Deal ${dealId} closed while its orders were being cancelled. Cancel the ${rows.length} still open`,
+        )
+      }
+      for (const row of rows) {
+        const order = this.getOrderFromMap(row.clientOrderId) ?? row
+        if (!this.getOrderFromMap(order.clientOrderId)) {
+          this.setOrder(order, false)
+        }
+        const result = await this.cancelOrderOnExchange(order)
+        if (result?.status === 'FILLED') {
+          this.handleUnknownOrder(result)
+        }
+      }
+      return true
+    }
+
+    /**
      * Spec `182` §4.3. Finish the close sweeps a previous process recorded and
      * never completed: the deal is closed, but its orders the sweep had not
      * reached yet are still live on the venue, and the order snapshot this
@@ -8035,40 +8082,8 @@ function createDCABotHelper<
         this.closeSweeps.delete(dealId)
       }
       for (const dealId of resume) {
-        const read = await this.ordersDb.readData(
-          {
-            botId: this.botId,
-            dealId,
-            status: { $in: ['NEW', 'PARTIALLY_FILLED'] },
-            typeOrder: {
-              $nin: [TypeOrderEnum.liquidation, TypeOrderEnum.br],
-            },
-          },
-          undefined,
-          {},
-          true,
-        )
-        if (read.status === StatusEnum.notok) {
-          this.handleWarn(
-            `Cannot read the open orders of closed deal ${dealId}: ${read.reason}`,
-          )
+        if (!(await this.cancelStoredDealOrders(dealId))) {
           continue
-        }
-        const rows = read.data.result
-        if (rows.length) {
-          this.handleLog(
-            `Deal ${dealId} closed while its orders were being cancelled. Cancel the ${rows.length} still open`,
-          )
-        }
-        for (const row of rows) {
-          const order = this.getOrderFromMap(row.clientOrderId) ?? row
-          if (!this.getOrderFromMap(order.clientOrderId)) {
-            this.setOrder(order, false)
-          }
-          const result = await this.cancelOrderOnExchange(order)
-          if (result?.status === 'FILLED') {
-            this.handleUnknownOrder(result)
-          }
         }
         await this.sellSweptEntryParts(dealId)
         await this.afterCloseSweepResumed(dealId)
@@ -8724,8 +8739,18 @@ function createDCABotHelper<
       this.pendingClose.delete(dealId)
       if (!deal) {
         this.handleWarn(`Deal ${dealId} not found in local deals`)
+        if (cancel) {
+          // Spec `503`: a stop can drop the deal before its close gets here.
+          await this.noteCloseSweep(dealId)
+          await this.finishCloseSweep(
+            dealId,
+            await this.cancelStoredDealOrders(dealId),
+          )
+        }
         return false
       }
+      const heldOrders = this.orders
+      let swept = true
       this.recordDealCostFacts(deal)
       if (!this.combo) {
         const botUpdate = {
@@ -8801,7 +8826,16 @@ function createDCABotHelper<
         }
         if (cancel) {
           await this.noteCloseSweep(dealId)
+          // Spec `503`: a stop or a start that overlaps this close replaces the
+          // order map, and the deal's orders go with it. A close always holds
+          // at least the order that filled, so none held means the same.
+          const cleared =
+            this.orders !== heldOrders ||
+            !this.getOrdersByStatusAndDealId({ dealId }).length
           await this.cancelAllOrder(deal.deal.lastPrice, dealId, true)
+          if (cleared) {
+            swept = await this.cancelStoredDealOrders(dealId)
+          }
           for (const o of this.getOrdersByStatusAndDealId({ dealId })) {
             this.partiallyFilledFilledSet.delete(o.clientOrderId)
           }
@@ -8918,7 +8952,7 @@ function createDCABotHelper<
         }
         await this.afterDealClose(dealId, profit)
         if (cancel) {
-          await this.finishCloseSweep(dealId)
+          await this.finishCloseSweep(dealId, swept)
         }
         this.handleDebug(`Closed after TP is: ${this.closeAfterTpFilled}`)
         this.processedFilled.delete(dealId)
