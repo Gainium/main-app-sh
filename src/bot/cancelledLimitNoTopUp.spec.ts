@@ -90,6 +90,46 @@ const makeBot = () => {
   return bot
 }
 
+/**
+ * §2.5: a KuCoin USDT futures DCA order for 147 1INCH, 6 filled, reported
+ * `FILLED` right after the deal's take profit closed the deal.
+ */
+const makeFuturesDcaOrder = (over: Row = {}) =>
+  makeDcaOrder({
+    clientOrderId: 'D-RO-futuresPartFilled',
+    symbol: '1INCHUSDTM',
+    side: 'BUY',
+    origQty: '147',
+    executedQty: '6',
+    price: '0.0501',
+    origPrice: '0.0501',
+    cummulativeQuoteQty: '0.3006',
+    exchange: ExchangeEnum.kucoinLinear,
+    ...over,
+  })
+
+const makeFuturesBot = () => {
+  const bot = makeBot()
+  Object.assign(bot, {
+    data: { exchange: ExchangeEnum.kucoinLinear, settings: {} },
+    getExchangeInfo: async () => ({
+      ...STX_INFO,
+      pair: '1INCHUSDTM',
+      baseAsset: {
+        minAmount: 1,
+        maxAmount: 10000000,
+        step: 1,
+        maxMarketAmount: 10000000,
+        name: '1INCH',
+      },
+      quoteAsset: { minAmount: 0.01, name: 'USDT' },
+    }),
+    getLatestPrice: async () => 0.0516,
+    baseAssetPrecision: async () => 0,
+  })
+  return bot
+}
+
 describe('spec 156 — cancelled KuCoin DCA order is not topped up', () => {
   it('§1.1 a cancelled, partly filled LIMIT DCA order sends no remainder order and keeps what filled', async () => {
     const bot = makeBot()
@@ -133,5 +173,37 @@ describe('spec 156 — cancelled KuCoin DCA order is not topped up', () => {
     const bot = makeBot()
     await bot.buyRemainder(makeDcaOrder({ exchange: ExchangeEnum.binance }))
     expect(bot.sent).to.have.length(1)
+  })
+
+  it('§1.4 a cancelled, partly filled KuCoin futures DCA order (6 of 147) sends no remainder order and keeps what filled', async () => {
+    const bot = makeFuturesBot()
+    const result = await bot.buyRemainder(makeFuturesDcaOrder())
+    expect(bot.sent).to.have.length(0)
+    expect(result.executedQty).to.equal('6')
+    expect(result.price).to.equal('0.0501')
+    expect(result.cummulativeQuoteQty).to.equal('0.3006')
+    expect(
+      bot.logs.some((l: string) => l.includes('cancelled on the exchange')),
+    ).to.equal(true)
+  })
+
+  it('§1.4 the same holds for a futures short (SELL) DCA order', async () => {
+    const bot = makeFuturesBot()
+    await bot.buyRemainder(makeFuturesDcaOrder({ side: 'SELL' }))
+    expect(bot.sent).to.have.length(0)
+  })
+
+  it('§1.4 a KuCoin futures MARKET DCA order, base entry and take-profit are still completed', async () => {
+    for (const over of [
+      { type: 'MARKET' },
+      { typeOrder: TypeOrderEnum.dealStart },
+      { typeOrder: TypeOrderEnum.dealTP },
+    ]) {
+      const bot = makeFuturesBot()
+      const result = await bot.buyRemainder(makeFuturesDcaOrder(over))
+      expect(bot.sent, JSON.stringify(over)).to.have.length(1)
+      expect(bot.sent[0].qty).to.equal(141)
+      expect(result.executedQty).to.equal('147')
+    }
   })
 })

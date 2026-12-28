@@ -47,13 +47,15 @@ export function isVenueCanceledRemainderFill(
  * Whether a short `FILLED` row is a DCA order that was CANCELLED, not one the
  * venue under-filled — so its remainder must not be bought at market.
  *
- * Only **kucoin** spot. Its stream reports a cancelled order that had fills
+ * Only **kucoin** spot and USDT futures: both streams go through the same
+ * mapping, which reports a cancelled order that had fills
  * (`type: 'canceled'`, `status: 'done'`, non-zero `filledSize`) as `FILLED`, and
  * a resting LIMIT order cannot end short any other way: whoever cancelled it —
  * the owner on the exchange, `cancelTerminalDealOrder`, an order-count
  * reduction — the rest was never wanted. Every other venue reports the same
  * cancel as `CANCELED`, which `buyRemainder` does not act on. MARKET orders keep
- * their top-up, and so do the base entry and the take-profit. Spec `156`.
+ * their top-up, and so do the base entry and the take-profit. Coin-margined
+ * futures never get a top-up (`buyRemainder`'s `coinm` gate). Spec `156`.
  */
 export function isCancelledLimitDcaOrder(order: {
   exchange?: string | null
@@ -61,7 +63,8 @@ export function isCancelledLimitDcaOrder(order: {
   typeOrder?: string | null
 }): boolean {
   return (
-    order.exchange === ExchangeEnum.kucoin &&
+    (order.exchange === ExchangeEnum.kucoin ||
+      order.exchange === ExchangeEnum.kucoinLinear) &&
     order.type === 'LIMIT' &&
     order.typeOrder === TypeOrderEnum.dealRegular
   )
