@@ -72,6 +72,11 @@ import {
 } from './gridPositionFills'
 import { marketClosedLevelKey } from './marketClosedRetry'
 import { newestAnchorFill } from './gridAnchorFill'
+import {
+  UNBOOKED_FILL_WINDOW_MS,
+  fillsOfCurrentRun,
+  splitUnbookedFills,
+} from './gridUnbookedFills'
 import { priceBeforeTwoDecimalRounding } from './fillPrice'
 import {
   GRID_TRAILING_EVENT,
@@ -1981,6 +1986,7 @@ function createBotHelper<
                 )
               }
             }
+            const recovered = await this.processUnbookedFills(filledOrders)
             for (const o of canceledOrders) {
               const level = this.mapOrderToGrid(o)
               const overCovers = this.closeLevelOverCovers(level)
@@ -1995,11 +2001,17 @@ function createBotHelper<
                   o.origQty
                 }, quote: ${+o.price * +o.origQty}, price: ${o.price}`,
               )
-              await this.placeRegularOrder(level, ed)
+              await this.processFillDuringPlacement(
+                level,
+                await this.placeRegularOrder(level, ed),
+              )
             }
             for (const g of newOrders) {
               if (
-                !this.filledWhileLoading.has(`${g.side}-${g.price}-${g.qty}`)
+                !this.filledWhileLoading.has(`${g.side}-${g.price}-${g.qty}`) &&
+                !recovered.some(
+                  (o) => o.side === g.side && +o.origPrice === g.price,
+                )
               ) {
                 const overCovers = this.closeLevelOverCovers(g)
                 if (overCovers) {
@@ -2013,7 +2025,10 @@ function createBotHelper<
                     g.side
                   }, base: ${g.qty}, quote: ${g.price * g.qty}, price: ${g.price}`,
                 )
-                await this.placeRegularOrder(g, ed)
+                await this.processFillDuringPlacement(
+                  g,
+                  await this.placeRegularOrder(g, ed),
+                )
               }
             }
           }
@@ -2027,6 +2042,114 @@ function createBotHelper<
         this.blockCheck = false
         this.endMethod(_id)
       }
+    }
+    /**
+     * Spec 511. `processFilledOrder` leaves out a fill reported while its order
+     * is being placed, so whoever placed it hands it over. The stored row
+     * counts too: the fill may have landed after the placement was answered.
+     */
+    private async processFillDuringPlacement(
+      level: Grid,
+      placed: Order | void,
+    ) {
+      const order =
+        placed?.status === 'FILLED'
+          ? placed
+          : this.getOrderFromMap(level.newClientOrderId)
+      if (
+        order?.status !== 'FILLED' ||
+        [...this.filledWhileLoading.values()].some(
+          (o) => o.clientOrderId === order.clientOrderId,
+        )
+      ) {
+        return
+      }
+      this.handleLog(`Order ${order.clientOrderId} filled during placement`)
+      await this.processFilledOrder(order, order.updateTime)
+    }
+    /**
+     * Spec 511. Book the recent fills no transaction was written for, before a
+     * restart takes their levels for missing ones and places them again.
+     *
+     * @param {Order[]} found fills this restart has found and handed over itself
+     * @returns {Promise<Order[]>} fills whose levels must not be placed again
+     */
+    private async processUnbookedFills(found: Order[]): Promise<Order[]> {
+      const read = await this.ordersDb.readData<Order>(
+        {
+          userId: this.userId,
+          botId: this.botId,
+          typeOrder: {
+            $in: [
+              TypeOrderEnum.regular,
+              TypeOrderEnum.swap,
+              TypeOrderEnum.stop,
+            ],
+          },
+          status: 'FILLED',
+          updateTime: { $gte: Date.now() - UNBOOKED_FILL_WINDOW_MS },
+        },
+        {},
+        {},
+        true,
+      )
+      if (read.status === StatusEnum.notok) {
+        this.handleWarn(
+          `Cannot look for fills without a transaction: ${read.reason}`,
+        )
+        return []
+      }
+      const fills = excludeFoldedEntries(
+        fillsOfCurrentRun(read.data.result),
+        this.data?.carriedInventory,
+        this.isShort,
+      )
+      if (!fills.length) {
+        return []
+      }
+      const ledger = await this.transactionDb.readData(
+        { index: { $in: fills.map((o) => o.clientOrderId) } },
+        { index: 1 },
+        {},
+        true,
+      )
+      if (ledger.status === StatusEnum.notok) {
+        this.handleWarn(
+          `Cannot look for fills without a transaction: ${ledger.reason}`,
+        )
+        return []
+      }
+      const { anchor, book } = splitUnbookedFills(
+        fills,
+        new Set([
+          ...ledger.data.result.map((t) => `${t.index}`),
+          ...found.map((o) => o.clientOrderId),
+          ...[...this.filledWhileLoading.values()].map((o) => o.clientOrderId),
+        ]),
+        this.data?.lastBalanceChange ?? 0,
+      )
+      // Spec 445: a cancelled partial is booked but never the anchor.
+      const moving = anchor.filter(
+        (o) =>
+          !this.isPromotedCancel(o) && this.isPriceOnCurrentGrid(+o.origPrice),
+      )
+      for (const o of [...book, ...anchor]) {
+        const moves = moving.includes(o)
+        this.handleLog(
+          `Order ${o.clientOrderId} ${o.side} ${o.origPrice} is filled without a transaction, ${
+            moves ? 'process it' : 'only record it'
+          }`,
+        )
+        if (moves) {
+          await this.processFilledOrder(o, o.updateTime)
+        } else {
+          // Queued here: `processFilledOrder` would also hold its level back.
+          this.runAfterLoadingQueue.push(() =>
+            this.processFilledOrder(o, o.updateTime, true),
+          )
+        }
+      }
+      return moving
     }
     /** Place regular order */
     private async placeRegularOrder(order: Grid, ed: ClearPairsSchema) {
