@@ -11390,6 +11390,11 @@ function createComboBotHelper<
       await this.resumeComboFundsChanges()
       // Spec `182`: before the order checks, which only see what was loaded.
       await this.resumeCloseSweeps()
+      // Spec `512` §2, as in the DCA restore.
+      if (await this.finishInterruptedCloses()) {
+        this.endMethod(_id)
+        return
+      }
       // Spec `308`, as in the DCA restore.
       void this.retireFinishedDealUnplacedOrders().catch((e) =>
         this.handleWarn(`Finished-deal unconfirmed order sweep failed: ${e}`),

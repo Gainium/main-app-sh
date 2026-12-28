@@ -666,5 +666,540 @@ describe('spec 503 — a bot stop during a deal close', () => {
         expect(ran).to.deep.equal(['first'])
       })
     })
+
+    describe(`${kind}, spec 512 §1 — a close interrupted before its turn`, () => {
+      const settle = (work: Promise<unknown>[], ms = 1500) =>
+        Promise.race([
+          Promise.all(work).then(() => 'done'),
+          new Promise((r) => setTimeout(() => r('hung'), ms)),
+        ])
+      const tick = () => new Promise((r) => setTimeout(r, 20))
+
+      /** The close got to the held step; its own failure is shown instead. */
+      const reached = (
+        held: { at: Promise<void> },
+        running: Promise<unknown>,
+      ) =>
+        Promise.race([
+          held.at,
+          running.then(() => {
+            throw new Error('never reached the held step')
+          }),
+        ])
+
+      /** An open deal on a running bot, about to close. */
+      const openDealBot = () => {
+        const { b, rec } = closingBot(kind, {
+          stored: LADDER.map((id) => row(id)),
+        })
+        const done = {
+          closeTime: [] as string[],
+          stats: [] as string[],
+          alerts: [] as string[],
+          stops: 0,
+        }
+        const doc: any = dealDoc(DEAL_ID, DCADealStatusEnum.open)
+        Object.assign(doc.deal, {
+          profit: { total: 0, totalUsd: 0 },
+          commission: 0,
+          usage: { current: { base: 0, quote: 0 }, max: { base: 0, quote: 0 } },
+          initialBalances: { base: 0, quote: 0 },
+          currentBalances: { base: 0, quote: 0 },
+          levels: { all: 1, complete: 1 },
+          settings: {},
+          symbol: { symbol: SYMBOL, baseAsset: 'QQQ', quoteAsset: 'USDT' },
+        })
+        Object.assign(doc, {
+          initialOrders: [],
+          currentOrders: [],
+          previousOrders: [],
+        })
+        b.setDeal(doc)
+        b.data.status = BotStatusEnum.open
+        b.data.profit = { total: 0, totalUsd: 0 }
+        b.closeAfterTpFilled = false
+        b.saveDeal = (d: any, upd: any) => {
+          Object.assign(d.deal, upd)
+          if (b.getDeal(d.deal._id)) b.setDeal(d)
+          if (upd.closeTime) done.closeTime.push(d.deal._id)
+        }
+        b.botUpdateStats = (_: string, d: any) => done.stats.push(d.deal._id)
+        b.sendDealClosedAlert = (d: any) => done.alerts.push(d._id)
+        b.sendBotClosed = () => (done.stops += 1)
+        b.openNewDeal = async () => undefined
+        b.setRangeOrError = () => undefined
+        b.settleRemainderSweeps = async () => undefined
+        b.filterCoinsByVolume = async (_: string, l: string[]) => l
+        b.saveProfitToDb = () => undefined
+        b.precisionsMap = new Map()
+        b.allowedMethods = new Set()
+        b.profitBaseDealMap = new Map()
+        b.loadingComplete = true
+        b.dealUpdateOrders = new Map()
+        b.settleShortCloseCarry = () => undefined
+        b.dealClosesRunning = new Set()
+        b.runAfterLoadingQueue = []
+        b.getExchangeInfo = async () => undefined
+        b.getUserFee = async () => ({ maker: 0, taker: 0 })
+        b.updateUserProfitStep = () => undefined
+        b.getFeeNettedIntoProfit = async () => 0
+        b.getUsdRate = async () => 1
+        b.persistExecutionState = () => undefined
+        b.settleClosedDealFunding = async () => undefined
+        return { b, rec, done }
+      }
+
+      const recorded = (rec: any, done: any) => {
+        expect(errors(rec)).to.deep.equal([])
+        expect(done.closeTime).to.deep.equal([DEAL_ID])
+        expect(done.stats).to.deep.equal([DEAL_ID])
+        expect(done.alerts).to.deep.equal([DEAL_ID])
+        expect(rec.cancels.slice().sort()).to.deep.equal(LADDER)
+      }
+
+      const byTakeProfit = (b: any) => b.closeDeal(BOT_ID, DEAL_ID, { ...TP })
+      const byLiquidation = (b: any) =>
+        b.closeDeal(BOT_ID, DEAL_ID, undefined, 0.05)
+      const withoutOrder = (b: any) => b.closeDeal(BOT_ID, DEAL_ID)
+
+      for (const [name, closing, step] of [
+        [
+          'the funding of a take profit',
+          byTakeProfit,
+          'settleClosedDealFunding',
+        ],
+        ['the remainder sale', byTakeProfit, 'sellRemainder'],
+        [
+          'the funding of a liquidation',
+          byLiquidation,
+          'settleClosedDealFunding',
+        ],
+        [
+          'the funding of a close without an order',
+          withoutOrder,
+          'settleClosedDealFunding',
+        ],
+      ] as const) {
+        const prepared = () => {
+          const ctx = openDealBot()
+          const { b } = ctx
+          const held = holdAt(b, step)
+          if (step === 'sellRemainder') {
+            // More was sold than the take profit bought back.
+            const { deal } = b.getDeal(DEAL_ID)
+            deal.initialBalances.base = 25
+            b.getExchangeInfo = async () => ({
+              baseAsset: { minAmount: 1, step: 1 },
+              quoteAsset: { minAmount: 0 },
+            })
+            const sale = b.sellRemainder
+            b.sellRemainder = async () =>
+              deal.status === DCADealStatusEnum.closed ? sale() : undefined
+          }
+          return { ...ctx, held }
+        }
+
+        it(`§1.1 a stop during ${name} leaves the close to finish`, async () => {
+          const { b, rec, done, held } = prepared()
+          const running = closing(b)
+          await reached(held, running)
+          const stopping = b.stop(CloseDCATypeEnum.leave)
+          await tick()
+          held.release()
+          expect(await settle([running, stopping])).to.equal('done')
+          recorded(rec, done)
+          expect(done.stops).to.equal(1)
+          expect(b.deals.size).to.equal(0)
+          expect(b.dealClosesRunning.size).to.equal(0)
+        })
+      }
+
+      it('§1.1 a start during the funding waits for the close', async () => {
+        const { b, rec, done } = openDealBot()
+        const later = async () => undefined
+        const loads: number[] = []
+        b.db = { updateData: later }
+        b.loadData = async () => {
+          loads.push(done.closeTime.length)
+          throw new Error('end of the part under test')
+        }
+        b.onStartEnd = later
+        b.serviceRestart = true
+        const held = holdAt(b, 'settleClosedDealFunding')
+        const running = byTakeProfit(b)
+        await reached(held, running)
+        const starting = b.start(true)
+        await tick()
+        held.release()
+        expect(await settle([running, starting])).to.equal('done')
+        rec.logs = rec.logs.filter((l) => !l.includes('end of the part'))
+        recorded(rec, done)
+        expect(loads).to.deep.equal([1])
+      })
+
+      it('§1.1 a stop while a deal is being cancelled leaves it to finish', async () => {
+        const { b, rec, done } = openDealBot()
+        // What its partial exits earned is booked before the close's turn.
+        b.getDeal(DEAL_ID).deal.profit = { total: 1, totalUsd: 1 }
+        b.cancelledTpBooking = async () => undefined
+        b.profitBase = async () => false
+        b.getCommDeal = async () => 0
+        b.executedRows = () => []
+        const held = holdAt(b, 'getUsdRate')
+        const running = b.closeDealById(
+          BOT_ID,
+          DEAL_ID,
+          CloseDCATypeEnum.cancel,
+        )
+        await reached(held, running)
+        const stopping = b.stop(CloseDCATypeEnum.leave)
+        await tick()
+        held.release()
+        expect(await settle([running, stopping])).to.equal('done')
+        expect(errors(rec)).to.deep.equal([])
+        expect(done.closeTime).to.deep.equal([DEAL_ID])
+        expect(b.dealClosesRunning.size).to.equal(0)
+      })
+
+      it('§1.2 a stop that runs inside a close does not wait for one still settling', async () => {
+        const { b } = openDealBot()
+        const held = holdAt(b, 'settleClosedDealFunding')
+        const running = byTakeProfit(b)
+        await reached(held, running)
+        const inside = b.stop(CloseDCATypeEnum.leave, false, false, true)
+        expect(await settle([inside], 500)).to.equal('done')
+        held.release()
+        expect(await settle([running])).to.equal('done')
+      })
+
+      it('§1.3 a close that fails before its turn blocks no later stop', async () => {
+        const { b } = openDealBot()
+        b.settleClosedDealFunding = async () => {
+          throw new Error('funding failed')
+        }
+        const failure = await byTakeProfit(b).catch((e: Error) => e.message)
+        expect(failure).to.equal('funding failed')
+        expect(b.dealClosesRunning.size).to.equal(0)
+        expect(b.dealCloseWork.size).to.equal(0)
+        const stopping = b.stop(CloseDCATypeEnum.leave)
+        expect(await settle([stopping], 500)).to.equal('done')
+      })
+    })
+
+    describe(`${kind}, spec 512 §2 — a close the process died in`, () => {
+      const AGO = 20_000
+      const matches = (doc: any, q: any) =>
+        Object.entries(q).every(([k, want]: [string, any]) => {
+          const have = doc[k] ?? null
+          if (want && typeof want === 'object') {
+            return (
+              (!('$gte' in want) || have >= want.$gte) &&
+              (!('$in' in want) || want.$in.includes(have)) &&
+              (!('$nin' in want) || !want.$nin.includes(have)) &&
+              (!('$ne' in want) || have !== want.$ne)
+            )
+          }
+          return have === want
+        })
+
+      /** What Mongo holds of a deal whose close never got its turn. */
+      const cutDeal = (over: Record<string, unknown> = {}) => ({
+        _id: DEAL_ID,
+        botId: BOT_ID,
+        status: DCADealStatusEnum.closed,
+        closeTime: null as number | null,
+        updateTime: Date.now() - AGO,
+        createTime: 1,
+        symbol: { symbol: SYMBOL, baseAsset: 'QQQ', quoteAsset: 'USDT' },
+        profit: { total: 3, totalUsd: 3 },
+        lastPrice: 0.03,
+        avgPrice: 0.03,
+        strategy: 'SHORT',
+        settings: {},
+        stats: { trackTime: 0 },
+        ...over,
+      })
+
+      /** A process that starts with that deal; `mongo` outlives it. */
+      const startedBot = (mongo: {
+        deals: any[]
+        orders: any[]
+        stats: any[]
+      }) => {
+        const { b, rec } = closingBot(kind, { stored: mongo.orders, held: [] })
+        const done = {
+          stats: [] as string[],
+          alerts: [] as { id: string; order?: string }[],
+          reopened: 0,
+          booked: [] as string[],
+          stops: 0,
+          reconciled: 0,
+          facts: [] as any[],
+        }
+        b.deals = new Map()
+        b.dealStatusMap = new Map()
+        b.dealSymbolMap = new Map()
+        b.closeAfterTpFilled = false
+        b.data.status = BotStatusEnum.open
+        b.data.profit = { total: 3, totalUsd: 3 }
+        b.profitBaseDealMap = new Map()
+        b.minigridDb = {
+          updateManyData: async () => ({ status: StatusEnum.ok, reason: '' }),
+        }
+        b.dealsDb = {
+          readData: async (q: any, _f: any, _o: any, many: boolean) => {
+            const found = mongo.deals.filter((d) => matches(d, q))
+            return {
+              status: StatusEnum.ok,
+              data: {
+                result: many ? found.map((d) => ({ ...d })) : found[0],
+              },
+            }
+          },
+          updateData: async (q: any, upd: any) => {
+            const doc = mongo.deals.find((d) => matches(d, q))
+            if (!doc) {
+              return {
+                status: StatusEnum.ok,
+                reason: 'Data updated',
+                data: null,
+              }
+            }
+            Object.assign(doc, upd.$set ?? upd)
+            return { status: StatusEnum.ok, data: { ...doc } }
+          },
+        }
+        b.ordersDb = {
+          ...b.ordersDb,
+          readData: async (q: any) => ({
+            status: StatusEnum.ok,
+            data: {
+              result: mongo.orders
+                .filter((o) => matches(o, q))
+                .map((o) => ({ ...o })),
+            },
+          }),
+        }
+        b.botProfitDb = {
+          readData: async (q: any) => ({
+            status: StatusEnum.ok,
+            data: { result: mongo.stats.find((s) => matches(s, q)) ?? null },
+          }),
+        }
+        delete b.recordDealCostFacts
+        b.saveDeal = (d: any, upd: any) => {
+          Object.assign(d.deal, upd)
+          Object.assign(
+            mongo.deals.find((m) => m._id === d.deal._id),
+            upd,
+          )
+          if ('feesEstimated' in upd) done.facts.push(upd)
+        }
+        b.botUpdateStats = (_: string, d: any) => done.stats.push(d.deal._id)
+        b.sendDealClosedAlert = (d: any, order: any) =>
+          done.alerts.push({ id: d._id, order: order?.clientOrderId })
+        b.openNewDeal = async () => (done.reopened += 1)
+        b.settleRemainderSweeps = async () => undefined
+        b.reconcileBotDeals = async () => (done.reconciled += 1)
+        b.stop = async () => (done.stops += 1)
+        for (const m of [
+          'saveProfitToDb',
+          'updateUserProfitStep',
+          'settleClosedDealFunding',
+          'settleShortCloseCarry',
+        ]) {
+          b[m] = () => done.booked.push(m)
+        }
+        b.serviceRestart = true
+        b.getAggregatedSettings = async () => ({
+          startCondition: 'ASAP',
+          type: mongo.deals[0]?.terminal ? 'terminal' : 'regular',
+        })
+        b.checkInRange = async () => true
+        b.getSymbolsToOpenAsapDeals = async () => []
+        b.resumeComboFundsChanges = async () => undefined
+        let past = false
+        b.retireFinishedDealUnplacedOrders = () => {
+          past = true
+          throw new Error('end of the part under test')
+        }
+        /** The real `restoreWork`, up to the step after the closes. */
+        const restore = async () => {
+          await b.restoreWork().catch((e: Error) => {
+            if (!e.message.startsWith('end of the part')) throw e
+          })
+          return past
+        }
+        return { b, rec, done, restore }
+      }
+
+      const world = (over: Record<string, unknown> = {}) => {
+        const deal = cutDeal(over)
+        return {
+          deals: [deal],
+          orders: [
+            ...LADDER.map((id) => row(id)),
+            { ...TP, updateTime: deal.updateTime },
+          ],
+          stats: [] as any[],
+        }
+      }
+
+      for (const inSnapshot of [true, false]) {
+        it(`§2.1 finishes the close once, the deal ${inSnapshot ? 'in' : 'absent from'} the Redis snapshot`, async () => {
+          const mongo = world()
+          const closedAt = mongo.deals[0].updateTime
+          const { b, rec, done, restore } = startedBot(mongo)
+          if (inSnapshot) {
+            // What the load does with a held deal it finds closed.
+            b.closeSweeps.set(DEAL_ID, Date.now())
+          }
+          expect(await restore()).to.equal(true)
+          expect(errors(rec)).to.deep.equal([])
+          expect(mongo.deals[0].closeTime).to.equal(closedAt)
+          expect(done.stats).to.deep.equal([DEAL_ID])
+          expect(done.alerts).to.deep.equal([{ id: DEAL_ID, order: 'D-TP-9' }])
+          expect([...new Set(rec.cancels)].sort()).to.deep.equal(LADDER)
+          expect(done.reconciled).to.equal(1)
+          expect(b.deals.size).to.equal(0)
+          expect(b.dealClosesRunning.size).to.equal(0)
+          // §2.3 the start itself opens the next deal.
+          expect(done.reopened).to.equal(0)
+        })
+      }
+
+      it('§2.8 what a half filled order bought is handed on to be sold, once', async () => {
+        const mongo = world()
+        const { b, done, restore } = startedBot(mongo)
+        const sold: string[] = []
+        b.sellSweptEntryParts = async (id: string) => {
+          // Before the statistics, so before a stop the close itself makes.
+          expect(done.stats).to.deep.equal([])
+          sold.push(id)
+        }
+        await restore()
+        await startedBot(mongo).restore()
+        expect(sold).to.deep.equal([DEAL_ID])
+        expect(done.stats).to.deep.equal([DEAL_ID])
+      })
+
+      it('§2.2 books no profit, funding or user profit again', async () => {
+        const mongo = world()
+        const { b, done, restore } = startedBot(mongo)
+        await restore()
+        expect(done.stats).to.deep.equal([DEAL_ID])
+        expect(done.booked).to.deep.equal([])
+        expect(b.data.profit).to.deep.equal({ total: 3, totalUsd: 3 })
+        expect(mongo.deals[0].profit).to.deep.equal({ total: 3, totalUsd: 3 })
+      })
+
+      it('§2.2 leaves statistics the cut close had already counted', async () => {
+        const mongo = world()
+        mongo.stats.push({
+          botId: BOT_ID,
+          time: mongo.deals[0].updateTime,
+          value: 0.1,
+        })
+        const { done, restore } = startedBot(mongo)
+        await restore()
+        expect(done.stats).to.deep.equal([])
+        expect(done.alerts.length).to.equal(1)
+        expect(mongo.deals[0].closeTime).to.be.a('number')
+      })
+
+      it('§2.2 takes the cost facts from the stored orders', async () => {
+        const mongo = world()
+        const { b, done, restore } = startedBot(mongo)
+        await restore()
+        expect(done.facts.length).to.equal(1)
+        expect(b.getOrdersByStatusAndDealId({ dealId: DEAL_ID })).to.deep.equal(
+          [],
+        )
+      })
+
+      it('§2.4 a second start does nothing', async () => {
+        const mongo = world()
+        await startedBot(mongo).restore()
+        const closeTime = mongo.deals[0].closeTime
+        const { done, restore } = startedBot(mongo)
+        await restore()
+        expect(mongo.deals[0].closeTime).to.equal(closeTime)
+        expect(done.stats).to.deep.equal([])
+        expect(done.alerts).to.deep.equal([])
+        expect(done.reconciled).to.equal(0)
+      })
+
+      it('§2.4 a restart that finds the claim taken does nothing', async () => {
+        const mongo = world()
+        const { b, done, restore } = startedBot(mongo)
+        b.dealsDb.updateData = async () => ({
+          status: StatusEnum.ok,
+          reason: 'Data updated',
+          data: null,
+        })
+        await restore()
+        expect(done.stats).to.deep.equal([])
+        expect(done.alerts).to.deep.equal([])
+      })
+
+      for (const [name, over] of [
+        ['an old deal', { updateTime: Date.now() - 3 * 3_600_000 }],
+        ['a deal merged into another', { child: true }],
+        ['a deal that has its close time', { closeTime: 5 }],
+        ['a cancelled deal', { status: DCADealStatusEnum.canceled }],
+      ] as const) {
+        it(`§2.5 leaves ${name} alone`, async () => {
+          const mongo = world(over)
+          const before = { ...mongo.deals[0] }
+          const { rec, done, restore } = startedBot(mongo)
+          await restore()
+          expect(mongo.deals[0]).to.deep.equal(before)
+          expect(done.stats).to.deep.equal([])
+          expect(done.alerts).to.deep.equal([])
+          expect(rec.cancels).to.deep.equal([])
+        })
+      }
+
+      it('§2.5 leaves a close this process is still running alone', async () => {
+        const mongo = world()
+        const { b, done, restore } = startedBot(mongo)
+        b.dealClosesRunning = new Set([{ dealId: DEAL_ID, cleared: false }])
+        await restore()
+        expect(mongo.deals[0].closeTime).to.equal(null)
+        expect(done.alerts).to.deep.equal([])
+      })
+
+      it('§2.6 a deal that cannot be finished does not stop the start', async () => {
+        const mongo = world()
+        const { b, rec, restore } = startedBot(mongo)
+        b.updateBotDeals = async () => {
+          throw new Error('no counter')
+        }
+        expect(await restore()).to.equal(true)
+        expect(rec.logs.join('\n')).to.include('no counter')
+      })
+
+      it('§2.6 a failed read does not stop the start', async () => {
+        const mongo = world()
+        const { b, done, restore } = startedBot(mongo)
+        b.dealsDb.readData = async () => ({
+          status: StatusEnum.notok,
+          reason: 'db down',
+          data: null,
+        })
+        expect(await restore()).to.equal(true)
+        expect(done.alerts).to.deep.equal([])
+      })
+
+      if (kind === 'dca') {
+        it('§2.7 a terminal bot whose only deal it was is stopped', async () => {
+          const mongo = world({ terminal: true })
+          const { done, restore } = startedBot(mongo)
+          expect(await restore()).to.equal(false)
+          expect(done.stops).to.equal(1)
+          expect(done.alerts.length).to.equal(1)
+        })
+      }
+    })
   }
 })

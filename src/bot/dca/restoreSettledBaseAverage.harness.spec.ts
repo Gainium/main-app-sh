@@ -160,6 +160,10 @@ const buildBot = (opts: {
         : { status: StatusEnum.ok, data: { result: rows[0] } }
     },
   }
+  // Spec `512`: no close was cut short.
+  bot.dealsDb = {
+    readData: async () => ({ status: StatusEnum.ok, data: { result: [] } }),
+  }
   bot.getOrderFromMap = (id: string) => bot.orders.get(id)
   bot.setOrder = (o: any) => bot.orders.set(o.clientOrderId, o)
   bot.getDeal = (id?: string) => (id === DEAL_ID ? deal : undefined)

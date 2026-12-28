@@ -199,6 +199,7 @@ import utils from '../utils'
 import { isInSession } from '@gainium/indicators'
 import { IdMute, IdMutex } from '../utils/mutex'
 import { InFlightWork, TrackInFlight } from './inFlightWork'
+import { closingOrderOf, unfinishedClosesQuery } from './unfinishedCloses'
 import {
   applyConditionStatus,
   buildIndicatorConfig,
@@ -1390,6 +1391,17 @@ type DealIndicatorUnpnlVal = {
   max: number
 }
 
+/**
+ * Spec `504` §2: `cleared` marks a close a stop or a start had to overtake.
+ * Spec `512` §1: `settled` is there while the close still books what it sold,
+ * before it asks for its turn in `processDealClose`.
+ */
+type DealCloseCall = {
+  dealId: string
+  cleared: boolean
+  settled?: () => void
+}
+
 function createDCABotHelper<
   Schema extends DCABotSchema = DCABotSchema,
   Deal extends DCADealsSchema = DCADealsSchema,
@@ -1536,7 +1548,14 @@ function createDCABotHelper<
      */
     dealCloseWork = new InFlightWork()
     dealCloseSettleMs = 60_000
-    dealClosesRunning: Set<{ dealId: string; cleared: boolean }> = new Set()
+    dealClosesRunning: Set<DealCloseCall> = new Set()
+    /** Spec `512` §2. Closes being finished for a process that stopped. */
+    interruptedCloses?: Map<
+      string,
+      { closedAt: number; statsCounted: boolean; orders: Order[] }
+    >
+    /** Spec `512` §2.5. Deals this process has already sent a close time for. */
+    closeTimeSent?: Set<string>
     /** Spec `504` §2. Stops and starts now waiting for the closes. */
     waitingForDealCloses = 0
     /** Timer for time base trigger */
@@ -6145,6 +6164,38 @@ function createDCABotHelper<
        */
       tpFillInLedger?: boolean,
     ) {
+      let closing: DealCloseCall | undefined
+      try {
+        return await this.closeDealWork(
+          () => (closing = this.registerDealClose(dealId)),
+          dealId,
+          tpOrder,
+          liquidationPrice,
+          externalCloseFee,
+          tpFillInLedger,
+        )
+      } finally {
+        // Spec `512` §1.3: a close that failed before its turn is not waited
+        // for. One that had its turn is off the list already.
+        if (closing) {
+          this.dropDealClose(closing)
+        }
+      }
+    }
+
+    /**
+     * What `closeDeal` does under its lock. Spec `512` §1: `markClosing` runs
+     * right where the deal becomes `closed`, with no `await` in between, so a
+     * stop or a start from then on waits for the close.
+     */
+    private async closeDealWork(
+      markClosing: () => void,
+      dealId: string,
+      tpOrder?: Order,
+      liquidationPrice?: number,
+      externalCloseFee?: number,
+      tpFillInLedger?: boolean,
+    ) {
       const _id = this.startMethod('closeDeal')
       let stop = false
       // Spec 242 — the deal's close is over.
@@ -6647,6 +6698,7 @@ function createDCABotHelper<
           }
 
           findDeal.deal.status = DCADealStatusEnum.closed
+          markClosing()
           findDeal.deal.lastPrice = parseFloat(tpOrder.price)
           const dealOrders = this.getOrdersByStatusAndDealId({
             dealId,
@@ -7285,6 +7337,7 @@ function createDCABotHelper<
           this.handleLog('Liquidation order FILLED')
           const price = liquidationPrice
           findDeal.deal.status = DCADealStatusEnum.closed
+          markClosing()
           findDeal.deal.lastPrice = price
           findDeal.deal.currentBalances = {
             base: this.isLong
@@ -7384,6 +7437,7 @@ function createDCABotHelper<
           this.handleLog('Close without TP order')
           const rate = await this.getUsdRate(findDeal.deal.symbol.symbol)
           findDeal.deal.status = DCADealStatusEnum.closed
+          markClosing()
           findDeal.deal.updateTime = +new Date()
           const commDeal = await this.getCommDeal(findDeal.deal)
           // Spec `282`. A "profit unknown" close (spec `277`) has no price for
@@ -8243,6 +8297,155 @@ function createDCABotHelper<
     }
 
     /**
+     * Spec `512` §2. Finish the closes a previous process stored as `closed`
+     * and stopped before giving them a close time: close time, statistics,
+     * alert and order sweep, once each. What such a close books itself
+     * (profit, funding, the user's profit) went out before the cut and is not
+     * repeated. Read from Mongo: the Redis snapshot may not know the deal.
+     *
+     * `true` when that stopped the bot, as the close itself would have.
+     */
+    protected async finishInterruptedCloses(): Promise<boolean> {
+      if (!this.shouldProceed()) {
+        return false
+      }
+      const wasClosed = this.data?.status === BotStatusEnum.closed
+      let finished = false
+      let stop = false
+      try {
+        const read = await this.dealsDb.readData(
+          unfinishedClosesQuery(this.botId, Date.now()) as any,
+          {},
+          {},
+          true,
+        )
+        if (read.status === StatusEnum.notok) {
+          this.handleWarn(`Cannot read the unfinished closes: ${read.reason}`)
+          return false
+        }
+        for (const row of read.data.result) {
+          const deal = { ...row, _id: `${row._id}` }
+          if (
+            deal.child ||
+            this.getDeal(deal._id) ||
+            // This process closed it, and the close time is on its way.
+            this.closeTimeSent?.has(deal._id) ||
+            [...(this.dealClosesRunning ?? [])].some(
+              (c) => c.dealId === deal._id,
+            )
+          ) {
+            continue
+          }
+          try {
+            const result = await this.finishInterruptedClose(deal)
+            finished ||= result !== null
+            stop ||= !!result
+          } catch (e) {
+            this.handleWarn(
+              `Deal ${deal._id} close not finished: ${(e as Error)?.message ?? e}`,
+            )
+          } finally {
+            this.interruptedCloses?.delete(deal._id)
+          }
+        }
+        if (finished) {
+          // The load counted the deals before these closes lowered the count.
+          await this.reconcileBotDeals(this.botId)
+        }
+      } catch (e) {
+        this.handleWarn(
+          `Unfinished closes check failed: ${(e as Error)?.message ?? e}`,
+        )
+      }
+      if (stop) {
+        await this.stop()
+        return true
+      }
+      return !wasClosed && this.data?.status === BotStatusEnum.closed
+    }
+
+    /**
+     * `null` when the deal was left alone, else what `processDealClose` says.
+     * A failed read leaves the deal for the next start.
+     */
+    private async finishInterruptedClose(
+      deal: ExcludeDoc<Deal> & { _id: string },
+    ): Promise<boolean | null> {
+      const dealId = deal._id
+      const closedAt = deal.updateTime
+      const [counted, orders] = await Promise.all([
+        // `botUpdateStats` writes this row before anything else it changes.
+        this.botProfitDb.readData({ botId: this.botId, time: closedAt }),
+        this.ordersDb.readData(
+          {
+            botId: this.botId,
+            dealId,
+            status: { $in: ['FILLED', 'CANCELED'] },
+          },
+          undefined,
+          {},
+          true,
+        ),
+      ])
+      if (
+        counted.status === StatusEnum.notok ||
+        orders.status === StatusEnum.notok
+      ) {
+        this.handleWarn(
+          `Deal ${dealId} close not finished: ${counted.reason ?? orders.reason}`,
+        )
+        return null
+      }
+      // The write is the claim: whoever sets the close time finishes the close.
+      const claim = await this.dealsDb.updateData(
+        {
+          _id: dealId,
+          status: DCADealStatusEnum.closed,
+          closeTime: null,
+        } as any,
+        { $set: { closeTime: closedAt } } as any,
+        true,
+      )
+      if (claim.status === StatusEnum.notok || !claim.data) {
+        return null
+      }
+      this.handleLog(
+        `Deal ${dealId} was closed when the bot last stopped, finishing its close`,
+      )
+      // Its resting orders go the way of a sweep cut short: what a part filled
+      // DCA order bought has to be sold as well as cancelled.
+      this.closeSweeps.set(dealId, Date.now())
+      await this.persistCloseSweeps()
+      await this.resumeCloseSweeps()
+      ;(this.interruptedCloses ??= new Map()).set(dealId, {
+        closedAt,
+        statsCounted: !!counted.data.result,
+        orders: orders.data.result,
+      })
+      this.setDeal(
+        {
+          deal,
+          initialOrders: [],
+          currentOrders: [],
+          previousOrders: [],
+          closeBySl: false,
+          notCheckSl: false,
+          closeByTp: false,
+        },
+        false,
+      )
+      // Spec `512` §2.3: the start this runs in opens the next deal.
+      return this.processDealClose(
+        this.botId,
+        dealId,
+        { total: deal.profit.total, totalUsd: deal.profit.totalUsd },
+        false,
+        false,
+        closingOrderOf(orders.data.result, closedAt),
+      )
+    }
+
+    /**
      * DCA orders cancelled with a part filled while their deal was closing,
      * where the close ended before that part was sold. Sell it like any fill
      * that arrives after the close. The note of what the close had sold went
@@ -8789,10 +8992,12 @@ function createDCABotHelper<
      */
     recordDealCostFacts(fullDeal: FullDeal<ExcludeDoc<Deal>>) {
       try {
-        const orders = this.getOrdersByStatusAndDealId({
-          dealId: `${fullDeal.deal._id}`,
-          status: ['FILLED', 'CANCELED'],
-        })
+        const orders =
+          this.interruptedCloses?.get(`${fullDeal.deal._id}`)?.orders ??
+          this.getOrdersByStatusAndDealId({
+            dealId: `${fullDeal.deal._id}`,
+            status: ['FILLED', 'CANCELED'],
+          })
         const ctx = slippageContextFromBot(
           this.combo ? 'combo' : 'dca',
           this.data?.settings as Record<string, unknown> | undefined,
@@ -8828,12 +9033,15 @@ function createDCABotHelper<
       cancel = true,
       order?: Order,
     ): Promise<boolean> {
-      const call = { dealId, cleared: false }
       this.dealClosesRunning ??= new Set()
+      // Spec `512` §1: the close has been on the list since its deal closed.
+      const call: DealCloseCall = [...this.dealClosesRunning].find(
+        (c) => c.dealId === dealId && c.settled,
+      ) ?? { dealId, cleared: false }
       this.dealClosesRunning.add(call)
       this.dealCloseWork ??= new InFlightWork()
       try {
-        return await this.dealCloseWork.run(() =>
+        const turn = this.dealCloseWork.run(() =>
           this.processDealCloseInTurn(
             _botId,
             call,
@@ -8843,6 +9051,9 @@ function createDCABotHelper<
             order,
           ),
         )
+        call.settled?.()
+        call.settled = undefined
+        return await turn
       } finally {
         this.dealClosesRunning.delete(call)
       }
@@ -8871,13 +9082,35 @@ function createDCABotHelper<
       return stop && !overtaken && !this.waitingForDealCloses
     }
 
+    /** Spec `512` §1. Put a close on the list before it asks for its turn. */
+    private registerDealClose(dealId: string): DealCloseCall {
+      const call: DealCloseCall = { dealId, cleared: false }
+      this.dealClosesRunning ??= new Set()
+      this.dealClosesRunning.add(call)
+      this.dealCloseWork ??= new InFlightWork()
+      void this.dealCloseWork.run(
+        () => new Promise<void>((resolve) => (call.settled = resolve)),
+      )
+      return call
+    }
+
+    private dropDealClose(call: DealCloseCall) {
+      this.dealClosesRunning.delete(call)
+      call.settled?.()
+      call.settled = undefined
+    }
+
     /**
      * Spec `504` §2.1: let the deal closes still waiting for their turn finish
      * before the bot's state is dropped. A close with nothing behind it is not
      * waited for: a clear does not touch the one that is running.
      */
     private async settleDealCloses() {
-      if ((this.dealCloseWork?.size ?? 0) < 2) {
+      if (
+        (this.dealCloseWork?.size ?? 0) < 2 &&
+        // Spec `512` §1: one still booking what it sold loses its deal.
+        ![...(this.dealClosesRunning ?? [])].some((c) => c.settled)
+      ) {
         return
       }
       this.waitingForDealCloses = (this.waitingForDealCloses ?? 0) + 1
@@ -8973,6 +9206,8 @@ function createDCABotHelper<
         return false
       }
       const heldOrders = this.orders
+      // Spec `512` §2: this close was cut short in another process.
+      const interrupted = this.interruptedCloses?.get(dealId)
       let swept = true
       this.recordDealCostFacts(deal)
       if (!this.combo) {
@@ -9033,7 +9268,9 @@ function createDCABotHelper<
         this.closeDealTimer.delete(dealId)
       }
       this.deleteDeal(dealId)
-      this.botUpdateStats(this.botId, deal)
+      if (!interrupted?.statsCounted) {
+        this.botUpdateStats(this.botId, deal)
+      }
       this.resetAssets()
       await this.updateBotDeals(this.botId, false)
       this.updateUsage(dealId || '', true)
@@ -9078,7 +9315,9 @@ function createDCABotHelper<
             deal.deal.symbol.symbol,
             cooldownTriggersForClose(deal.deal),
           )
-          deal.deal.closeTime = order ? order.updateTime : +new Date()
+          deal.deal.closeTime =
+            interrupted?.closedAt ?? (order ? order.updateTime : +new Date())
+          ;(this.closeTimeSent ??= new Set()).add(dealId)
           const set = await this.getAggregatedSettings(deal.deal)
           const read = await this.dealsDb.readData(
             { _id: deal.deal._id },
@@ -9129,7 +9368,7 @@ function createDCABotHelper<
               }
             }
             this.saveDeal(deal, {
-              closeTime: +new Date(),
+              closeTime: interrupted?.closedAt ?? +new Date(),
               stats: deal.deal.stats,
               // Spec 322 — the close is over; clear any state written after
               // closeDeal's own cleanup.
@@ -9138,7 +9377,7 @@ function createDCABotHelper<
             })
           } else {
             this.saveDeal(deal, {
-              closeTime: +new Date(),
+              closeTime: interrupted?.closedAt ?? +new Date(),
               closeExecution: null,
               executionSplit: null,
             })
@@ -23116,6 +23355,11 @@ function createDCABotHelper<
       const asapSymbols = await this.getSymbolsToOpenAsapDeals()
       // Spec `182`: before the order checks, which only see what was loaded.
       await this.resumeCloseSweeps()
+      // Spec `512` §2: the closes the last process did not get to finish.
+      if (await this.finishInterruptedCloses()) {
+        this.endMethod(_id)
+        return
+      }
       // Spec `308`: the order checks skip every deal they do not hold, so an
       // unconfirmed order of a finished deal is asked about here. In the
       // background: it is a backstop and must not delay the bot's start.
