@@ -90,4 +90,23 @@ describe('handleOrderErrors — Not enough balance quotes the venue reply', () =
       events[0].description.match(/order\s*id:\s*([^\s,]+)/i)?.[1],
     ).to.equal('D-RO-1')
   })
+
+  it('§1.4 keeps the prefix and figures that monitoring parses', async () => {
+    const orders = [
+      order,
+      { ...order, dealId: '6ad953a14c720a95b63a1faf' },
+      { ...order, symbol: undefined },
+    ]
+    for (const o of orders) {
+      const { bot, events } = makeBot()
+      await bot.handleOrderErrors(REPLY, o, 'placeOrder')
+      const text: string = events[0].description
+      expect(text.startsWith('Error: Not enough balance ')).to.equal(true)
+      expect(
+        text.endsWith(
+          `, balance total - 10000 USDT, free - 3000 USDT, required - 935 USDT, exchange reply - ${REPLY}`,
+        ),
+      ).to.equal(true)
+    }
+  })
 })
