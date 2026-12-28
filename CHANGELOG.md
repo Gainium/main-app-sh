@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.160.4] - 2026-12-28
+
+### Fixed
+
+- A deal that closes while its bot is starting or stopping no longer leaves its remaining orders open on the exchange
+
 ## [1.160.3] - 2026-12-27
 
 ### Fixed
