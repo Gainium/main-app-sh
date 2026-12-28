@@ -21,6 +21,7 @@ import { describe, it, before, after } from 'mocha'
 import { expect } from 'chai'
 import { createRequire } from 'module'
 import { DealStats } from './worker/statsService'
+import { InFlightWork } from './inFlightWork'
 import {
   BotStatusEnum,
   CloseDCATypeEnum,
@@ -122,6 +123,8 @@ describe('spec 503 — a bot stop during a deal close', () => {
       orderStatuses: ['NEW', 'PARTIALLY_FILLED'],
       pairs: new Set([SYMBOL]),
       closeSweepsInFlight: new Set(),
+      dealCloseWork: new InFlightWork(),
+      dealCloseSettleMs: 60_000,
       partiallyFilledFilledSet: new Set(),
       stopsInFlight: 0,
       indicatorCheckTimers: {},
@@ -444,6 +447,223 @@ describe('spec 503 — a bot stop during a deal close', () => {
         expect(rec.cancels).to.deep.equal([])
         expect(rec.sweeps).to.deep.equal([DEAL_ID])
         expect(b.closeSweepsInFlight.has(DEAL_ID)).to.equal(false)
+      })
+    })
+
+    describe(`${kind}, spec 504 — a close waiting behind another one`, () => {
+      const OTHER_ORDER = 'D-RO-71'
+      const settle = (work: Promise<unknown>[], ms = 1500) =>
+        Promise.race([
+          Promise.all(work).then(() => 'done'),
+          new Promise((r) => setTimeout(() => r('hung'), ms)),
+        ])
+      const tick = () => new Promise((r) => setTimeout(r, 20))
+
+      /** Two deals of one bot closed at the same moment, each with orders. */
+      const twoCloses = () => {
+        const { b, rec } = closingBot(kind, {
+          stored: [
+            ...LADDER.map((id) => row(id)),
+            row(OTHER_ORDER, { dealId: OTHER_DEAL_ID }),
+          ],
+        })
+        b.setDeal(dealDoc(OTHER_DEAL_ID, DCADealStatusEnum.closed))
+        const done = {
+          closeTime: [] as string[],
+          stats: [] as string[],
+          alerts: [] as string[],
+          opened: [] as string[],
+          ranges: 0,
+          stops: 0,
+        }
+        b.saveDeal = (d: any, upd: any) => {
+          if (upd.closeTime) done.closeTime.push(d.deal._id)
+        }
+        b.botUpdateStats = (_: string, d: any) => done.stats.push(d.deal._id)
+        b.sendDealClosedAlert = (d: any) => done.alerts.push(d._id)
+        b.openNewDeal = async (_: string, s: string) => done.opened.push(s)
+        b.setRangeOrError = () => (done.ranges += 1)
+        b.sendBotClosed = () => (done.stops += 1)
+        b.getAggregatedSettings = async () => ({ startCondition: 'ASAP' })
+        b.checkInRange = async () => true
+        b.settleRemainderSweeps = async () => undefined
+        b.filterCoinsByVolume = async (_: string, l: string[]) => l
+        return { b, rec, done }
+      }
+
+      /** Both closes finished: orders gone, each result recorded once. */
+      const bothRecorded = (rec: any, done: any) => {
+        const both = [DEAL_ID, OTHER_DEAL_ID]
+        expect(errors(rec)).to.deep.equal([])
+        expect(rec.cancels.slice().sort()).to.deep.equal(
+          [...LADDER, OTHER_ORDER].sort(),
+        )
+        expect(done.closeTime).to.deep.equal(both)
+        expect(done.stats).to.deep.equal(both)
+        expect(done.alerts).to.deep.equal(both)
+        expect(rec.sweeps).to.deep.equal([])
+      }
+
+      it('§1.0 control: both closes finish when nothing stops the bot', async () => {
+        const { b, rec, done } = twoCloses()
+        const step = holdAt(b, 'updateBotDeals')
+        const first = close(b)
+        await step.at
+        const second = close(b, OTHER_DEAL_ID)
+        step.release()
+        expect(await settle([first, second])).to.equal('done')
+        bothRecorded(rec, done)
+      })
+
+      it('§1.1 both finish when the bot is stopped meanwhile', async () => {
+        const { b, rec, done } = twoCloses()
+        const step = holdAt(b, 'updateBotDeals')
+        const first = close(b)
+        await step.at
+        const second = close(b, OTHER_DEAL_ID)
+        const stopping = b.stop(CloseDCATypeEnum.leave)
+        await tick()
+        step.release()
+        expect(await settle([first, second, stopping])).to.equal('done')
+        bothRecorded(rec, done)
+        // The stop itself is complete, and nobody is asked to stop again.
+        expect(done.stops).to.equal(1)
+        expect(await first).to.equal(false)
+        expect(await second).to.equal(false)
+        expect(b.data.status).to.equal(BotStatusEnum.closed)
+        expect(b.deals.size).to.equal(0)
+        expect(b.orders.size).to.equal(0)
+        expect(done.opened).to.deep.equal([])
+      })
+
+      it('§1.2 both finish when the worker starts the bot meanwhile', async () => {
+        const { b, rec, done } = twoCloses()
+        const later = async () => undefined
+        b.data.status = BotStatusEnum.open
+        b.closeAfterTpFilled = false
+        const loads: number[] = []
+        b.db = { updateData: later }
+        b.loadData = async () => {
+          loads.push(done.closeTime.length)
+          throw new Error('end of the part under test')
+        }
+        b.onStartEnd = later
+        b.serviceRestart = true
+        const step = holdAt(b, 'updateBotDeals')
+        const first = close(b)
+        await step.at
+        const second = close(b, OTHER_DEAL_ID)
+        const starting = b.start(true)
+        await tick()
+        step.release()
+        expect(await settle([first, second, starting])).to.equal('done')
+        rec.logs = rec.logs.filter((l) => !l.includes('end of the part'))
+        bothRecorded(rec, done)
+        // Recorded before the deals are read back, and the start itself is
+        // what opens the next deal.
+        expect(loads).to.deep.equal([2])
+        expect(done.opened).to.deep.equal([])
+      })
+
+      it('§2.1 the auto-stop inside the first close returns, and the second still finishes', async () => {
+        const { b, rec, done } = twoCloses()
+        delete b.checkClosedDeals
+        b.data.status = BotStatusEnum.open
+        b.data.profit = { totalUsd: 10 }
+        b.closeAfterTpFilled = false
+        b.allowedMethods = new Set(['checkClosedDeals'])
+        b.getAggregatedSettings = async () => ({
+          startCondition: 'ASAP',
+          useBotController: true,
+          useCloseAfterX: true,
+          closeAfterX: '1',
+          useCloseAfterXprofit: true,
+          closeAfterXprofitCond: 'gt',
+          closeAfterXprofitValue: '5',
+        })
+        b.dealsDb.countData = async () => ({
+          status: StatusEnum.ok,
+          data: { result: 2 },
+        })
+        const step = holdAt(b, 'updateBotDeals')
+        const first = close(b)
+        await step.at
+        const second = close(b, OTHER_DEAL_ID)
+        step.release()
+        expect(await settle([first, second])).to.equal('done')
+        bothRecorded(rec, done)
+        expect(done.stops).to.equal(1)
+        expect(b.data.status).to.equal(BotStatusEnum.closed)
+        expect(b.deals.size).to.equal(0)
+        expect(done.opened.length + done.ranges).to.equal(0)
+      })
+
+      it('§2.2 a close that never returns does not block the stop, and what waited still finishes', async () => {
+        const { b, rec, done } = twoCloses()
+        b.dealCloseSettleMs = 50
+        const step = holdAt(b, 'updateBotDeals')
+        const first = close(b)
+        await step.at
+        const second = close(b, OTHER_DEAL_ID)
+        expect(await settle([b.stop(CloseDCATypeEnum.leave)])).to.equal('done')
+        expect(done.closeTime).to.deep.equal([])
+        step.release()
+        expect(await settle([first, second])).to.equal('done')
+        bothRecorded(rec, done)
+      })
+
+      it('§2.4 a bot auto-stopped out of its price range stays closed', async () => {
+        const { b, rec, done } = twoCloses()
+        delete b.checkClosedDeals
+        delete b.setRangeOrError
+        delete b.checkInRange
+        const settings = {
+          startCondition: 'ASAP',
+          useBotController: true,
+          useCloseAfterX: true,
+          closeAfterX: '1',
+          useStaticPriceFilter: true,
+          minOpenDeal: '100',
+        }
+        b.data = {
+          ...b.data,
+          status: BotStatusEnum.open,
+          workingShift: [],
+          settings: { ...b.data.settings, ...settings, pair: [SYMBOL] },
+        }
+        b.closeAfterTpFilled = false
+        b.allowedMethods = new Set(['checkClosedDeals', 'checkInRange'])
+        b.getAggregatedSettings = async () => settings
+        b.checkInDynamicRange = async () => true
+        b.getLatestPrice = async () => 1
+        b.getWorkingTimeNumber = () => 0
+        b.dealsDb.countData = async () => ({
+          status: StatusEnum.ok,
+          data: { result: 1 },
+        })
+        expect(await settle([close(b)])).to.equal('done')
+        expect(errors(rec)).to.deep.equal([])
+        expect(done.stops).to.equal(1)
+        expect(b.data.status).to.equal(BotStatusEnum.closed)
+      })
+
+      it('§3.1 a queued order placement is still dropped by the stop', async () => {
+        const { b } = twoCloses()
+        const ran: string[] = []
+        const placing = holdAt(b, 'placed')
+        b.placeOrdersHoldingDealLock = async (...[, , , orders]: any[]) => {
+          ran.push(orders)
+          await b.placed()
+        }
+        b.data.status = BotStatusEnum.open
+        const running = b.placeOrders(BOT_ID, SYMBOL, DEAL_ID, 'first')
+        await placing.at
+        const queued = b.placeOrders(BOT_ID, SYMBOL, DEAL_ID, 'second')
+        await b.stop(CloseDCATypeEnum.leave)
+        placing.release()
+        expect(await settle([running])).to.equal('done')
+        expect(await settle([queued], 200)).to.equal('hung')
+        expect(ran).to.deep.equal(['first'])
       })
     })
   }

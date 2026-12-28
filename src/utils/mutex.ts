@@ -20,11 +20,17 @@ export function getFixedArray<T>(length: number): T[] {
   return array
 }
 
+/** One id's lock. A caller gets the entry it holds, see {@link IdMutex.release}. */
+export type HeldLock = {
+  queue: Array<(held: HeldLock) => void>
+  locked: boolean
+  current: number
+  /** Cleared, but whoever was waiting is still served in turn. */
+  detached?: boolean
+}
+
 export class IdMutex {
-  private lockMap: Map<
-    string,
-    { queue: Array<() => void>; locked: boolean; current: number }
-  > = new Map()
+  private lockMap: Map<string, HeldLock> = new Map()
   private lockTimers: Map<string, NodeJS.Timeout> = new Map()
 
   constructor(
@@ -55,34 +61,39 @@ export class IdMutex {
     }
   }
 
-  lock(id: string, limit?: number): Promise<void> {
+  lock(id: string, limit?: number): Promise<HeldLock> {
     return new Promise((resolve) => {
       if (this.lockMap.get(id)?.locked) {
         this.lockMap.get(id)?.queue.push(resolve)
       } else {
-        if (!this.lockMap.get(id)) {
-          this.lockMap.set(id, {
-            queue: limit ? getFixedArray(limit) : [],
-            locked: true,
-            current: 0,
-          })
+        const get: HeldLock = this.lockMap.get(id) ?? {
+          queue: limit ? getFixedArray(limit) : [],
+          locked: true,
+          current: 0,
         }
-        const get = this.lockMap.get(id)
-        if (get) {
-          if (this.concurrently) {
-            get.current += 1
-          }
-          get.locked = this.concurrently
-            ? get.current >= this.concurrently
-            : true
+        this.lockMap.set(id, get)
+        if (this.concurrently) {
+          get.current += 1
         }
+        get.locked = this.concurrently ? get.current >= this.concurrently : true
         this.startLockTimer(id)
-        resolve()
+        resolve(get)
       }
     })
   }
 
-  release(id: string) {
+  /**
+   * `held` is what `lock` resolved with. After a `clear` the id may already be
+   * locked by someone else; with `held` a late release leaves that newer lock
+   * alone. Spec `504` §4.
+   */
+  release(id: string, held?: HeldLock) {
+    if (held && this.lockMap.get(id) !== held) {
+      if (held.detached) {
+        held.queue.shift()?.(held)
+      }
+      return
+    }
     this.clearLockTimer(id)
     const get = this.lockMap.get(id)
     const resolve = get?.queue.shift()
@@ -92,7 +103,7 @@ export class IdMutex {
     }
     if (resolve) {
       this.startLockTimer(id)
-      resolve()
+      resolve(get as HeldLock)
     } else {
       if (
         !this.concurrently ||
@@ -103,10 +114,17 @@ export class IdMutex {
     }
   }
 
-  clear(id?: string) {
+  /**
+   * Forget every lock whose id contains `id`. Calls still waiting on them never
+   * run, except those waiting on `keepWaiting`: they are served one by one as
+   * their holder releases, while a new call on that id starts a fresh lock, so
+   * a holder that never returns cannot block it. Spec `504` §4.2.
+   */
+  clear(id?: string, keepWaiting?: string) {
     if (id) {
-      for (const k of this.lockMap.keys()) {
+      for (const [k, entry] of this.lockMap) {
         if (k.includes(id)) {
+          entry.detached = k === keepWaiting
           this.clearLockTimer(k)
           this.lockMap.delete(k)
         }
@@ -141,15 +159,19 @@ export function IdMute(
     const fn = descriptor.value
     descriptor.value = function (...args: unknown[]) {
       const id = getId(...args)
+      let held: HeldLock
       return mutex
         .lock(id, limit)
-        .then(() => fn.apply(this, args))
+        .then((lock) => {
+          held = lock
+          return fn.apply(this, args)
+        })
         .then((res) => {
-          mutex.release(id)
+          mutex.release(id, held)
           return res
         })
         .catch((e) => {
-          mutex.release(id)
+          mutex.release(id, held)
           throw e
         })
     }

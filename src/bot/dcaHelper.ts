@@ -1491,6 +1491,16 @@ function createDCABotHelper<
      */
     dealStartWork = new InFlightWork()
     dealStartSettleMs = 60_000
+    /**
+     * Spec `504`. Deal closes running or waiting for their turn. A stop or a
+     * start lets them finish first, up to `dealCloseSettleMs`; `cleared` marks
+     * those it had to overtake.
+     */
+    dealCloseWork = new InFlightWork()
+    dealCloseSettleMs = 60_000
+    dealClosesRunning: Set<{ dealId: string; cleared: boolean }> = new Set()
+    /** Spec `504` §2. Stops and starts now waiting for the closes. */
+    waitingForDealCloses = 0
     /** Timer for time base trigger */
     timer: NodeJS.Timeout | null
     /** Timeout first time */
@@ -7673,9 +7683,11 @@ function createDCABotHelper<
     private async stopFromDealClose() {
       if (
         this.stopsInFlight > 0 &&
-        this.getOpenDeals().some(
-          (d) => d.deal.status === DCADealStatusEnum.start,
-        )
+        // Spec `504` §2.4: that stop is waiting for this very close.
+        (this.waitingForDealCloses > 0 ||
+          this.getOpenDeals().some(
+            (d) => d.deal.status === DCADealStatusEnum.start,
+          ))
       ) {
         this.handleLog('Bot is already stopping')
         return
@@ -7739,7 +7751,7 @@ function createDCABotHelper<
           closeAfterXprofitCond === IndicatorStartConditionEnum.gt
             ? val > +closeAfterXprofitValue
             : val < +closeAfterXprofitValue
-        if (close) {
+        if (close && this.data.status !== BotStatusEnum.closed) {
           this.handleLog(
             `Close deal after X profit accumulated, profit: ${val}, trigger: ${closeAfterXprofitValue}`,
           )
@@ -8676,7 +8688,6 @@ function createDCABotHelper<
      * @param {boolean} [cancel] Cancel deal orders. Default = true
      * @param {Order} [tpOrder] Take profit order to close deal
      */
-    @IdMute(mutex, (botId: string) => `${botId}processDealClose`)
     async processDealClose(
       _botId: string,
       dealId: string,
@@ -8685,14 +8696,94 @@ function createDCABotHelper<
       cancel = true,
       order?: Order,
     ): Promise<boolean> {
-      return this.processDealCloseHoldingLock(
+      const call = { dealId, cleared: false }
+      this.dealClosesRunning ??= new Set()
+      this.dealClosesRunning.add(call)
+      this.dealCloseWork ??= new InFlightWork()
+      try {
+        return await this.dealCloseWork.run(() =>
+          this.processDealCloseInTurn(
+            _botId,
+            call,
+            profit,
+            reopen,
+            cancel,
+            order,
+          ),
+        )
+      } finally {
+        this.dealClosesRunning.delete(call)
+      }
+    }
+
+    @IdMute(mutex, (botId: string) => `${botId}processDealClose`)
+    private async processDealCloseInTurn(
+      _botId: string,
+      call: { dealId: string; cleared: boolean },
+      profit: { total: number; totalUsd: number },
+      reopen: boolean,
+      cancel: boolean,
+      order?: Order,
+    ): Promise<boolean> {
+      // Spec `504` §2.3: the bot was stopped or started while this close
+      // waited. It finishes the deal; what the bot does next is not its call.
+      const overtaken = call.cleared
+      const stop = await this.processDealCloseHoldingLock(
         _botId,
-        dealId,
+        call.dealId,
         profit,
-        reopen,
+        reopen && !overtaken,
         cancel,
         order,
       )
+      return stop && !overtaken && !this.waitingForDealCloses
+    }
+
+    /**
+     * Spec `504` §2.1: let the deal closes still waiting for their turn finish
+     * before the bot's state is dropped. A close with nothing behind it is not
+     * waited for: a clear does not touch the one that is running.
+     */
+    private async settleDealCloses() {
+      if ((this.dealCloseWork?.size ?? 0) < 2) {
+        return
+      }
+      this.waitingForDealCloses = (this.waitingForDealCloses ?? 0) + 1
+      try {
+        if (!(await this.dealCloseWork.settled(this.dealCloseSettleMs))) {
+          this.handleWarn(
+            `Deal closes still running after ${this.dealCloseSettleMs / 1000}s, they will finish on their own`,
+          )
+        }
+      } finally {
+        this.waitingForDealCloses -= 1
+      }
+    }
+
+    /** Spec `504` §2.4: the bot was stopped while this close was running. */
+    private stoppedDuringClose(dealId: string) {
+      return (
+        this.data?.status === BotStatusEnum.closed &&
+        [...(this.dealClosesRunning ?? [])].some(
+          (c) => c.dealId === dealId && c.cleared,
+        )
+      )
+    }
+
+    /** Spec `504` §2.2: a deal a waiting close still has to read. */
+    private heldForDealClose() {
+      const kept: typeof this.deals = new Map()
+      for (const { dealId } of this.dealClosesRunning ?? []) {
+        const deal = this.getDeal(dealId)
+        if (
+          deal &&
+          deal.deal.status !== DCADealStatusEnum.open &&
+          deal.deal.status !== DCADealStatusEnum.start
+        ) {
+          kept.set(dealId, deal)
+        }
+      }
+      return kept
     }
 
     /**
@@ -8970,7 +9061,14 @@ function createDCABotHelper<
         if (!reopen) {
           this.handleDebug(`Not reopen after ${dealId}`)
         }
-        if (reopen && !silent) {
+        // Spec `504` §2.4: a start waiting for this close opens the next deal,
+        // and a bot this close has just auto-stopped opens none.
+        if (
+          reopen &&
+          !silent &&
+          !this.waitingForDealCloses &&
+          !this.stoppedDuringClose(dealId)
+        ) {
           // Spec `226` §1.1.1: the next deal's entry must not sit in the way of
           // this deal's remainder sweep, or the venue cancels the sweep as a
           // self trade and its coins stay in the account, tracked by no deal.
@@ -40050,6 +40148,7 @@ function createDCABotHelper<
       if (this.botId && this.db) {
         await this.db.updateData({ _id: this.botId }, { locked: true })
       }
+      await this.settleDealCloses()
       this.finishLoad = false
       this.startTime = +new Date()
       this.clearClassProperties(undefined, true)
@@ -40521,6 +40620,10 @@ function createDCABotHelper<
         }
         let userStreamClosed = false
         if (!closeType || openDeals.length === 0) {
+          // The auto-stop runs inside a close, so it cannot wait for the rest.
+          if (!holdingCloseLock) {
+            await this.settleDealCloses()
+          }
           if (this.redisSubGlobal) {
             for (const pair of await this.redisSubKeys([...this.pairs])) {
               this.redisSubGlobal.unsubscribe(pair, this.redisSubCb)
@@ -40528,7 +40631,7 @@ function createDCABotHelper<
           }
           this.closeUserStream()
           userStreamClosed = true
-          this.deals = new Map()
+          this.deals = this.heldForDealClose()
           for (const i of this.indicators.values()) {
             await this.sendIndicatorUnsubscribeEvent(i.id, i.room, i.cb, false)
           }
@@ -40553,6 +40656,9 @@ function createDCABotHelper<
           this.data?.status === BotStatusEnum.closed &&
           openDeals.length === 0
         ) {
+          if (!holdingCloseLock) {
+            await this.settleDealCloses()
+          }
           if (!userStreamClosed) {
             // The bot had an open deal when it was stopped, so the branch
             // above skipped the stream teardown; the deal has now closed and
@@ -45661,7 +45767,11 @@ function createDCABotHelper<
       this.requestedCloseExecution?.clear()
       this.entryTriggerPrice?.clear()
       this.lastReduceOrderId?.clear()
-      mutex.clear(this.botId)
+      // Spec `504` §2.2: every waiting call is dropped, except a deal close.
+      for (const call of this.dealClosesRunning ?? []) {
+        call.cleared = true
+      }
+      mutex.clear(this.botId, `${this.botId}processDealClose`)
       mutexConcurrently.clear(this.botId)
       mutexPriceConcurrently.clear(this.botId)
       this.pendingClose = new Set()
