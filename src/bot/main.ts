@@ -363,6 +363,7 @@ import { isComboFundsOrderRow } from './combo/comboDealFunds'
 import Bot from '.'
 import { SKIP_REDIS } from '../config'
 import { paceAccountLookup } from './reconcilePacing'
+import { averageFillPrice } from './fillPrice'
 import {
   closingOrderSl,
   orderCreatedEventDescription,
@@ -9540,7 +9541,7 @@ class MainBot<T extends IMainBot> {
         msg.symbol = pair
       }
     }
-    const ed = await this.getExchangeInfo(msg.symbol)
+    let ed = await this.getExchangeInfo(msg.symbol)
     const orderId = this.getOrderStatus(msg)
     const base = parseFloat(msg.totalTradeQuantity)
     const updateTime = msg.orderTime || msg.eventTime || new Date().getTime()
@@ -9548,14 +9549,13 @@ class MainBot<T extends IMainBot> {
       msg.eventType === 'executionReport'
         ? parseFloat(msg.totalQuoteTradeQuantity)
         : 0
-    let price =
-      msg.eventType === 'executionReport'
+    const reportPrice = (precision?: number) =>
+      (msg.eventType === 'executionReport'
         ? quote !== 0 && base !== 0
-          ? this.math.round(quote / base, ed?.priceAssetPrecision)
+          ? averageFillPrice(quote, base, precision)
           : parseFloat(msg.price)
-        : +msg.averagePrice || +msg.price
-    price = isNaN(price) ? 0 : price
-    price = price || +msg.price
+        : +msg.averagePrice || +msg.price) || +msg.price
+    let price = reportPrice(ed?.priceAssetPrecision)
     if (msg.liquidation && this.futures) {
       const liquidationOrder: Order = {
         symbol: msg.symbol,
@@ -9644,6 +9644,12 @@ class MainBot<T extends IMainBot> {
     }
     if (!find) {
       return null
+    }
+    // Kraken spot's closing report can arrive without a pair. The stored order
+    // knows it, and with it the precision of the price (spec 509 §4.1).
+    if (!ed && find.symbol) {
+      ed = await this.getExchangeInfo(find.symbol)
+      price = reportPrice(ed?.priceAssetPrecision)
     }
     if (
       process &&
@@ -9820,8 +9826,9 @@ class MainBot<T extends IMainBot> {
           quote !== 0 &&
           Number.isFinite(base) &&
           base !== 0
-        ? this.math.round(
-            quote / base,
+        ? averageFillPrice(
+            quote,
+            base,
             (await this.getExchangeInfo(o.symbol))?.priceAssetPrecision,
           )
         : +o.price

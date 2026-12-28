@@ -72,6 +72,7 @@ import {
 } from './gridPositionFills'
 import { marketClosedLevelKey } from './marketClosedRetry'
 import { newestAnchorFill } from './gridAnchorFill'
+import { priceBeforeTwoDecimalRounding } from './fillPrice'
 import {
   GRID_TRAILING_EVENT,
   GRID_TRAILING_SETTLE_MS,
@@ -392,6 +393,29 @@ function createBotHelper<
       )
     }
     /**
+     * A Kraken spot fill used to be stored at two decimals when its report
+     * named no pair. Restarting from that price sells where the grid should
+     * buy, so the price is read back from the fill itself (spec 509 §4.4).
+     */
+    private async restoreLastFilledPrice(): Promise<void> {
+      const last = this.lastFilled
+      if (!last || !this.krakenSpot) {
+        return
+      }
+      const price = priceBeforeTwoDecimalRounding(
+        last,
+        (await this.getExchangeInfo(last.symbol))?.priceAssetPrecision,
+      )
+      if (price === undefined) {
+        return
+      }
+      this.handleLog(
+        `Last filled ${last.clientOrderId} was stored at ${last.price}, filled at ${price}`,
+      )
+      this.lastFilled = { ...last, price: `${price}` }
+    }
+
+    /**
      * Read orders from {@link MainBot#_loadOrders}<br />
      *
      * Find last filled order and set to @link BotHelper#lastFilled}
@@ -459,6 +483,7 @@ function createBotHelper<
                 )[0] ||
                 null)
           }
+          await this.restoreLastFilledPrice()
         }
         if (this.futures && this.data) {
           const lastTP =
