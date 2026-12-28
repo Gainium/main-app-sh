@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.160.14] - 2026-12-28
+
+### Fixed
+
+- A deal that closes just as its bot stops, or as the worker restarts, still gets its close time, statistics and closed alert
+
 ## [1.160.13] - 2026-12-28
 
 ### Fixed
