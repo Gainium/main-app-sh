@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.160.13] - 2026-12-28
+
+### Fixed
+
+- Grid bot books an order that fills while a restart is still placing it, places its opposite order and no longer buys or sells that level again; a fill of the last 7 days without a trade is booked on the next restart
+
 ## [1.160.12] - 2026-12-28
 
 ### Fixed
