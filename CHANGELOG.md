@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.160.10] - 2026-12-28
+
+### Fixed
+
+- Four monitoring checks matched a fixed message prefix, and a
+
 ## [1.160.9] - 2026-12-28
 
 ### Fixed
