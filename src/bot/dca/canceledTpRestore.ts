@@ -43,6 +43,8 @@ export type CanceledTpRestoreInputs = {
   /** `shouldProceed()` — false in a dry run. */
   proceed: boolean
   botStatus: BotStatusEnum | string | null | undefined
+  /** `blockPriceCheck`: a stop that closes the deals is under way. */
+  stopping?: boolean
   /** `undefined` when the deal is no longer held by this worker. */
   dealStatus: DCADealStatusEnum | string | null | undefined
   /** `closeBySl || closeByTp` — a close is in flight in this worker. */
@@ -69,11 +71,12 @@ export const decideCanceledTpRestore = (
   if (!i.proceed) {
     return { action: 'skip', reason: 'bot may not trade' }
   }
-  if (
-    i.botStatus === BotStatusEnum.closed ||
-    i.botStatus === BotStatusEnum.archive
-  ) {
+  // A bot stopped leaving its deals open still manages them. Spec `505` §3.3.
+  if (i.botStatus === BotStatusEnum.archive) {
     return { action: 'skip', reason: `bot is ${i.botStatus}` }
+  }
+  if (i.stopping) {
+    return { action: 'skip', reason: 'the bot is being stopped' }
   }
   // `open` only: a deal in `start` has no filled entry to protect, and the
   // restart path's broader "not closed or cancelled" is not needed here.

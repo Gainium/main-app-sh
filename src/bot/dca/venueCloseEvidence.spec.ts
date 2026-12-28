@@ -351,6 +351,9 @@ const buildBot = (venue: {
     async getLatestPrice() {
       return 1
     }
+    getOrdersByStatusAndDealId() {
+      return []
+    }
     botEventDb = {
       createData: (e: any) => calls.events.push(e),
     }

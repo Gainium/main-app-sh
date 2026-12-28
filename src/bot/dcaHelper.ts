@@ -566,6 +566,8 @@ import {
   reconcileDealAgainstVenue,
   reconcileSpotDealAgainstVenue,
   restingTpPositionGoneMessage,
+  takeProfitCanceledPositionGoneMessage,
+  findVenuePosition,
   dealClosedFromVenueFillsMessage,
   dealClosedOutsideProfitUnknownMessage,
   dealSettledByExchangeMessage,
@@ -1252,6 +1254,24 @@ const restingTpPositionGoneBackoff = new RetryBackoff({
  * that comes back empty once, mid-outage, must not close a live deal.
  */
 export const restingTpPositionGoneCloseAfterMs = 60 * 60 * 1000
+
+/**
+ * Spec `505` §3.2. A deal whose DCA orders are off the book because the venue
+ * holds no position for it. Apart from the take-profit episode above, because
+ * it outlives it: an entry that fills while it is being cancelled gives the
+ * account a position again, which ends that episode, but not this hold. Kept
+ * in Redis so a restarted worker does not send the ladder again.
+ */
+const goneEntriesHold = new RetryBackoff({
+  namespace: 'pge',
+  minMs: restingTpPositionGoneBackoffMinMs,
+  maxMs: restingTpPositionGoneBackoffMinMs,
+  memoryMs: 7 * 24 * 60 * 60 * 1000,
+})
+/** Spec `505` §3.4: how soon the first re-read under a new hold runs. */
+export const goneEntriesRecheckMs = 60 * 1000
+/** Spec `505` §3.5: below this share of the deal's size, it is not back. */
+const goneEntriesBackShare = 0.99
 
 export { notionalReasons }
 
@@ -10402,6 +10422,12 @@ function createDCABotHelper<
       const symbol = d.deal.symbol.symbol
       const price = _price ?? (await this.getLatestPrice(symbol))
       if (!price) {
+        return
+      }
+      if (await this.holdDcaOrderForGonePosition(`${d.deal._id}`)) {
+        this.handleLog(
+          `Deal ${d.deal._id}: DCA level ${index} not sent, the exchange holds no position for the deal`,
+        )
         return
       }
       const dcaOrder = await this.indicatorDcaLevelGrid(d, index, price)
@@ -28358,12 +28384,20 @@ function createDCABotHelper<
         this.endMethod(_id)
         return
       }
+      const addingSide = this.isLong ? OrderSideEnum.buy : OrderSideEnum.sell
+      const isAdd = (g: Grid) =>
+        g.type === TypeOrderEnum.dealRegular && g.side === addingSide
+      // Spec 505 §3.2: no DCA order for a position the venue no longer holds.
+      const goneAdds = orders.new.filter(isAdd).length
+      if (goneAdds && (await this.holdDcaOrderForGonePosition(dealId))) {
+        this.handleLog(
+          `Deal ${dealId}: ${goneAdds} DCA order(s) not sent, the exchange holds no position for the deal`,
+        )
+        orders = { ...orders, new: orders.new.filter((g) => !isAdd(g)) }
+      }
       // Spec 285 §4.2: a DCA order that adds to this deal's side is held
       // while the one-way account holds the other direction on the symbol.
-      const addingSide = this.isLong ? OrderSideEnum.buy : OrderSideEnum.sell
-      const adds = orders.new.filter(
-        (g) => g.type === TypeOrderEnum.dealRegular && g.side === addingSide,
-      )
+      const adds = orders.new.filter(isAdd)
       if (
         adds.length &&
         (await this.holdDcaOrderAgainstOpposingPosition(pair))
@@ -37010,6 +37044,12 @@ function createDCABotHelper<
       if (this.dealBookRebuildInFlight(dealId)) {
         return false
       }
+      if (await this.holdDcaOrderForGonePosition(dealId)) {
+        this.handleLog(
+          `Deal ${dealId}: ${order.clientOrderId} not placed again, the exchange holds no position for the deal`,
+        )
+        return false
+      }
       const level = venueCanceledDcaLevel({
         order,
         currentOrders: findDeal.currentOrders,
@@ -37680,6 +37720,7 @@ function createDCABotHelper<
       const decision = decideCanceledTpRestore({
         proceed: this.shouldProceed(),
         botStatus: this.data?.status,
+        stopping: !!this.blockPriceCheck,
         dealStatus: deal?.deal.status,
         closing: Boolean(deal?.closeBySl || deal?.closeByTp),
         marketClose: deal ? await this.isDealForTPLevelCheck(deal) : false,
@@ -37698,12 +37739,15 @@ function createDCABotHelper<
         return
       }
       if (decision.action === 'skip') {
-        this.handleDebug(
+        this.handleLog(
           `Deal ${dealId} canceled TP not restored: ${decision.reason}`,
         )
         return
       }
       if (!deal) {
+        return
+      }
+      if (await this.canceledTpPositionGone(deal)) {
         return
       }
       this.handleLog(
@@ -42354,7 +42398,8 @@ function createDCABotHelper<
       if (
         (await this.holdDcaOrderAgainstOpposingPosition(symbol)) ||
         (await this.holdForTokenRatioChange(dealId)) ||
-        (await this.holdForSpotShortfall(dealId))
+        (await this.holdForSpotShortfall(dealId)) ||
+        (await this.holdDcaOrderForGonePosition(dealId))
       ) {
         this.handleLog(
           `Deal ${dealId}: trailing DCA level ${order.levelNumber} held; it is sent when price reaches it again`,
@@ -42428,7 +42473,8 @@ function createDCABotHelper<
       if (
         (await this.holdDcaOrderAgainstOpposingPosition(symbol)) ||
         (await this.holdForTokenRatioChange(dealId)) ||
-        (await this.holdForSpotShortfall(dealId))
+        (await this.holdForSpotShortfall(dealId)) ||
+        (await this.holdDcaOrderForGonePosition(dealId))
       ) {
         this.handleLog(
           `Deal ${dealId}: trailing DCA levels [${grids.map((g) => g.levelNumber).join(', ')}] held; they are sent when price reaches them again`,
@@ -42799,6 +42845,13 @@ function createDCABotHelper<
         const live = this.getDeal(dealId)
         if (!live || live.deal.status !== DCADealStatusEnum.open) {
           await this.clearDcaChase(dealId, 'the deal is no longer open')
+          return
+        }
+        if (!unconfirmed && (await this.holdDcaOrderForGonePosition(dealId))) {
+          await this.clearDcaChase(
+            dealId,
+            'the exchange holds no position for the deal',
+          )
           return
         }
         const timeoutMs = chase.timeoutSec * 1000
@@ -43955,6 +44008,10 @@ function createDCABotHelper<
             if (await this.holdForSpotShortfall(`${deal.deal._id}`)) {
               continue
             }
+            // Spec 505: nor into a position the venue no longer holds.
+            if (await this.holdDcaOrderForGonePosition(`${deal.deal._id}`)) {
+              continue
+            }
             const ed = await this.getExchangeInfo(deal.deal.symbol.symbol)
             if (ed) {
               this.dealsByMarketProcessing.add(key)
@@ -44159,31 +44216,51 @@ function createDCABotHelper<
       if (!this.exchange) {
         return
       }
-      const positions = await this.exchange.futures_getPositions(symbol)
-      const answered = positions?.status === StatusEnum.ok
       // `closeDeal` is the reconciler's "the venue holds nothing for this
       // deal"; here it only decides whether to hold the take-profit back.
-      const verdict = reconcileDealAgainstVenue(
-        answered && positions.data
-          ? { kind: 'positions', positions: positions.data }
-          : { kind: 'unavailable' },
-        symbol,
-        this.isLong ? 'LONG' : 'SHORT',
-        !!this.hedge,
-      )
+      const { answered, verdict } = await this.readDealPosition(symbol)
       if (!verdict.closeDeal) {
         if (answered) {
           await this.endRestingTpGoneEpisode(dealId)
+          // Spec `505` §3.5: a hold on the deal's entries outlives the episode.
+          if (await this.goneEntriesHeld(dealId)) {
+            await this.armRestingTpGoneRecheck(dealId, {}, goneEntriesRecheckMs)
+          }
         }
         this.handleDebug(
           `Deal ${dealId} TP refused (${reason}); ${verdict.verdict} — the take profit is retried as usual`,
         )
         return
       }
+      await this.noteDealPositionGone(deal, reason, verdict.verdict, 'refused')
+    }
+
+    /**
+     * The venue answered that it holds no position for `deal`: take its DCA
+     * orders off the book (spec `505`), keep its take-profit back, and close
+     * the deal once that answer has stood for an hour (spec `277` §1.3).
+     *
+     * @param cause what showed it: a take-profit refused, or one cancelled on
+     * the exchange.
+     */
+    private async noteDealPositionGone(
+      deal: FullDeal<ExcludeDoc<Deal>>,
+      reason: string,
+      verdict: string,
+      cause: 'refused' | 'canceled',
+    ) {
+      const dealId = `${deal.deal._id}`
+      const symbol = deal.deal.symbol.symbol
       const state = await restingTpPositionGoneBackoff.record(
         [this.botId, dealId],
         reason,
       )
+      await this.cancelGoneEntries(deal, reason)
+      const held = await this.goneEntriesHeld(dealId)
+      const what =
+        cause === 'refused'
+          ? `TP refused (${reason})`
+          : 'TP canceled on the exchange'
       // Spec `277` §1.3. Once the venue has kept saying "no position" for an
       // hour, the deal is closed as closed outside the bot, through the same
       // two-reading reconciliation a take-profit level uses: booked at the
@@ -44193,46 +44270,345 @@ function createDCABotHelper<
       const goneForMs = +new Date() - (state.firstAt ?? +new Date())
       if (goneForMs >= restingTpPositionGoneCloseAfterMs) {
         this.handleLog(
-          `Deal ${dealId} TP refused (${reason}) and ${verdict.verdict} on ${this.data?.exchange} since ${new Date(+new Date() - goneForMs).toISOString()} — reconciling the deal closed`,
+          `Deal ${dealId} ${what} and ${verdict} on ${this.data?.exchange} since ${new Date(+new Date() - goneForMs).toISOString()} — reconciling the deal closed`,
         )
         const pending = this.restingTpGoneRechecks?.get(dealId)
         if (pending) {
           clearTimeout(pending)
           this.restingTpGoneRechecks.delete(dealId)
         }
-        await this.reconcileDealPosition(
+        const settled = await this.reconcileDealPosition(
           deal,
           reason,
-          'had its take profit refused',
+          cause === 'refused'
+            ? 'had its take profit refused'
+            : 'had its take profit canceled on the exchange',
           this.settleFromVenueFills(dealId),
         )
+        if (held && !settled && !this.positionReprobes?.get(dealId)) {
+          await this.armRestingTpGoneRecheck(
+            dealId,
+            state,
+            restingTpPositionGoneBackoffMinMs,
+          )
+        }
         return
       }
       this.handleLog(
-        `Deal ${dealId} TP refused (${reason}) and ${verdict.verdict} on ${this.data?.exchange} — not re-sending the take profit until ${new Date(state.until).toISOString()} (refusal ${state.attempt}); the deal stays open`,
+        `Deal ${dealId} ${what} and ${verdict} on ${this.data?.exchange} — not re-sending the take profit until ${new Date(state.until).toISOString()} (reading ${state.attempt}); the deal stays open`,
       )
       // Spec `360` §3.2: read the position again when the hour is up, instead
       // of waiting for the next pass to send (and the venue to refuse) a
       // take-profit — passes can be many hours apart.
-      await this.armRestingTpGoneRecheck(dealId, state)
+      await this.armRestingTpGoneRecheck(
+        dealId,
+        state,
+        held ? this.goneRecheckDelay(state, goneEntriesRecheckMs) : undefined,
+      )
       if (state.attempt === 1 && this.shouldProceed()) {
         this.botEventDb.createData({
           userId: this.userId,
           botId: this.botId,
           event: 'Deal',
           botType: this.botType,
-          description: restingTpPositionGoneMessage({
-            dealId,
-            symbol,
-            exchange: `${this.data?.exchange ?? ''}`,
-            reason,
-          }),
+          description:
+            cause === 'refused'
+              ? restingTpPositionGoneMessage({
+                  dealId,
+                  symbol,
+                  exchange: `${this.data?.exchange ?? ''}`,
+                  reason,
+                })
+              : takeProfitCanceledPositionGoneMessage({
+                  dealId,
+                  symbol,
+                  exchange: `${this.data?.exchange ?? ''}`,
+                }),
           paperContext: !!this.data?.paperContext,
           deal: dealId,
           symbol,
           type: MessageTypeEnum.warning,
         })
       }
+    }
+
+    /**
+     * What the venue says it holds for a deal of this bot on `symbol`: in
+     * hedge mode on the deal's own side, on a one-way account anything at all
+     * (a sibling deal's share reads as held, which cancels nothing). A read
+     * that fails is not an answer.
+     */
+    private async readDealPosition(symbol: string) {
+      const read = await this.exchange
+        ?.futures_getPositions(symbol)
+        .catch((e: unknown) => {
+          this.handleWarn(
+            `Cannot read the ${symbol} position: ${(e as Error)?.message ?? e}`,
+          )
+          return undefined
+        })
+      const positions =
+        read?.status === StatusEnum.ok && read.data ? read.data : undefined
+      return {
+        answered: read?.status === StatusEnum.ok,
+        positions,
+        verdict: reconcileDealAgainstVenue(
+          positions
+            ? { kind: 'positions', positions }
+            : { kind: 'unavailable' },
+          symbol,
+          this.isLong ? 'LONG' : 'SHORT',
+          !!this.hedge,
+        ),
+      }
+    }
+
+    /** Spec `505`: a futures DCA bot on an exchange. Combo has its own grids. */
+    private holdsGoneEntries(): boolean {
+      return !!this.futures && !!this.exchange && this.botType === BotType.dca
+    }
+
+    private async goneEntriesHeld(dealId: string): Promise<boolean> {
+      return (
+        this.holdsGoneEntries() &&
+        !!(await goneEntriesHold.peek([this.botId, dealId]))
+      )
+    }
+
+    /** The next re-read: after `delayMs`, or when the hour is up if sooner. */
+    private goneRecheckDelay(
+      episode: { firstAt?: number },
+      delayMs: number,
+    ): number {
+      const hourLeft =
+        (episode.firstAt ?? Date.now()) +
+        restingTpPositionGoneCloseAfterMs -
+        Date.now()
+      return Math.min(
+        delayMs,
+        Math.max(hourLeft, 0) + POSITION_REPROBE_MARGIN_MS,
+      )
+    }
+
+    /**
+     * Spec `505` §3.2. Whether a DCA order of the deal must not be sent
+     * because the venue has said it holds no position for it. Sending it would
+     * put the user back into a trade they left. A re-read is always pending
+     * while this answers true, so the ladder comes back with the position.
+     */
+    protected async holdDcaOrderForGonePosition(
+      dealId: string,
+    ): Promise<boolean> {
+      if (!this.holdsGoneEntries()) {
+        return false
+      }
+      const key = [this.botId, dealId]
+      const held = await goneEntriesHold.peek(key)
+      if (!held) {
+        const episode = await restingTpPositionGoneBackoff.peek(key)
+        if (!episode) {
+          return false
+        }
+        await goneEntriesHold.record(key, episode.reason)
+      }
+      if (!held || !this.restingTpGoneRechecks?.get(dealId)) {
+        await this.armRestingTpGoneRecheck(dealId, {}, goneEntriesRecheckMs)
+      }
+      return true
+    }
+
+    /**
+     * On a one-way account two opposite deals can net to nothing, and an empty
+     * position then says nothing about this one.
+     */
+    private async oppositeDealMayNet(symbol: string): Promise<boolean> {
+      return (
+        !this.hedge &&
+        !!(await this.findOpposingDealHolder(
+          symbol,
+          this.isLong ? StrategyEnum.short : StrategyEnum.long,
+        ))
+      )
+    }
+
+    /**
+     * Spec `505` §3.1. Take the deal's resting DCA and add-funds orders off
+     * the exchange. The hold is recorded first, so nothing sends them again
+     * meanwhile. One that filled under its cancel is booked like any fill; one
+     * the venue did not cancel stays tracked and the next re-read tries again.
+     */
+    private async cancelGoneEntries(
+      deal: FullDeal<ExcludeDoc<Deal>>,
+      reason: string,
+    ) {
+      if (!this.holdsGoneEntries()) {
+        return
+      }
+      const dealId = `${deal.deal._id}`
+      const symbol = deal.deal.symbol.symbol
+      const addingSide = this.isLong ? OrderSideEnum.buy : OrderSideEnum.sell
+      const entries = this.getOrdersByStatusAndDealId({
+        dealId,
+        status: ['NEW', 'PARTIALLY_FILLED'],
+      }).filter(
+        (o) =>
+          o.typeOrder === TypeOrderEnum.dealRegular &&
+          `${o.side}`.toUpperCase() === `${addingSide}`.toUpperCase() &&
+          !o.reduceFundsId,
+      )
+      if (!entries.length) {
+        return
+      }
+      if (await this.oppositeDealMayNet(symbol)) {
+        this.handleLog(
+          `Deal ${dealId}: ${entries.length} DCA order(s) kept, an opposite deal on ${symbol} may net this one's position out`,
+        )
+        return
+      }
+      await goneEntriesHold.record([this.botId, dealId], reason)
+      this.handleLog(
+        `Deal ${dealId}: the exchange holds no position for the deal, cancel its ${entries.length} DCA order(s)`,
+      )
+      for (const order of entries) {
+        const result = await this.cancelOrderOnExchange(order, false)
+        if (result?.status === 'FILLED') {
+          // Not awaited: the caller may hold the deal lock booking it needs.
+          void this.handleUnknownOrder(result)
+        } else if (
+          order.addFundsId &&
+          result?.status === 'CANCELED' &&
+          !(+result.executedQty > 0)
+        ) {
+          this.dropBaseRemainderEntry(deal, order.addFundsId)
+        }
+      }
+    }
+
+    /**
+     * Spec `505` §3.3. A take-profit was cancelled on the exchange. When the
+     * venue holds no position for the deal either, the user closed it there:
+     * do not place the take-profit again and take the DCA orders off too. A
+     * read the venue does not answer changes nothing.
+     */
+    private async canceledTpPositionGone(
+      deal: FullDeal<ExcludeDoc<Deal>>,
+    ): Promise<boolean> {
+      if (!this.holdsGoneEntries()) {
+        return false
+      }
+      const dealId = `${deal.deal._id}`
+      const { answered, verdict } = await this.readDealPosition(
+        deal.deal.symbol.symbol,
+      )
+      if (verdict.closeDeal) {
+        if (await this.oppositeDealMayNet(deal.deal.symbol.symbol)) {
+          return false
+        }
+        await this.noteDealPositionGone(
+          deal,
+          'the take profit was canceled on the exchange',
+          verdict.verdict,
+          'canceled',
+        )
+        return true
+      }
+      if (answered) {
+        await this.endRestingTpGoneEpisode(dealId)
+        if (await this.goneEntriesHeld(dealId)) {
+          await this.armRestingTpGoneRecheck(dealId, {}, goneEntriesRecheckMs)
+        }
+      }
+      return false
+    }
+
+    /**
+     * Spec `505` §3.5. The venue holds something again for a deal whose DCA
+     * orders were taken off. The whole position: the empty reading was wrong
+     * or the user re-opened it, so the take-profit and the ladder go back.
+     * Less than the deal's own size, or the other side: an entry filled under
+     * its cancel. It gets a take-profit, and no more entries are added to it.
+     */
+    private async resumeGoneEntries(
+      deal: FullDeal<ExcludeDoc<Deal>>,
+      positions: Parameters<typeof findVenuePosition>[0],
+    ) {
+      const dealId = `${deal.deal._id}`
+      const symbol = deal.deal.symbol.symbol
+      const key = [this.botId, dealId]
+      const back = await this.dealPositionIsBack(deal, positions)
+      if (back) {
+        await goneEntriesHold.clear(key)
+      } else {
+        await goneEntriesHold.record(key, 'only part of the position is held')
+      }
+      await this.restoreCanceledTp(this.botId, dealId, 0)
+      if (!back) {
+        // After the take-profit: placing it arms its own, sooner re-read.
+        await this.armRestingTpGoneRecheck(
+          dealId,
+          {},
+          restingTpPositionGoneBackoffMinMs,
+        )
+        return
+      }
+      const live = this.getDeal(dealId)
+      if (!live || live.deal.status !== DCADealStatusEnum.open) {
+        return
+      }
+      const resting = this.getOrdersByStatusAndDealId({
+        dealId,
+        status: ['NEW', 'PARTIALLY_FILLED'],
+      }).filter((o) => !o.addFundsId)
+      const addingSide = this.isLong ? OrderSideEnum.buy : OrderSideEnum.sell
+      const wanted = live.currentOrders.filter(
+        (g) =>
+          g.type === TypeOrderEnum.dealRegular &&
+          g.side === addingSide &&
+          !!venueCanceledDcaLevel({
+            order: { side: g.side, price: g.price, dcaLevel: g.dcaLevel },
+            currentOrders: [g],
+            resting,
+            dealRegular: TypeOrderEnum.dealRegular,
+          }),
+      )
+      if (!wanted.length) {
+        return
+      }
+      this.handleLog(
+        `Deal ${dealId}: the exchange holds its position again, place ${wanted.length} DCA order(s)`,
+      )
+      await this.placeOrders(this.botId, symbol, dealId, {
+        new: wanted.map((g) => ({
+          ...g,
+          newClientOrderId: this.getOrderId('D-RO'),
+        })),
+        cancel: [],
+      })
+    }
+
+    /** Whether the venue holds the deal's whole position on its own side. */
+    private async dealPositionIsBack(
+      deal: FullDeal<ExcludeDoc<Deal>>,
+      positions: Parameters<typeof findVenuePosition>[0],
+    ): Promise<boolean> {
+      const symbol = deal.deal.symbol.symbol
+      const side = this.isLong ? 'LONG' : 'SHORT'
+      const row = findVenuePosition(positions, symbol, side, !!this.hedge)
+      if (!row) {
+        return false
+      }
+      if (!this.hedge && +row.positionAmt > 0 !== !!this.isLong) {
+        return false
+      }
+      const own = this.dealOwnBasePosition(deal)
+      // Some venues answer in contracts.
+      const held = +(await this.convertOrderExecutedQty({
+        symbol,
+        executedQty: `${Math.abs(+row.positionAmt)}`,
+        price: `${deal.deal.avgPrice}`,
+        status: 'NEW',
+      } as Order))
+      return !(own > 0) || !isFinite(held) || held >= own * goneEntriesBackShare
     }
 
     /**
@@ -44312,38 +44688,52 @@ function createDCABotHelper<
         this.botId,
         dealId,
       ])
-      if (!episode) {
+      const held = await this.goneEntriesHeld(dealId)
+      if (!episode && !held) {
         return
       }
       const symbol = live.deal.symbol.symbol
-      const positions = await this.exchange.futures_getPositions(symbol)
-      const answered = positions?.status === StatusEnum.ok
-      const verdict = reconcileDealAgainstVenue(
-        answered && positions.data
-          ? { kind: 'positions', positions: positions.data }
-          : { kind: 'unavailable' },
-        symbol,
-        this.isLong ? 'LONG' : 'SHORT',
-        !!this.hedge,
-      )
+      const { answered, positions, verdict } =
+        await this.readDealPosition(symbol)
       if (!verdict.closeDeal) {
-        if (answered) {
-          this.handleLog(
-            `Deal ${dealId} re-read: ${verdict.verdict} — the take profit is placed as usual`,
-          )
-          await this.endRestingTpGoneEpisode(dealId)
-        } else {
+        if (!answered || !positions) {
           await this.armRestingTpGoneRecheck(
             dealId,
-            episode,
+            episode ?? {},
             restingTpPositionGoneBackoffMinMs,
           )
+          return
+        }
+        this.handleLog(
+          `Deal ${dealId} re-read: ${verdict.verdict} — the take profit is placed as usual`,
+        )
+        await this.endRestingTpGoneEpisode(dealId)
+        if (held) {
+          await this.resumeGoneEntries(live, positions)
         }
         return
       }
+      if (!episode) {
+        // Spec `505` §3.5: what an entry had bought is gone too.
+        await this.noteDealPositionGone(
+          live,
+          'the position is gone again',
+          verdict.verdict,
+          'canceled',
+        )
+        return
+      }
+      // Spec `505` §3.4: an order that was on its way when the hold began.
+      await this.cancelGoneEntries(live, episode.reason)
       const goneForMs = Date.now() - (episode.firstAt ?? Date.now())
       if (goneForMs < restingTpPositionGoneCloseAfterMs) {
-        await this.armRestingTpGoneRecheck(dealId, episode)
+        await this.armRestingTpGoneRecheck(
+          dealId,
+          episode,
+          (await this.goneEntriesHeld(dealId))
+            ? this.goneRecheckDelay(episode, restingTpPositionGoneBackoffMinMs)
+            : undefined,
+        )
         return
       }
       this.handleLog(

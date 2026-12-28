@@ -265,12 +265,18 @@ describe('an unfilled take-profit cancelled off the venue is put back (spec 095)
         decideCanceledTpRestore({ ...ok, botStatus: BotStatusEnum.range })
           .action,
       ).to.equal('place')
+      // A bot stopped leaving its deals open still manages them (spec 505).
+      expect(
+        decideCanceledTpRestore({ ...ok, botStatus: BotStatusEnum.closed })
+          .action,
+      ).to.equal('place')
     })
     it('skips every case where the deal does not provably need it', () => {
       const skips: Partial<CanceledTpRestoreInputs>[] = [
         { proceed: false },
-        { botStatus: BotStatusEnum.closed },
         { botStatus: BotStatusEnum.archive },
+        { stopping: true },
+        { stopping: true, botStatus: BotStatusEnum.closed },
         { dealStatus: undefined },
         { dealStatus: DCADealStatusEnum.closed },
         { dealStatus: DCADealStatusEnum.canceled },

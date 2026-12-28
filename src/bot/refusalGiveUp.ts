@@ -526,6 +526,7 @@ export const RETRY_LOOP_ENDINGS: Record<string, string> = {
   hmv: 'send gate: closing order, 6 h probe then stop at 30 days',
   ucr: 'send gate: closing order, 6 h probe then stop at 30 days',
   tpg: 'gives up by firstAt after 1 h: books the deal closed',
+  pge: 'not a send: keeps DCA orders back while the position is gone; ends when it is back or the deal closes (spec 505)',
   mtg: 'ledger of a count-based give-up (5 re-sends)',
   dpp: 'not a send: throttles position probes',
   dpg: 'not a send: counts position-gone readings',

@@ -223,6 +223,24 @@ export const restingTpPositionGoneMessage = ({
   `at the price of the exchange's own fills that closed the position where the exchange reports them, otherwise with its profit marked unknown.`
 
 /**
+ * As {@link restingTpPositionGoneMessage}, when the take-profit was cancelled
+ * on the exchange instead of refused. Spec `505`.
+ */
+export const takeProfitCanceledPositionGoneMessage = ({
+  dealId,
+  symbol,
+  exchange,
+}: {
+  dealId: string
+  symbol: string
+  exchange: string
+}): string =>
+  `The take-profit order for deal ${dealId} (${symbol}) was canceled on ${exchange}, and ${exchange} reports no open position for this deal. ` +
+  `The bot takes the deal's remaining DCA orders off the exchange and does not send new ones, so the position is not opened again. ` +
+  `If ${exchange} still reports no position for it an hour from now, the bot closes the deal itself, ` +
+  `at the price of the exchange's own fills that closed the position where the exchange reports them, otherwise with its profit marked unknown.`
+
+/**
  * What the user reads when a deal is closed from the venue's own record of the
  * fills that closed its position — its liquidation engine, or the user by hand
  * on the exchange. Unlike {@link dealPositionGoneMessage} the profit here is
