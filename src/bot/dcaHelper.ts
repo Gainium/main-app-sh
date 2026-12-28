@@ -182,7 +182,10 @@ import {
   repairRestoredDcaLadder,
 } from './dca/restoredLadderRepair'
 import { isPositionAlreadyClosedReason } from './positionAlreadyClosed'
-import { isAmbiguousOrderFailure } from '../utils/exchange'
+import {
+  isAmbiguousOrderFailure,
+  isPlacementReadBackMiss,
+} from '../utils/exchange'
 import {
   isLimitOnlyReason,
   limitOnlyEntryReplacedMessage,
@@ -439,6 +442,8 @@ import {
   notionalReasons,
 } from './priceBandReprice'
 import {
+  MARKET_MIN_NOTIONAL_BUFFER,
+  MARKET_MIN_NOTIONAL_RETRY_BUFFER,
   checksMinNotionalOnAveragePrice,
   marketMinNotionalQty,
 } from './marketMinNotional'
@@ -1871,6 +1876,13 @@ function createDCABotHelper<
     /** Spec 408 §5: deals whose reduce chase step is running. */
     reduceChaseBusy?: Set<string>
     dealsByMarketProcessing: Set<string> = new Set()
+    /**
+     * Spec 506: what the venue answered for a level, by its
+     * `dealsByMarketProcessing` key. `room` is the head-room its next order
+     * needs after a below-minimum refusal; `refused` means the level is held
+     * because the venue definitely refused it, not because it is being sent.
+     */
+    marketLevelRefusals?: Map<string, { room?: number; refused?: boolean }>
     /** Spec 296: dealId → the last token-ratio verdict and what it was for. */
     tokenRatioHolds: Map<
       string,
@@ -27957,19 +27969,59 @@ function createDCABotHelper<
       }
     }
     /**
-     * Spec 332 §4.4. A by-market DCA level the venue refused as below its
-     * minimum order value, on a venue that checks that minimum against a
-     * trailing average price: raise it in place to the head-room size and
-     * give it a fresh id (the refused one is written off, spec 221).
+     * Spec 506 §4.1. The level as it should be sent at `price`: a copy with a
+     * larger quantity when it would be worth less than the venue's minimum
+     * there, or less than the head-room an earlier refusal asked for;
+     * otherwise the level itself. The stored level is never resized for a
+     * price, so one that recovers does not leave it oversized.
+     */
+    private marketLevelAtPrice(
+      order: Grid,
+      price: number,
+      ed: ClearPairsSchema,
+      key: string,
+    ): Grid {
+      if (
+        this.coinm ||
+        !checksMinNotionalOnAveragePrice(this.data?.exchange)
+      ) {
+        return order
+      }
+      const room = this.marketLevelRefusals?.get(key)?.room
+      if (
+        room === undefined &&
+        order.qty * price >= ed.quoteAsset.minAmount
+      ) {
+        return order
+      }
+      const qty = marketMinNotionalQty({
+        qty: order.qty,
+        price: room === undefined ? price : Math.min(price, order.price),
+        minNotional: ed.quoteAsset.minAmount,
+        step: ed.baseAsset.step,
+        buffer: room,
+      })
+      return qty === null ? order : { ...order, qty }
+    }
+    /**
+     * Spec 332 §4.4 and spec 506 §4.3. A by-market DCA level the venue refused
+     * as below its minimum order value, on a venue that checks that minimum
+     * against a trailing average price: record the head-room its next order
+     * needs and give it a fresh id (the refused one is written off, spec 221).
      *
-     * @returns true when the level was raised and should be sent again;
-     *   false when the refusal is anything else, or the level is already at
-     *   the head-room size (reported as before, so this happens once).
+     * @param sentQty the quantity the venue refused
+     * @param price the price it was sent at
+     * @returns true when the level should be sent again; false when the
+     *   refusal is anything else, a larger order would not follow, or the
+     *   level was already sent again (reported as before).
      */
     private raiseMarketLevelAfterNotionalRefusal(
       order: Grid,
       reason: string,
       ed: ClearPairsSchema,
+      sentQty: number,
+      price: number,
+      key: string,
     ): boolean {
       if (
         this.coinm ||
@@ -27978,19 +28030,37 @@ function createDCABotHelper<
       ) {
         return false
       }
-      const raised = marketMinNotionalQty({
-        qty: order.qty,
-        price: order.price,
-        minNotional: ed.quoteAsset.minAmount,
-        step: ed.baseAsset.step,
-      })
-      if (raised === null) {
+      const refusals = (this.marketLevelRefusals ??= new Map())
+      const known = refusals.get(key)
+      if (known?.room !== undefined) {
+        // Already sent again once; the larger room is left for the user.
+        known.room = MARKET_MIN_NOTIONAL_RETRY_BUFFER
+        return false
+      }
+      const sizeWith = (qty: number, at: number, buffer: number) =>
+        marketMinNotionalQty({
+          qty,
+          price: at,
+          minNotional: ed.quoteAsset.minAmount,
+          step: ed.baseAsset.step,
+          buffer,
+        })
+      const at = Math.min(price, order.price)
+      const room =
+        sizeWith(sentQty, at, MARKET_MIN_NOTIONAL_BUFFER) === null
+          ? MARKET_MIN_NOTIONAL_RETRY_BUFFER
+          : MARKET_MIN_NOTIONAL_BUFFER
+      const next = sizeWith(sentQty, at, room)
+      if (next === null) {
         return false
       }
       this.handleLog(
-        `DCA By Market level ${order.price} refused below the exchange minimum at qty ${order.qty}, re-sending at ${raised}`,
+        `DCA By Market level ${order.price} refused below the exchange minimum at qty ${sentQty}, price ${price}, re-sending at ${next}`,
       )
-      order.qty = raised
+      refusals.set(key, { ...known, room })
+      order.qty =
+        sizeWith(order.qty, order.price, MARKET_MIN_NOTIONAL_BUFFER) ??
+        order.qty
       this.reissueSpentLevelId(order)
       return true
     }
@@ -39307,6 +39377,11 @@ function createDCABotHelper<
           this.dealsByMarketProcessing.delete(key)
         }
       })
+      this.marketLevelRefusals?.forEach((_, key) => {
+        if (key.includes(dealId)) {
+          this.marketLevelRefusals?.delete(key)
+        }
+      })
     }
 
     async checkDealsForStopLossMethods() {
@@ -42362,7 +42437,7 @@ function createDCABotHelper<
             chaseLevels.push(order)
             continue
           }
-          await this.sendDcaLevelAtMarket(current, order)
+          await this.sendDcaLevelAtMarket(current, order, price)
         }
         if (chase && chaseLevels.length) {
           const current = this.getDeal(dealId)
@@ -42387,8 +42462,14 @@ function createDCABotHelper<
      * Send one DCA level as a market order: the send `checkDCAByMarketLevel`
      * makes when price reaches a level, with the same holds, claim and
      * refusal handling (spec 408 §4.2 reuses it at the trail's fire).
+     *
+     * @param price the current price, which the order is sized at (spec 506)
      */
-    async sendDcaLevelAtMarket(deal: FullDeal<ExcludeDoc<Deal>>, order: Grid) {
+    async sendDcaLevelAtMarket(
+      deal: FullDeal<ExcludeDoc<Deal>>,
+      order: Grid,
+      price = order.price,
+    ): Promise<void> {
       const dealId = `${deal.deal._id}`
       const key = `${order.price}@${dealId}`
       if (this.dealsByMarketProcessing.has(key)) {
@@ -42410,8 +42491,9 @@ function createDCABotHelper<
       if (!ed) {
         return
       }
+      const sized = this.marketLevelAtPrice(order, price, ed, key)
       const prepared = this.convertGridToOrder(
-        order,
+        sized,
         {
           dealId,
           type: 'MARKET',
@@ -42430,25 +42512,38 @@ function createDCABotHelper<
         return
       }
       this.dealsByMarketProcessing.add(key)
+      let sendAgain = false
       try {
         const result = await this.sendOrderToExchange(prepared, true)
         if (typeof result === 'string') {
-          const setError = this.needToSendOrder(prepared)
-          this.handleOrderErrors(
+          sendAgain = this.raiseMarketLevelAfterNotionalRefusal(
+            order,
             result,
-            prepared,
-            'limitOrders()',
-            `Send new order request ${prepared.clientOrderId}, qty ${prepared.origQty}, price ${prepared.price}, side ${prepared.side}`,
-            setError,
-            setError,
+            ed,
+            sized.qty,
+            price,
+            key,
           )
-          return
-        }
-        if (result && result.status === 'FILLED') {
+          if (!sendAgain) {
+            const setError = this.needToSendOrder(prepared)
+            this.handleOrderErrors(
+              result,
+              prepared,
+              'limitOrders()',
+              `Send new order request ${prepared.clientOrderId}, qty ${prepared.origQty}, price ${prepared.price}, side ${prepared.side}`,
+              setError,
+              setError,
+            )
+          }
+        } else if (result && result.status === 'FILLED') {
           this.processFilledOrder(result)
         }
       } finally {
         this.dealsByMarketProcessing.delete(key)
+      }
+      if (sendAgain) {
+        // At most once per level: the raise refuses a second time.
+        await this.sendDcaLevelAtMarket(deal, order, price)
       }
     }
 
@@ -44015,8 +44110,10 @@ function createDCABotHelper<
             const ed = await this.getExchangeInfo(deal.deal.symbol.symbol)
             if (ed) {
               this.dealsByMarketProcessing.add(key)
+              // Spec 506 §4.1: the market may be well past this level.
+              const sized = this.marketLevelAtPrice(order, price, ed, key)
               const orderPrepared = this.convertGridToOrder(
-                order,
+                sized,
                 {
                   dealId: deal.deal._id,
                   type: 'MARKET',
@@ -44072,7 +44169,7 @@ function createDCABotHelper<
                 )
                 if (typeof orderResult === 'string') {
                   // Spec 332 §4.4: refused as below the minimum at the
-                  // venue's average price. Raise the level once and let the
+                  // average or current price. Raise it once and let the
                   // next tick send it, instead of resending this size on
                   // every restart.
                   if (
@@ -44080,10 +44177,23 @@ function createDCABotHelper<
                       order,
                       orderResult,
                       ed,
+                      sized.qty,
+                      price,
+                      key,
                     )
                   ) {
                     this.dealsByMarketProcessing.delete(key)
                     continue
+                  }
+                  // Spec 506 §4.5: held from here on. Only a definite
+                  // refusal may be executed by hand: anything else can still
+                  // be live on the venue.
+                  if (
+                    !isAmbiguousOrderFailure(orderResult) &&
+                    !isPlacementReadBackMiss(orderResult)
+                  ) {
+                    const refusals = (this.marketLevelRefusals ??= new Map())
+                    refusals.set(key, { ...refusals.get(key), refused: true })
                   }
                   const setError = this.needToSendOrder(orderPrepared)
                   this.handleOrderErrors(
@@ -46173,6 +46283,7 @@ function createDCABotHelper<
       // Spec `417`: deals are reloaded with their persisted balances.
       this.ledgerCountedFills = new Map()
       this.dealsByMarketProcessing = new Set()
+      this.marketLevelRefusals = undefined
       this.zeroFee = false
       this.startSent = false
       this.stopSent = false
@@ -49509,9 +49620,18 @@ function createDCABotHelper<
       // Claim the same key `checkDCAByMarketLevel` claims, so a price tick
       // crossing this level while we work skips it instead of double-filling.
       const claim = `${ladderPrice}@${dealId}`
-      if (this.dealsByMarketProcessing.has(claim)) {
+      // Spec 506 §4.5: a level held only because the venue refused it is taken
+      // over; one being sent right now is not.
+      const refusal = this.marketLevelRefusals?.get(claim)
+      const takeover =
+        this.dealsByMarketProcessing.has(claim) && !!refusal?.refused
+      if (this.dealsByMarketProcessing.has(claim) && !takeover) {
         return fail(`DCA level ${level} is already being executed`)
       }
+      if (refusal) {
+        refusal.refused = false
+      }
+      let placed = false
       this.dealsByMarketProcessing.add(claim)
       try {
         if (ladderRests) {
@@ -49532,6 +49652,7 @@ function createDCABotHelper<
               this.handleLog(
                 `Execute next DCA | level ${level} on deal ${dealId} filled while cancelling; not sending a market order`,
               )
+              placed = true
               await this.handleUnknownOrder(canceled)
               this.endMethod(_id)
               return
@@ -49542,6 +49663,13 @@ function createDCABotHelper<
           // Spot: the level was sized against its ladder price, and we are
           // filling at the current one. Re-check the venue's quote minimum and
           // relabel the price, exactly as `addDCAOrderByIndicator` does.
+          // Spec 506 §4.7: with head-room where the venue checks an average.
+          dcaOrder.qty = this.marketLevelAtPrice(
+            dcaOrder,
+            price,
+            ed,
+            claim,
+          ).qty
           const quote = dcaOrder.qty * price
           if (quote < ed.quoteAsset.minAmount) {
             dcaOrder.qty = this.math.round(
@@ -49572,6 +49700,7 @@ function createDCABotHelper<
         if (!order) {
           return fail(`DCA level ${level} was not accepted by the exchange`)
         }
+        placed = true
         if (
           order.status === 'FILLED' ||
           (order.exchange === ExchangeEnum.bybit &&
@@ -49601,7 +49730,13 @@ function createDCABotHelper<
           })
         }
       } finally {
-        this.dealsByMarketProcessing.delete(claim)
+        // Spec 506 §4.6: a level taken over stays held, so no tick sends it
+        // again; if it was not placed, the user may try again.
+        if (!takeover) {
+          this.dealsByMarketProcessing.delete(claim)
+        } else if (!placed && refusal) {
+          refusal.refused = true
+        }
       }
       this.endMethod(_id)
     }

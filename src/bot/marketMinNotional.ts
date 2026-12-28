@@ -22,6 +22,12 @@ import { ExchangeEnum } from '../../types'
 export const MARKET_MIN_NOTIONAL_BUFFER = 0.02
 
 /**
+ * 5%, for the one retry of an order refused with the head-room above: the
+ * average can trail a moving price by a little more than 2% (spec 506 §4.3).
+ */
+export const MARKET_MIN_NOTIONAL_RETRY_BUFFER = 0.05
+
+/**
  * Venues that check a market order's minimum value against a trailing
  * average price. Paper Binance is sized like live Binance so the two match.
  */
@@ -39,7 +45,7 @@ export function checksMinNotionalOnAveragePrice(
 
 /**
  * The quantity a market order at `price` needs so that its value clears
- * `minNotional × (1 + MARKET_MIN_NOTIONAL_BUFFER)`, rounded up to `step`.
+ * `minNotional × (1 + buffer)`, rounded up to `step`.
  * Returns null when `qty` already clears it (the order keeps its size) or
  * when the inputs cannot size an order.
  */
@@ -48,8 +54,11 @@ export function marketMinNotionalQty(input: {
   price: number
   minNotional: number
   step: number
+  /** Head-room over the minimum; `MARKET_MIN_NOTIONAL_BUFFER` unless given. */
+  buffer?: number
 }): number | null {
   const { qty, price, minNotional, step } = input
+  const buffer = input.buffer ?? MARKET_MIN_NOTIONAL_BUFFER
   if (
     !Number.isFinite(qty) ||
     !Number.isFinite(price) ||
@@ -59,7 +68,7 @@ export function marketMinNotionalQty(input: {
   ) {
     return null
   }
-  const target = new Big(minNotional).times(1 + MARKET_MIN_NOTIONAL_BUFFER)
+  const target = new Big(minNotional).times(1 + buffer)
   if (new Big(qty).times(price).gte(target)) {
     return null
   }
