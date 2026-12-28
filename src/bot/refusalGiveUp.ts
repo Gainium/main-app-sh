@@ -67,6 +67,8 @@ export const REFUSAL_STOP_AFTER_MS = 30 * DAY
  * the next refusal starts a new clock. Longer than the slowest probe above.
  */
 export const REFUSAL_SPELL_GAP_MS = 8 * DAY
+/** How long a granted attempt covers the re-pricing of its own order. */
+const PROBE_REPRICE_MS = 5 * 60 * 1000
 
 export type RefusalStage = 'retrying' | 'probing' | 'givenUp'
 
@@ -75,6 +77,8 @@ export type RefusalSpell = {
   lastAt: number
   /** Last time the order was let through after the limit. */
   probeAt?: number
+  /** The order that attempt was granted to, until its one re-pricing. */
+  probeFor?: { id: string; price: string }
   attempts: number
   cls: RefusalClass
   stage: RefusalStage
@@ -284,6 +288,33 @@ export const decideSend = (
   return { send: false, spell, reason: givenUpReason(spell) }
 }
 
+/**
+ * Pure: is this the order an attempt was just granted to, moved to a price the
+ * venue accepts? The venue refused the first price on its band, so this is the
+ * other half of the same attempt, not a second one. Spec 510.
+ */
+export const isRepriceOfGranted = (
+  spell: RefusalSpell,
+  order: RefusalOrder,
+  now: number,
+): boolean =>
+  !!spell.probeFor &&
+  spell.probeFor.id === order.clientOrderId &&
+  spell.probeFor.price !== `${order.price}` &&
+  now - (spell.probeAt ?? 0) <= PROBE_REPRICE_MS
+
+/**
+ * Pure: when a refused close may be asked for again, or `null` once that is
+ * past the 30-day stop. Spec 510.
+ */
+export const nextProbeAt = (
+  spell: RefusalSpell,
+  now: number,
+): number | null => {
+  const at = Math.max(spell.probeAt ?? 0, spell.lastAt) + CLOSE_PROBE_EVERY_MS
+  return Math.max(at, now) < spell.firstAt + REFUSAL_STOP_AFTER_MS ? at : null
+}
+
 const HELD_PREFIX = 'Not sent: the exchange has refused this order since'
 
 /** Did the give-up gate answer this, instead of the venue? */
@@ -356,6 +387,11 @@ export class RefusalGiveUp {
       ])
       const spell = parse(rawSpell)
       let decision = decideSend(spell, now, Number(rawCleared) || undefined)
+      if (!decision.send && spell && isRepriceOfGranted(spell, order, now)) {
+        const { probeFor: _used, ...rest } = spell
+        await redis.set(spellKey(identity), JSON.stringify(rest), ttlSec)
+        return { send: true, spell: rest, exists: true }
+      }
       if (!decision.send && funds && waitsForFunds(spell, now, order)) {
         const seen = await funds().catch(() => null)
         if (closeFunded(spell, seen)) {
@@ -369,7 +405,13 @@ export class RefusalGiveUp {
         // next tick do not each take one.
         await redis.set(
           spellKey(identity),
-          JSON.stringify({ ...decision.spell, probeAt: now }),
+          JSON.stringify({
+            ...decision.spell,
+            probeAt: now,
+            probeFor: order.clientOrderId
+              ? { id: order.clientOrderId, price: `${order.price}` }
+              : undefined,
+          }),
           ttlSec,
         )
       }
@@ -441,6 +483,29 @@ export class RefusalGiveUp {
       logger.error(
         `${logPrefix} lowerFree error: ${(e as Error)?.message ?? e}`,
       )
+    }
+  }
+
+  /**
+   * Read-only: when a refused close is due its next attempt; `null` when none
+   * is owed (no refusal on record, or past the 30-day stop). Spec 510.
+   */
+  static async nextCloseProbeAt(
+    botId: string,
+    order: RefusalOrder,
+    now = Date.now(),
+  ): Promise<number | null> {
+    try {
+      const redis = await RedisClient.getInstance()
+      const spell = parse(
+        await redis.get(spellKey(refusalIdentity(botId, order))),
+      )
+      return spell && nextProbeAt(spell, now)
+    } catch (e) {
+      logger.error(
+        `${logPrefix} nextCloseProbeAt error: ${(e as Error)?.message ?? e}`,
+      )
+      return now + CLOSE_PROBE_EVERY_MS
     }
   }
 
@@ -527,7 +592,7 @@ export const RETRY_LOOP_ENDINGS: Record<string, string> = {
   ucr: 'send gate: closing order, 6 h probe then stop at 30 days',
   tpg: 'gives up by firstAt after 1 h: books the deal closed',
   pge: 'not a send: keeps DCA orders back while the position is gone; ends when it is back or the deal closes (spec 505)',
-  mtg: 'ledger of a count-based give-up (5 re-sends)',
+  mtg: 'ledger of a count-based give-up (5 re-sends); then send gate: 6 h probe, stop at 30 days (spec 510)',
   dpp: 'not a send: throttles position probes',
   dpg: 'not a send: counts position-gone readings',
   gpp: 'not a send: throttles grid position probes (spec 436)',

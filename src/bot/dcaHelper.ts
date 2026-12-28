@@ -5,7 +5,11 @@ import {
   shortfallRounding,
   type KnownShortfall,
 } from './dca/knownShortfall'
-import { isHeldByGiveUp } from './refusalGiveUp'
+import {
+  CLOSE_PROBE_EVERY_MS,
+  isHeldByGiveUp,
+  RefusalGiveUp,
+} from './refusalGiveUp'
 import {
   HeldOutOfBandOrder,
   sameHeldOrders,
@@ -1144,7 +1148,8 @@ type RemainderSweep = {
  * cancel has not freed yet) clears in seconds to minutes, so the re-sends stop
  * after the last one: a take profit still refused ~23 minutes on is refused for
  * a lasting reason (a dead key, coins moved off the account), and re-sending it
- * forever only writes a refused order row every 15 minutes.
+ * forever only writes a refused order row every 15 minutes. From then on it is
+ * asked for once every 6 hours, up to 30 days (`scheduleTpProbe`, spec 510).
  */
 const MISSING_TP_REARM_DELAYS_MS = [
   30 * 1000,
@@ -1153,6 +1158,8 @@ const MISSING_TP_REARM_DELAYS_MS = [
   5 * 60 * 1000,
   15 * 60 * 1000,
 ]
+/** An attempt already due waits this long: a restart must not send them all. */
+const TP_PROBE_MIN_DELAY_MS = 15 * 60 * 1000
 
 /**
  * A deal whose missing take profit used up its re-sends
@@ -1446,7 +1453,13 @@ function createDCABotHelper<
      */
     missingTpRearm: Map<
       string,
-      { attempt: number; timer?: ReturnType<typeof setTimeout> }
+      {
+        attempt: number
+        timer?: ReturnType<typeof setTimeout>
+        /** The 6-hourly attempt after the re-sends are used up. Spec 510. */
+        probeTimer?: ReturnType<typeof setTimeout>
+        probedAt?: number
+      }
     > = new Map()
     /**
      * Spec `225`. Deals with a self-scheduled position re-probe pending, and
@@ -3169,6 +3182,7 @@ function createDCABotHelper<
         pending = { attempt: MISSING_TP_REARM_DELAYS_MS.length }
         this.missingTpRearm.set(dealId, pending)
         this.checkGivenUpTpShortfall(dealId)
+        await this.scheduleTpProbe(dealId)
         return
       }
       const deal = live.deal
@@ -3200,6 +3214,7 @@ function createDCABotHelper<
           )
           this.checkGivenUpTpShortfall(dealId)
         }
+        await this.scheduleTpProbe(dealId)
         return
       }
       const delay = MISSING_TP_REARM_DELAYS_MS[attempt]
@@ -3232,8 +3247,8 @@ function createDCABotHelper<
      * its base than it books is held, and the hold's own re-read re-arms the
      * take profit as soon as the account holds the deal's amount again (a
      * spot hedge LONG leg whose coins the SHORT leg sold, the SHORT's take
-     * profit buying them back). The give-up itself stays: nothing is re-sent
-     * before the balance covers the deal. Not awaited: this can run inside
+     * profit buying them back). The give-up itself stays: a deal held here is
+     * not re-sent before the balance covers it. Not awaited: this can run inside
      * `placeOrders`, under the deal lock a settle takes.
      */
     protected checkGivenUpTpShortfall(dealId: string) {
@@ -3252,10 +3267,95 @@ function createDCABotHelper<
       }
     }
 
+    /**
+     * Spec 510. The quick re-sends of a missing take profit are used up: ask
+     * again when the send gate next allows it, every 6 hours for up to 30 days
+     * from the first refusal. Without this the gate's 6 hours only counted when
+     * something else (a restart, a DCA fill) sent the order. Nothing is
+     * scheduled when no refusal is on record.
+     */
+    protected async scheduleTpProbe(dealId: string) {
+      const entry = this.missingTpRearm.get(dealId)
+      if (!entry || entry.probeTimer) {
+        return
+      }
+      const due = await this.nextTpProbeAt(dealId)
+      // Cleared, replaced or scheduled by another pass during the read.
+      if (
+        due === null ||
+        this.missingTpRearm.get(dealId) !== entry ||
+        entry.probeTimer
+      ) {
+        return
+      }
+      // An attempt another gate held leaves the spell as it was, so the last
+      // one sent from here counts too.
+      const at = Math.max(
+        due,
+        entry.probedAt ? entry.probedAt + CLOSE_PROBE_EVERY_MS : 0,
+        Date.now() + TP_PROBE_MIN_DELAY_MS,
+      )
+      entry.probeTimer = setTimeout(() => {
+        entry.probeTimer = undefined
+        this.sendTpProbe(dealId)
+          .catch((e: unknown) =>
+            this.handleWarn(
+              `Missing TP | deal ${dealId} 6-hourly re-send failed: ${
+                (e as Error)?.message ?? e
+              }`,
+            ),
+          )
+          .then(() => this.scheduleTpProbe(dealId))
+      }, at - Date.now())
+      entry.probeTimer.unref?.()
+    }
+
+    /** When the send gate next lets this deal's take profit through. */
+    protected async nextTpProbeAt(dealId: string): Promise<number | null> {
+      const deal = this.getDeal(dealId)?.deal
+      return deal
+        ? RefusalGiveUp.nextCloseProbeAt(this.botId, {
+            symbol: deal.symbol.symbol,
+            side: deal.strategy === StrategyEnum.short ? 'BUY' : 'SELL',
+            typeOrder: TypeOrderEnum.dealTP,
+            dealId,
+          })
+        : null
+    }
+
+    protected async sendTpProbe(dealId: string) {
+      const entry = this.missingTpRearm.get(dealId)
+      if (!entry) {
+        return
+      }
+      const live = this.getDeal(dealId)
+      if (
+        live?.deal.status !== DCADealStatusEnum.open ||
+        this.data?.status !== BotStatusEnum.open ||
+        this.hasHeldTakeProfit(dealId)
+      ) {
+        this.clearMissingTpRearm(dealId)
+        return
+      }
+      if (live.closeBySl || live.closeByTp) {
+        return
+      }
+      const due = await this.nextTpProbeAt(dealId)
+      if (due === null || due > Date.now()) {
+        // Past the 30 days, or another path took this attempt.
+        return
+      }
+      entry.probedAt = Date.now()
+      await this.rearmMissingTp(dealId)
+    }
+
     protected clearMissingTpRearm(dealId: string) {
       const entry = this.missingTpRearm.get(dealId)
       if (entry?.timer) {
         clearTimeout(entry.timer)
+      }
+      if (entry?.probeTimer) {
+        clearTimeout(entry.probeTimer)
       }
       if (entry && entry.attempt >= MISSING_TP_REARM_DELAYS_MS.length) {
         this.missingTpGiveUpLedger()
