@@ -10445,16 +10445,10 @@ function createDCABotHelper<
       const dcaOrder = await this.indicatorDcaLevelGrid(d, index, price)
       const ed = await this.getExchangeInfo(symbol)
       if (dcaOrder && ed) {
+        // Spec 507: the ladder sized the level at its own price; this fills at
+        // the current one.
+        dcaOrder.qty = this.marketQtyAtMinimum(dcaOrder.qty, price, ed)
         if (!this.futures) {
-          const quote = dcaOrder.qty * price
-          if (quote < ed.quoteAsset.minAmount) {
-            dcaOrder.qty = this.math.round(
-              ed.quoteAsset.minAmount / price,
-              await this.baseAssetPrecision(ed.pair),
-              false,
-              true,
-            )
-          }
           dcaOrder.price = this.math.round(
             price,
             ed.priceAssetPrecision,
@@ -28004,6 +27998,29 @@ function createDCABotHelper<
       return qty === null ? order : { ...order, qty }
     }
     /**
+     * Spec 507: the quantity a DCA order sent at market needs at `price`. One
+     * worth the venue's minimum there keeps its size; a smaller one gets the
+     * minimum with head-room. COIN-M is never resized.
+     */
+    private marketQtyAtMinimum(
+      qty: number,
+      price: number,
+      ed: ClearPairsSchema,
+    ): number {
+      const minNotional = ed.quoteAsset.minAmount
+      if (this.coinm || qty * price >= minNotional) {
+        return qty
+      }
+      return (
+        marketMinNotionalQty({
+          qty,
+          price,
+          minNotional,
+          step: ed.baseAsset.step,
+        }) ?? qty
+      )
+    }
+    /**
      * Spec 332 §4.4 and spec 506 §4.3. A by-market DCA level the venue refused
      * as below its minimum order value, on a venue that checks that minimum
      * against a trailing average price: record the head-room its next order
@@ -43143,6 +43160,7 @@ function createDCABotHelper<
         qty = Math.max(
           ed.baseAsset.minAmount,
           this.math.round(ed.quoteAsset.minAmount / at, precision, false, true),
+          this.marketQtyAtMinimum(qty, at, ed),
         )
         this.handleLog(
           `Deal ${dealId}: DCA level ${lv.level} has ${lv.remaining} left, below the exchange minimum; buying ${qty} at market`,
@@ -49658,6 +49676,13 @@ function createDCABotHelper<
               return
             }
           }
+        }
+        if (
+          this.futures ||
+          settings.dcaCondition === DCAConditionEnum.indicators
+        ) {
+          // Spec 507 §4.6: as `sendIndicatorDcaLevel` sizes it.
+          dcaOrder.qty = this.marketQtyAtMinimum(dcaOrder.qty, price, ed)
         }
         if (!this.futures) {
           // Spot: the level was sized against its ladder price, and we are
