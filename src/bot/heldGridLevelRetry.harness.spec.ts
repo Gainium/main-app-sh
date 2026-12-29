@@ -310,6 +310,20 @@ describe('held grid levels dropped by the retry pass (spec 356)', () => {
     expect(bot.marketClosedAttempts.get(key).attempts).to.equal(1)
   })
 
+  it('does not put a level that waits for its coins on the timed retry (spec 434 §2)', async () => {
+    const { bot } = buildBot({
+      send: (g) => {
+        const o = refused(g.price)
+        ;(bot.fundsWaitingLevels ??= new Map()).set(marketClosedLevelKey(o), o)
+        return undefined
+      },
+    })
+    holdAll(bot, SELLS.slice(0, 2))
+    await bot.flushMarketClosed(later())
+    expect(heldKeys(bot)).to.deep.equal([])
+    expect(bot.fundsWaitingLevels.size).to.equal(2)
+  })
+
   it('leaves a level the venue refused outright to that refusal (§4.4)', async () => {
     const { bot, logs } = buildBot({
       send: (g) => {

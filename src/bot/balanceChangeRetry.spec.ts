@@ -285,7 +285,7 @@ describe('bot clears a funded refusal on a balance change (spec 418 §2.2)', () 
     expect(
       bot.logs.some((l: string) =>
         l.includes(
-          'Balance of USDC is now 9826.24; retrying refused orders for BLUR-USDC@BUY',
+          'Balance of USDC is now 9826.24; cooldown cleared for BLUR-USDC@BUY',
         ),
       ),
     ).to.equal(true)

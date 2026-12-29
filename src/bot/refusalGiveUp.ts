@@ -23,8 +23,9 @@ import { TypeOrderEnum } from '../../types'
  *   30 days it stops; the position stays open and the user is told to close
  *   it by hand. A close refused for balance does not wait the 6 h out once
  *   the account can pay for it: see {@link closeFunded}. Neither does a spot
- *   combo grid sell given up for balance: it sells coins the deal bought, so
- *   it is sent again once they are free ({@link sellsDealCoins}).
+ *   grid sell given up for balance, on a combo or a grid bot: it sells coins
+ *   the bot bought, so it is sent again once they are free
+ *   ({@link sellsDealCoins}).
  *
  * Fixing the cause from Gainium (new API key, builder fee re-approved) clears
  * every spell of the account at once through {@link clearAccount}.
@@ -128,15 +129,17 @@ export const isClosingOrder = (o: RefusalOrder): boolean =>
   o.typeOrder === TypeOrderEnum.liquidation
 
 /**
- * A combo grid sell: it opens nothing, it sells coins the deal already holds.
+ * A grid sell: it opens nothing, it sells coins already bought, by the deal of
+ * a combo bot or by a grid bot, whose levels are `regular` orders of no deal.
  * Short of coins it waits for them like a close does. Futures grid sells spend
  * no wallet balance: the caller has no funds to report for those.
  */
 export const sellsDealCoins = (o: RefusalOrder): boolean =>
-  o.typeOrder === TypeOrderEnum.dealGrid &&
   o.side === 'SELL' &&
   !o.reduceOnly &&
-  !!o.dealId
+  (o.typeOrder === TypeOrderEnum.dealGrid
+    ? !!o.dealId
+    : o.typeOrder === TypeOrderEnum.regular && !o.dealId)
 
 /**
  * The order's identity across re-sends: each re-send gets a new client id, and
@@ -227,7 +230,7 @@ export const nextSpell = (
 }
 
 /**
- * Pure: is this spell a close, or a grid sell of the deal's own coins, held
+ * Pure: is this spell a close, or a grid sell of coins already bought, held
  * only because the account was short?
  */
 export const waitsForFunds = (

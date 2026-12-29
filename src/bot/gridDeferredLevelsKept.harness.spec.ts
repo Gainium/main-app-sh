@@ -273,6 +273,29 @@ describe('grid ladder cancelled by its own deferred levels (spec 357)', () => {
     )
   })
 
+  it('a sell waiting for coins is forgotten once the ladder no longer has it, and only then (spec 434 §2)', async () => {
+    const { bot } = buildGrid((g) =>
+      g.side === OrderSideEnum.sell ? 'refuse' : 'place',
+    )
+    const waiting = [0.0043, ...SELLS].map((p) =>
+      held(level(p, OrderSideEnum.sell), '-1'),
+    )
+    bot.fundsWaitingLevels = new Map(waiting.map((o) => [o.origPrice, o]))
+    // The ladder now buys at 0.0043.
+    bot.setNextLadder(ladder(SELLS, BUYS))
+    await bot.limitOrders(bot.botId, OrderSideEnum.buy)
+    expect([...bot.fundsWaitingLevels.keys()].map(Number)).to.deep.equal(SELLS)
+  })
+
+  it('a rebuild that yields no ladder forgets no sell waiting for coins (spec 592 §1.1.5)', async () => {
+    const { bot } = buildGrid(() => 'place')
+    const waiting = held(level(0.0043, OrderSideEnum.sell), '-1')
+    bot.fundsWaitingLevels = new Map([[waiting.origPrice, waiting]])
+    bot.generateCurrentGrids = async () => undefined
+    await bot.limitOrders(bot.botId, OrderSideEnum.buy)
+    expect(bot.fundsWaitingLevels.size).to.equal(1)
+  })
+
   it('the reconcile pass still cancels a stray held order, and says so (§1.1.3, §4.2)', async () => {
     const { bot, cancelled, logs } = buildGrid(() => 'place')
     bot.setNextLadder(ladder(SELLS, BUYS))

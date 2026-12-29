@@ -2234,6 +2234,23 @@ function createBotHelper<
       }
     }
     /**
+     * Forget the sells waiting for coins (spec 434 §2) that the ladder just
+     * rebuilt no longer has: arriving coins go to the lowest waiting price
+     * first, and a level that is gone must not take them from one that is not.
+     */
+    private dropWaitingSellsOffLadder() {
+      for (const [key, o] of this.fundsWaitingLevels ?? []) {
+        const price = +o.origPrice || +o.price
+        if (
+          !(this.grids ?? []).some(
+            (g) => g.side === o.side && +g.price === price,
+          )
+        ) {
+          this.fundsWaitingLevels?.delete(key)
+        }
+      }
+    }
+    /**
      * Would placing `level` back leave more reduce-only closes resting than
      * the position they close (spec 420)? Only a directional futures grid
      * places its closes reduce-only (`placeRegularOrder`), and only those are
@@ -2303,6 +2320,8 @@ function createBotHelper<
         if (
           this.marketClosedOrders?.has(key) ||
           this.outOfBandOrders?.has(key) ||
+          // Waits for its coins, not for a timer (spec 434 §2).
+          this.fundsWaitingLevels?.has(key) ||
           this.isWrittenOffClientOrderId(sentId)
         ) {
           return
@@ -2474,7 +2493,11 @@ function createBotHelper<
           this.endMethod(_id)
           return
         }
+        const before = this.grids
         await this.generateCurrentGrids(lastPrice, side)
+        if (this.grids !== before) {
+          this.dropWaitingSellsOffLadder()
+        }
       }
       const orderSettings = this.findDiff(
         this.grids,

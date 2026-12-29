@@ -2726,7 +2726,7 @@ class MainBot<T extends IMainBot> {
    */
   protected balanceHeldLevels?: Set<string>
   /**
-   * Spot combo grid sells given up for lack of coins (spec 434 §2), by level.
+   * Spot grid sells given up for lack of coins (spec 434 §2), by level.
    * They have no timer: the balance change that pays for one sends it.
    */
   protected fundsWaitingLevels?: Map<string, Order>
@@ -6160,7 +6160,7 @@ class MainBot<T extends IMainBot> {
    *    spends `asset` and that `free` can pay for is made due now, and the
    *    retry pass runs at once instead of at the level's own back-off.
    *
-   * 3. A spot combo grid sell given up for lack of coins (spec 434 §2) is
+   * 3. A spot grid sell given up for lack of coins (spec 434 §2) is
    *    sent the same way, nearest the price first, as far as `free` reaches.
    *
    * Only the windows move. The counter, the refused sizes and
@@ -6220,7 +6220,7 @@ class MainBot<T extends IMainBot> {
         stamped = true
       }
       this.handleLog(
-        `${this.notEnoughBalanceLogPrefix} Balance of ${asset} is now ${free}; retrying refused orders for ${key}`,
+        `${this.notEnoughBalanceLogPrefix} Balance of ${asset} is now ${free}; cooldown cleared for ${key}`,
       )
     }
 
