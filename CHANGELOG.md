@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.160.24] - 2026-12-29
+
+### Fixed
+
+- Hedge mode with isolated margin on Bybit, Bitget and OKX: a bot sets the leverage of its own side only, so a position open on the opposite side keeps its leverage.
+
 ## [1.160.23] - 2026-12-29
 
 ### Security
