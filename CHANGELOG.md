@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.160.27] - 2026-12-29
+
+### Changed
+
+- The command line password reset also removes the account's API keys, and prints what it removed and what it left. Webhook addresses are not changed. Open dashboards are disconnected when their session ends; a dashboard that is still signed in reconnects by itself.
+
 ## [1.160.26] - 2026-12-29
 
 ### Fixed
