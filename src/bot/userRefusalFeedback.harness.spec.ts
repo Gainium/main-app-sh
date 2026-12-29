@@ -182,6 +182,16 @@ const dcaBot = (
     async refuseNewDealNearDelivery() {
       return false
     }
+    // No run of refused base orders. The real ledger reads Redis, whose reply
+    // lands after section 3 has advanced its fake clock, so the wait the
+    // engine starts next would never end.
+    refusedBaseEntryLedger() {
+      return {
+        peek: async () => null,
+        record: async () => undefined,
+        clear: async () => undefined,
+      }
+    }
     async checkMaxDeals() {
       return o.maxDeals ?? true
     }
