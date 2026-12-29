@@ -134,6 +134,20 @@ export const newDealAgainstOpposingPosition = 'newDealAgainstOpposingPosition'
 export const newDealSharesOneWayPosition = 'newDealSharesOneWayPosition'
 
 /**
+ * Spec 521: an automatic new deal refused because another bot has the pair open
+ * at a different leverage with isolated margin. Standing until that bot closes
+ * or both use the same leverage. Keyed by PAIR.
+ */
+export const newDealLeverageConflict = 'newDealLeverageConflict'
+
+/**
+ * Spec 521: a new deal opened at a leverage that is not, or may not be, this
+ * bot's. A warning, never a refusal. Standing until a deal on the pair opens at
+ * the bot's own leverage. Keyed by PAIR.
+ */
+export const newDealLeverageWarning = 'newDealLeverageWarning'
+
+/**
  * Spec 285: a DCA order held because this one-way futures account holds
  * (or may hold) the opposite direction on the pair. Standing until that
  * position or deal closes. Keyed by PAIR.

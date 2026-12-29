@@ -9748,6 +9748,8 @@ function createComboBotHelper<
           undefined,
           signalOverrides,
         )
+        // Spec 521 §4.6: the deal is saved, other bots can see it.
+        await this.releasePairLeverageLock(symbol)
         if (!dealId) {
           this.resetPending(this.botId, symbol)
           this.endMethod(_id)
@@ -10135,7 +10137,8 @@ function createComboBotHelper<
           dynamic,
           trigger,
         )) ||
-        (await this.refuseNewDealAgainstOpposingPosition(symbol, trigger))
+        (await this.refuseNewDealAgainstOpposingPosition(symbol, trigger)) ||
+        (await this.refuseNewDealOnPairLeverage(symbol, trigger))
       ) {
         this.endMethod(_id)
         if (cbIfNotOpened) {
@@ -10332,23 +10335,35 @@ function createComboBotHelper<
               fixSize: 0,
             })
             sizes = sized.sizes
+            if (await this.settlePairLeverage(symbol, trigger)) {
+              this.resetPending(this.botId, symbol)
+              this.endMethod(_id)
+              if (cbIfNotOpened) {
+                cbIfNotOpened()
+              }
+              return
+            }
             this.updateDealLastTime(this.botId, 'opened', +new Date(), symbol)
-            await this.placeBaseOrder(
-              this.botId,
-              symbol,
-              undefined,
-              undefined,
-              undefined,
-              undefined,
-              undefined,
-              undefined,
-              undefined,
-              undefined,
-              sizes,
-              undefined,
-              false,
-              signalOverrides,
-            )
+            try {
+              await this.placeBaseOrder(
+                this.botId,
+                symbol,
+                undefined,
+                undefined,
+                undefined,
+                undefined,
+                undefined,
+                undefined,
+                undefined,
+                undefined,
+                sizes,
+                undefined,
+                false,
+                signalOverrides,
+              )
+            } finally {
+              await this.releasePairLeverageLock(symbol)
+            }
             await this.reportNewDealSize(symbol, approval, sized.outcome)
           } else {
             const asset = this.futures

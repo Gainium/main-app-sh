@@ -37,6 +37,7 @@ import {
   type Order,
 } from '../../types'
 import { resetHedgeModeCacheForTests } from './hedgeModeGuard'
+import { withMemoryLock, withOtherBots } from './pairLeverage.harness'
 
 const BOT_ID = '000000000000000000000b91'
 const USER_ID = '000000000000000000000491'
@@ -258,7 +259,11 @@ describe('spec 091 — a futures bot reads the account position mode', () => {
   let restoreBrokerRead: any
   let restoreAuthCheck: any
 
+  let restoreOtherBots: () => void
+
   beforeEach(() => {
+    restoreOtherBots = withOtherBots([])
+    withMemoryLock()
     resetHedgeModeCacheForTests()
     userWrites = []
     restoreUserUpdate = dbInit.userDb.updateData
@@ -281,6 +286,7 @@ describe('spec 091 — a futures bot reads the account position mode', () => {
   })
 
   afterEach(() => {
+    restoreOtherBots()
     dbInit.userDb.updateData = restoreUserUpdate
     dbInit.brokerCodesDb.readData = restoreBrokerRead
     AuthFailureGuard.check = restoreAuthCheck

@@ -26,6 +26,7 @@ import {
   type Order,
 } from '../../types'
 import { resetHedgeModeCacheForTests } from './hedgeModeGuard'
+import { withMemoryLock, withOtherBots } from './pairLeverage.harness'
 
 const BOT_ID = '000000000000000000000b48'
 const USER_ID = '000000000000000000000448'
@@ -163,7 +164,11 @@ describe('spec 148 — a settings reload does not re-apply leverage per pair', (
   let restoreBrokerRead: any
   let restoreAuthCheck: any
 
+  let restoreOtherBots: () => void
+
   beforeEach(() => {
+    restoreOtherBots = withOtherBots([])
+    withMemoryLock()
     resetHedgeModeCacheForTests()
     restoreUserUpdate = dbInit.userDb.updateData
     dbInit.userDb.updateData = async () => ({
@@ -186,6 +191,7 @@ describe('spec 148 — a settings reload does not re-apply leverage per pair', (
   })
 
   afterEach(() => {
+    restoreOtherBots()
     dbInit.userDb.updateData = restoreUserUpdate
     dbInit.brokerCodesDb.readData = restoreBrokerRead
     AuthFailureGuard.check = restoreAuthCheck
@@ -289,7 +295,11 @@ describe('spec 149 — the first settings save after a restart', () => {
   let restoreBrokerRead: any
   let restoreAuthCheck: any
 
+  let restoreOtherBots: () => void
+
   beforeEach(() => {
+    restoreOtherBots = withOtherBots([])
+    withMemoryLock()
     resetHedgeModeCacheForTests()
     restoreUserUpdate = dbInit.userDb.updateData
     dbInit.userDb.updateData = async () => ({
@@ -312,6 +322,7 @@ describe('spec 149 — the first settings save after a restart', () => {
   })
 
   afterEach(() => {
+    restoreOtherBots()
     dbInit.userDb.updateData = restoreUserUpdate
     dbInit.brokerCodesDb.readData = restoreBrokerRead
     AuthFailureGuard.check = restoreAuthCheck

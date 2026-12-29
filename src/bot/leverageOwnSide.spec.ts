@@ -23,6 +23,7 @@ import {
   StrategyEnum,
 } from '../../types'
 import { resetHedgeModeCacheForTests } from './hedgeModeGuard'
+import { withMemoryLock, withOtherBots } from './pairLeverage.harness'
 
 const UUID = '00000000-0000-4000-8000-000000000508'
 
@@ -117,7 +118,11 @@ describe('spec 508 — a bot sets the leverage of its own side only', () => {
   let restoreBrokerRead: any
   let restoreAuthCheck: any
 
+  let restoreOtherBots: () => void
+
   beforeEach(() => {
+    restoreOtherBots = withOtherBots([])
+    withMemoryLock()
     resetHedgeModeCacheForTests()
     restoreUserUpdate = dbInit.userDb.updateData
     dbInit.userDb.updateData = async () => ok({ message: 'ok' })
@@ -132,6 +137,7 @@ describe('spec 508 — a bot sets the leverage of its own side only', () => {
   })
 
   afterEach(() => {
+    restoreOtherBots()
     dbInit.userDb.updateData = restoreUserUpdate
     dbInit.brokerCodesDb.readData = restoreBrokerRead
     AuthFailureGuard.check = restoreAuthCheck

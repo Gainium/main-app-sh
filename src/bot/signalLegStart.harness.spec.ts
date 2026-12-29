@@ -30,6 +30,7 @@ import {
   type Order,
 } from '../../types'
 import { resetHedgeModeCacheForTests } from './hedgeModeGuard'
+import { withMemoryLock, withOtherBots } from './pairLeverage.harness'
 import { OPPOSING_POSITION_SETTLE } from './opposingPositionSettle'
 
 const BOT_ID = '000000000000000000000a47'
@@ -259,7 +260,11 @@ const hedgeRefusal = /Cannot start hedge bot when hedge mode not enabled/
 describe('spec 347 — Signal Bot legs start on any account mode', () => {
   const restore: Record<string, any> = {}
 
+  let restoreOtherBots: () => void
+
   beforeEach(() => {
+    restoreOtherBots = withOtherBots([])
+    withMemoryLock()
     resetHedgeModeCacheForTests()
     restore.userUpdate = dbInit.userDb.updateData
     dbInit.userDb.updateData = async () => ({
@@ -295,6 +300,7 @@ describe('spec 347 — Signal Bot legs start on any account mode', () => {
   })
 
   afterEach(() => {
+    restoreOtherBots()
     dbInit.userDb.updateData = restore.userUpdate
     dbInit.brokerCodesDb.readData = restore.broker
     dbInit.dcaBotDb.readData = restore.dcaRead

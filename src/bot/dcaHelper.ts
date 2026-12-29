@@ -79,6 +79,7 @@ import {
   BOT_STATUS_EVENT,
   BotMarginTypeEnum,
   PositionSide,
+  MarginType,
   ExcludeDoc,
   DCAConditionEnum,
   BotStartTypeEnum,
@@ -610,6 +611,15 @@ import {
   type NetSide,
 } from './dca/opposingNetPosition'
 import {
+  pairLeverageNotSetWarning,
+  pairLeverageRefusal,
+  pairLeverageRefusalReason,
+  pairLeverageWarning,
+  type PairLeverageDecision,
+} from './dca/pairLeverage'
+import { PairLeverageLock } from './pairLeverageLock'
+import { leverageLegForSettings } from './hedgeModeGuard'
+import {
   maxPositionEntriesOf,
   planPositionsByPair,
   positionEntriesOf,
@@ -692,6 +702,8 @@ import {
   orderBelowExchangeMin,
   newDealAgainstOpposingPosition,
   newDealSharesOneWayPosition,
+  newDealLeverageConflict,
+  newDealLeverageWarning,
   dcaOrderAgainstOpposingPosition,
   tokenRatioChangeHold,
   newDealNearDelivery,
@@ -11209,13 +11221,15 @@ function createDCABotHelper<
      * One venue position read on one-way futures, as a probe: `null` when
      * the question does not apply (spot, hedge, no position endpoint); a
      * failed or throwing read is `{ kind: 'unavailable' }`. Spec 262 / 285.
+     * `inHedge` reads a hedge account too (spec 521).
      */
     private async readVenuePositionProbe(
       symbol: string,
+      inHedge = false,
     ): Promise<VenuePositionProbe | null> {
       if (
         !this.futures ||
-        this.hedge ||
+        (this.hedge && !inHedge) ||
         typeof this.exchange?.futures_getPositions !== 'function'
       ) {
         return null
@@ -20210,6 +20224,8 @@ function createDCABotHelper<
           orderSizeType,
           signalOverrides,
         )
+        // Spec 521 §4.6: the deal is saved, other bots can see it.
+        await this.releasePairLeverageLock(symbol)
         if (!dealId) {
           this.resetPending(this.botId, symbol)
           this.endMethod(_id)
@@ -27086,6 +27102,12 @@ function createDCABotHelper<
           type: MessageTypeEnum.warning,
         })
       }
+      await this.retryRefusedAsapDeal(symbol)
+      return true
+    }
+
+    /** An ASAP bot has no other trigger to ask again: retry on a timer. */
+    private async retryRefusedAsapDeal(symbol: string): Promise<void> {
       const settings = await this.getAggregatedSettings()
       if (settings.startCondition === StartConditionEnum.asap) {
         const prev = this.openNewDealTimer.get(symbol)
@@ -27100,7 +27122,215 @@ function createDCABotHelper<
           }, OPPOSING_POSITION_RETRY_MS),
         )
       }
+    }
+
+    /** Spec 521: release functions of the locks held, by pair. */
+    private pairLeverageLocks?: Map<string, () => Promise<void>>
+
+    /**
+     * Spec 521 §4.1. Spot has no leverage, KuCoin sends one with every order,
+     * and a Terminal import places no order.
+     */
+    private get settlesPairLeverage(): boolean {
+      return (
+        this.futures &&
+        (this.botType === BotType.dca || this.botType === BotType.combo) &&
+        !this.kucoinFullFutures &&
+        this.data?.settings.terminalDealType !== TerminalDealTypeEnum.import &&
+        typeof this.exchange?.changeLeverage === 'function'
+      )
+    }
+
+    private async pairLeverageDecision(symbol: string, onlyIfHeld = false) {
+      const { decision } = await this.readPairLeverage(
+        symbol,
+        !!this.hedge,
+        async () =>
+          (await this.readVenuePositionProbe(symbol, true)) ?? {
+            kind: 'unavailable',
+          },
+        onlyIfHeld,
+      )
+      return decision
+    }
+
+    /**
+     * Spec 521 §4.4. Refuse a new deal early, before anything is sized or
+     * claimed, when another bot has the pair open at a different leverage with
+     * isolated margin. {@link settlePairLeverage} asks again at the end.
+     *
+     * @returns {boolean} true when the deal was refused
+     */
+    async refuseNewDealOnPairLeverage(
+      symbol: string,
+      trigger?: NewDealTrigger,
+    ): Promise<boolean> {
+      if (!this.settlesPairLeverage) {
+        return false
+      }
+      const decision = await this.pairLeverageDecision(symbol, true)
+      if (decision.kind !== 'refuse') {
+        this.standingConditionLatch.clear(
+          standingConditionKey(newDealLeverageConflict, symbol),
+        )
+        return false
+      }
+      await this.reportPairLeverageRefusal(symbol, decision, trigger)
       return true
+    }
+
+    /**
+     * Spec 521 §4.3–§4.6. The last step before a deal exists: set this bot's
+     * leverage when the pair is free, refuse or warn when it is not. Keeps the
+     * pair locked until {@link releasePairLeverageLock}, unless it refuses.
+     *
+     * @returns {boolean} true when the deal was refused
+     */
+    async settlePairLeverage(
+      symbol: string,
+      trigger?: NewDealTrigger,
+    ): Promise<boolean> {
+      if (!this.settlesPairLeverage) {
+        return false
+      }
+      const required = this.currentLeverage
+      let warning: string | null
+      try {
+        const release = await PairLeverageLock.getInstance().acquire(
+          `${this.data?.exchangeUUID}`,
+          symbol,
+        )
+        if (release) {
+          this.pairLeverageLocks ??= new Map()
+          this.pairLeverageLocks.set(symbol, release)
+        }
+        const decision = await this.pairLeverageDecision(symbol)
+        if (decision.kind === 'refuse') {
+          await this.releasePairLeverageLock(symbol)
+          await this.reportPairLeverageRefusal(symbol, decision, trigger)
+          return true
+        }
+        warning =
+          decision.kind === 'set' || decision.kind === 'setCross'
+            ? await this.sendPairLeverage(symbol, decision.kind)
+            : pairLeverageWarning({ symbol, required, decision })
+      } catch (e) {
+        warning = pairLeverageNotSetWarning({
+          symbol,
+          required,
+          reason: (e as Error)?.message ?? `${e}`,
+        })
+      }
+      const key = standingConditionKey(newDealLeverageWarning, symbol)
+      if (!warning) {
+        this.standingConditionLatch.clear(key)
+        return false
+      }
+      this.handleLog(warning)
+      if (
+        this.standingConditionLatch.shouldReport(key, +new Date()) ||
+        trigger === 'manual'
+      ) {
+        this.warnOnPair(symbol, warning)
+      }
+      return false
+    }
+
+    /** Safe to call at any time, and twice. */
+    protected async releasePairLeverageLock(symbol: string): Promise<void> {
+      const release = this.pairLeverageLocks?.get(symbol)
+      this.pairLeverageLocks?.delete(symbol)
+      await release?.()
+    }
+
+    /** @returns the warning to give when the exchange refused the change */
+    private async sendPairLeverage(
+      symbol: string,
+      kind: 'set' | 'setCross',
+    ): Promise<string | null> {
+      const leverage = this.currentLeverage
+      const result =
+        kind === 'setCross'
+          ? await this.exchange?.changeMargin({
+              symbol,
+              margin: MarginType.CROSSED,
+              leverage,
+            })
+          : await this.exchange?.changeLeverage({
+              symbol,
+              leverage,
+              side: !this.hedge
+                ? PositionSide.BOTH
+                : this.isLong
+                  ? PositionSide.LONG
+                  : PositionSide.SHORT,
+              onlySide:
+                leverageLegForSettings(!!this.hedge, this.data?.settings) ??
+                undefined,
+            })
+      if (
+        result?.status !== StatusEnum.ok &&
+        !`${result?.reason}`.includes('No need to change margin')
+      ) {
+        return pairLeverageNotSetWarning({
+          symbol,
+          required: leverage,
+          reason: result?.reason,
+        })
+      }
+      this.handleLog(
+        kind === 'setCross'
+          ? `Set cross margin for ${symbol} before the new deal`
+          : `Set leverage ${leverage} for ${symbol} before the new deal`,
+      )
+      return null
+    }
+
+    private warnOnPair(symbol: string, message: string): void {
+      this.botEventDb.createData({
+        userId: this.userId,
+        botId: this.botId,
+        event: 'Bot warning',
+        botType: this.botType,
+        description: `Warning: ${message}`,
+        paperContext: !!this.data?.paperContext,
+        symbol,
+        type: MessageTypeEnum.warning,
+      })
+    }
+
+    /**
+     * A manual open and a Terminal deal are answered every time, and the
+     * Terminal bot stops; an automatic deal is reported once per re-arm window.
+     */
+    private async reportPairLeverageRefusal(
+      symbol: string,
+      { holder, leverage }: Extract<PairLeverageDecision, { kind: 'refuse' }>,
+      trigger?: NewDealTrigger,
+    ): Promise<void> {
+      const p = { symbol, required: this.currentLeverage, leverage, holder }
+      const message = pairLeverageRefusal(p)
+      this.handleLog(message)
+      const terminal = this.data?.settings.type === DCATypeEnum.terminal
+      if (terminal || trigger === 'manual') {
+        await this.reportUserRefusal(
+          manualNewDealNotOpenedMessage(symbol, pairLeverageRefusalReason(p)),
+          symbol,
+        )
+        if (terminal) {
+          void this.stop()
+        }
+        return
+      }
+      if (
+        this.standingConditionLatch.shouldReport(
+          standingConditionKey(newDealLeverageConflict, symbol),
+          +new Date(),
+        )
+      ) {
+        this.warnOnPair(symbol, message)
+      }
+      await this.retryRefusedAsapDeal(symbol)
     }
 
     /**
@@ -28116,7 +28346,8 @@ function createDCABotHelper<
           dynamic,
           trigger,
         )) ||
-        (await this.refuseNewDealAgainstOpposingPosition(symbol, trigger))
+        (await this.refuseNewDealAgainstOpposingPosition(symbol, trigger)) ||
+        (await this.refuseNewDealOnPairLeverage(symbol, trigger))
       ) {
         this.endMethod(_id)
         if (cbIfNotOpened) {
@@ -28442,6 +28673,16 @@ function createDCABotHelper<
               fixSize,
             })
             sizes = sized.sizes
+            if (await this.settlePairLeverage(symbol, trigger)) {
+              this.newDealMarginClaims.release(marginClaim)
+              this.releaseReduceToAvailableClaim(symbol)
+              this.resetPending(this.botId, symbol)
+              this.endMethod(_id)
+              if (cbIfNotOpened) {
+                cbIfNotOpened()
+              }
+              return
+            }
             if (reduce.ratio !== null) {
               const pct = this.math.round(reduce.ratio * 100, 1)
               const message = `Not enough balance for the full deal on ${symbol} (required: ${checkBalance.required}, available: ${checkBalance.available}). Opening it at ${pct}% of the configured size: base and DCA orders are reduced by the same ratio`
@@ -28480,6 +28721,7 @@ function createDCABotHelper<
               )
             } finally {
               this.newDealMarginClaims.placed(marginClaim, Date.now())
+              await this.releasePairLeverageLock(symbol)
             }
             this.releaseReduceToAvailableClaim(symbol)
             await this.reportNewDealSize(symbol, approval, sized.outcome)

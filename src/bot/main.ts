@@ -294,6 +294,16 @@ import {
 } from './refusalGiveUp'
 import { wantsUserStreamOpen } from './userStreamReopen'
 import { ConditionLatch, STANDING_CONDITION_REARM_MS } from './conditionLatch'
+import {
+  decidePairLeverage,
+  leverageIsPerSide,
+  LeverageHolder,
+  PairLeverageDecision,
+  pairLeverageKeptWarning,
+  venueLeverage as readVenueLeverage,
+} from './dca/pairLeverage'
+import type { VenuePositionProbe } from './dca/positionReconcile'
+import { PairLeverageLock } from './pairLeverageLock'
 import { PriceStreamGapTracker } from './priceStreamGap'
 import { awaitPositionFlat } from './opposingPositionSettle'
 import { alertsEnabled, publishAlert } from '../notifications/publisher'
@@ -314,6 +324,7 @@ import { getIntersection } from '../utils/set'
 import RedisClient, { RedisWrapper } from '../db/redis'
 import {
   balanceDb,
+  botDb,
   botEventDb,
   reconcileSweepDb,
   overCloseGuardDb,
@@ -7294,6 +7305,12 @@ class MainBot<T extends IMainBot> {
             if (!this.reload) {
               this.appliedFuturesSettings = new Map()
             }
+            // Spec 521 §4.7: pairs left at another bot's leverage.
+            const keptLeverage: {
+              symbol: string
+              leverage: number
+              holder: LeverageHolder
+            }[] = []
             for (const symbol of [this.data.settings.pair].flat()) {
               const hedgeNull = hedge === null
               if (hedgeNull) {
@@ -7602,8 +7619,48 @@ class MainBot<T extends IMainBot> {
                 continue
               }
               let applied = true
+              // Spec 521 §4.7: another bot has the pair open, so its leverage
+              // stays. Ours is set before our next deal (`dcaHelper`
+              // `settlePairLeverage`). KuCoin sends a leverage per order.
+              const checkPair =
+                (leverageMismatch || marginMismatch) && !this.kucoinFullFutures
+              const releasePair = checkPair
+                ? await PairLeverageLock.getInstance().acquire(
+                    `${this.data.exchangeUUID}`,
+                    symbol,
+                  )
+                : null
+              const pairDecision = checkPair
+                ? await this.readPairLeverage(symbol, !!hedge?.data, () =>
+                    Promise.resolve(
+                      positionsRequest?.status === StatusEnum.ok
+                        ? {
+                            kind: 'positions' as const,
+                            positions: positionsRequest.data ?? [],
+                          }
+                        : { kind: 'unavailable' as const },
+                    ),
+                  )
+                : null
+              const pairBusy = !!pairDecision?.holders.length
+              const pairLeverage =
+                pairDecision && 'holder' in pairDecision.decision
+                  ? pairDecision.decision.leverage
+                  : leverage
 
-              if (leverageMismatch) {
+              if (leverageMismatch && pairBusy) {
+                applied = false
+                if (pairDecision && 'holder' in pairDecision.decision) {
+                  keptLeverage.push({
+                    symbol,
+                    leverage: pairLeverage,
+                    holder: pairDecision.decision.holder,
+                  })
+                }
+                this.handleLog(
+                  `Leverage ${leverage} not sent for ${symbol}: bot ${pairDecision?.holders[0].botId} has the pair open`,
+                )
+              } else if (leverageMismatch) {
                 const leverageResult = await this.exchange.changeLeverage({
                   symbol,
                   leverage,
@@ -7631,7 +7688,7 @@ class MainBot<T extends IMainBot> {
                 const marginResult = await this.exchange.changeMargin({
                   symbol,
                   margin,
-                  leverage,
+                  leverage: pairLeverage,
                 })
                 if (
                   marginResult.status === StatusEnum.notok &&
@@ -7652,11 +7709,29 @@ class MainBot<T extends IMainBot> {
                   `No need to change margin ${margin} for ${symbol}`,
                 )
               }
+              await releasePair?.()
               if (applied) {
                 this.appliedFuturesSettings.set(symbol, appliedKey)
               } else {
                 this.appliedFuturesSettings.delete(symbol)
               }
+            }
+            if (keptLeverage.length) {
+              const message = pairLeverageKeptWarning({
+                required: this.currentLeverage,
+                kept: keptLeverage,
+                grid: this.botType === BotType.grid,
+              })
+              this.handleLog(message)
+              this.botEventDb.createData({
+                userId: this.userId,
+                botId: this.botId,
+                event: 'Bot warning',
+                botType: this.botType,
+                description: `Warning: ${message}`,
+                paperContext: !!this.data?.paperContext,
+                type: MessageTypeEnum.warning,
+              })
             }
           }
         } else {
@@ -8271,6 +8346,202 @@ class MainBot<T extends IMainBot> {
         }`,
       )
       return null
+    }
+  }
+
+  /**
+   * Spec 521 §4.2: the user's OTHER bots with something open on `symbol` on this
+   * account — a DCA or Combo deal, its first order still resting included, or a
+   * grid bot's position. `side` limits it to one direction, where each side of
+   * the pair has its own leverage. Never throws: a failed read finds nobody.
+   */
+  protected async findPairLeverageHolders(
+    symbol: string,
+    side: 'LONG' | 'SHORT' | null,
+  ): Promise<LeverageHolder[]> {
+    try {
+      if (!this.userId || !this.botId) {
+        return []
+      }
+      const uuid = this.data?.exchangeUUID
+      const paperContext = this.data?.paperContext
+        ? { $eq: true }
+        : { $ne: true }
+      const leverageOf = (s?: {
+        leverage?: number | string
+        marginType?: string
+      }): number =>
+        s?.marginType === BotMarginTypeEnum.inherit ? 1 : +(s?.leverage ?? 1)
+
+      const ofDeals = async (
+        dealsDb: typeof dcaDealsDb,
+        botsDb: typeof dcaBotDb,
+      ): Promise<LeverageHolder[]> => {
+        const deals = await dealsDb.readData(
+          {
+            userId: this.userId,
+            'symbol.symbol': symbol,
+            status: { $in: [DCADealStatusEnum.open, DCADealStatusEnum.start] },
+            isDeleted: { $ne: true },
+            botId: { $ne: `${this.botId}` },
+            paperContext,
+            ...(side
+              ? {
+                  strategy:
+                    side === 'LONG' ? StrategyEnum.long : StrategyEnum.short,
+                }
+              : {}),
+          } as never,
+          { botId: 1, exchangeUUID: 1, 'settings.leverage': 1 } as never,
+          { limit: 50 },
+          true,
+        )
+        if (deals.status !== StatusEnum.ok) {
+          throw new Error(deals.reason)
+        }
+        const open = (deals.data?.result ?? []).filter(
+          (d) =>
+            !!d.botId && (!uuid || !d.exchangeUUID || d.exchangeUUID === uuid),
+        )
+        if (!open.length) {
+          return []
+        }
+        const bots = await botsDb.readData(
+          {
+            _id: {
+              $in: [...new Set(open.map((d) => `${d.botId}`))].map(
+                (id) => new Types.ObjectId(id),
+              ),
+            },
+          } as never,
+          {
+            'settings.name': 1,
+            'settings.leverage': 1,
+            'settings.marginType': 1,
+          } as never,
+          {},
+          true,
+        )
+        const rows =
+          bots.status === StatusEnum.ok ? (bots.data?.result ?? []) : []
+        const holders = new Map<string, LeverageHolder>()
+        for (const deal of open) {
+          const botId = `${deal.botId}`
+          const settings = rows.find((b) => `${b._id}` === botId)?.settings
+          const own = +(
+            (deal.settings as { leverage?: number } | undefined)?.leverage ?? 0
+          )
+          if (!holders.has(botId) && (own || settings)) {
+            holders.set(botId, {
+              botId,
+              botName: settings?.name,
+              kind: 'deal',
+              leverage: own || leverageOf(settings),
+            })
+          }
+        }
+        return [...holders.values()]
+      }
+
+      const ofGrids = async (): Promise<LeverageHolder[]> => {
+        const grids = await botDb.readData(
+          {
+            userId: this.userId,
+            _id: { $ne: this.botId },
+            exchangeUUID: uuid,
+            'settings.pair': symbol,
+            status: { $nin: [BotStatusEnum.closed, BotStatusEnum.archive] },
+            isDeleted: { $ne: true },
+            paperContext,
+            'position.qty': { $ne: 0 },
+          } as never,
+          {
+            position: 1,
+            'settings.name': 1,
+            'settings.leverage': 1,
+            'settings.marginType': 1,
+          } as never,
+          { limit: 50 },
+          true,
+        )
+        if (grids.status !== StatusEnum.ok) {
+          throw new Error(grids.reason)
+        }
+        const opposite = side === 'LONG' ? 'SHORT' : 'LONG'
+        return (grids.data?.result ?? [])
+          .filter(
+            (b) =>
+              Math.abs(+(b.position?.qty ?? 0)) > 0 &&
+              (!side || `${b.position?.side}` !== opposite),
+          )
+          .map((b) => ({
+            botId: `${b._id}`,
+            botName: b.settings?.name,
+            kind: 'grid' as const,
+            leverage: leverageOf(b.settings),
+          }))
+      }
+
+      return (
+        await Promise.all([
+          ofDeals(dcaDealsDb, dcaBotDb),
+          ofDeals(
+            comboDealsDb as unknown as typeof dcaDealsDb,
+            comboBotDb as unknown as typeof dcaBotDb,
+          ),
+          ofGrids(),
+        ])
+      ).flat()
+    } catch (e) {
+      this.handleWarn(
+        `Cannot find the bots that share the leverage of ${symbol}: ${
+          (e as Error)?.message ?? e
+        }`,
+      )
+      return []
+    }
+  }
+
+  /**
+   * Spec 521: who else has `symbol` open, and what that means for this bot's
+   * leverage. `probe` reads the exchange position; with `onlyIfHeld` it is
+   * asked only when another bot has the pair open.
+   */
+  protected async readPairLeverage(
+    symbol: string,
+    hedge: boolean,
+    probe: () => Promise<VenuePositionProbe>,
+    onlyIfHeld = false,
+  ): Promise<{ holders: LeverageHolder[]; decision: PairLeverageDecision }> {
+    const paper = paperExchanges.includes(this.data?.exchange as ExchangeEnum)
+    const marginType = this.data?.settings.marginType
+    // No leg (a neutral grid): the bot trades, and sets, both sides.
+    const leg = hedge ? hedgeLegForSettings(this.data?.settings) : null
+    const perSide =
+      !!leg &&
+      leverageIsPerSide({
+        exchange: this.data?.exchange,
+        hedge,
+        marginType,
+        paper,
+      })
+    const holders = await this.findPairLeverageHolders(
+      symbol,
+      perSide ? leg : null,
+    )
+    if (onlyIfHeld && !holders.length) {
+      return { holders, decision: { kind: 'open' } }
+    }
+    return {
+      holders,
+      decision: decidePairLeverage({
+        required: this.currentLeverage,
+        marginType,
+        venue: readVenueLeverage(await probe(), symbol, leg ?? 'LONG', perSide),
+        holders,
+        kraken: this.isKraken,
+        paper,
+      }),
     }
   }
 
