@@ -37,6 +37,8 @@ export type DealOutcome = {
   /** The deal it was merged into. */
   parentId?: string | null
   flags?: string[]
+  /** Its entry filled during the cancel and the bot closed it (spec 515). */
+  entryClosed?: boolean
 }
 
 /**
@@ -86,7 +88,10 @@ export const dealCloseEventDescription = (deal: DealOutcome): string => {
   }
   const left = dealLeftOpenSize(deal.size)
   if (!left) {
-    return `Deal cancelled, id: ${deal._id}`
+    // Spec `515`. Avoids the word "open", see above.
+    return deal.entryClosed
+      ? `Deal cancelled, id: ${deal._id}. Its entry order filled while the deal was being cancelled, so the bot closed that position on the exchange.`
+      : `Deal cancelled, id: ${deal._id}`
   }
   return `Deal cancelled, id: ${deal._id}, position left open on the exchange: ${left} ${deal.symbol.baseAsset}. ${unmanaged}`
 }
@@ -178,12 +183,18 @@ export const strandedStartCancelMessage = (
 ): string =>
   `Deal ${dealId} on ${symbol} never opened - its entry order was never accepted by the exchange, so the deal has been cancelled. No position was taken and there is nothing to close on the exchange.`
 
-/** The fields of an order row {@link unbookedEntryQty} reads. */
+/** The fields of an order row {@link unbookedEntryOutcome} reads. */
 export type EntryOrderRow = {
   typeOrder?: string
   orderId?: string | number
   executedQty?: string | number
+  side?: string
+  status?: string
+  price?: string | number
 }
+
+const acknowledged = (o: EntryOrderRow): boolean =>
+  `${o.orderId ?? ''}` !== '' && `${o.orderId}` !== '-1'
 
 /**
  * Base quantity a deal's entry orders executed that its books never took in.
@@ -209,14 +220,72 @@ export const unbookedEntryQty = (
     return 0
   }
   const total = orders
-    .filter(
-      (o) =>
-        o.typeOrder === 'dealStart' &&
-        `${o.orderId ?? ''}` !== '' &&
-        `${o.orderId}` !== '-1',
-    )
+    .filter((o) => o.typeOrder === 'dealStart' && acknowledged(o))
     .reduce((sum, o) => sum + dealLeftOpenSize(+(o.executedQty ?? 0)), 0)
   return +total.toFixed(10)
+}
+
+/** What is left of an entry the books never took in. Spec `515`. */
+export type UnbookedEntryOutcome = {
+  /** Base still on the exchange. */
+  left: number
+  /** The bot's own closing orders closed all of it. */
+  closed: boolean
+  /** A closing order of the deal has not settled yet. */
+  closing: boolean
+}
+
+/**
+ * {@link unbookedEntryQty} less what the deal's closing orders took back.
+ *
+ * An entry that fills once its deal is cancelled is closed by the bot itself,
+ * and that close is not on the deal the event describes either.
+ *
+ * `spotLot` (spot only) is the fee rate and the lot step: a spot close sells
+ * the entry less its fee, rounded down, and what that leaves is not a position.
+ * It only counts once something was closed. Pure.
+ */
+export const unbookedEntryOutcome = (
+  levelsComplete: number | undefined,
+  orders: EntryOrderRow[],
+  opts: { coinm?: boolean; spotLot?: { fee: number; step: number } } = {},
+): UnbookedEntryOutcome => {
+  const entered = unbookedEntryQty(levelsComplete, orders)
+  if (!entered) {
+    return { left: 0, closed: false, closing: false }
+  }
+  const entries = orders.filter(
+    (o) => o.typeOrder === 'dealStart' && acknowledged(o),
+  )
+  const exits = orders.filter(
+    (o) => o.typeOrder === 'dealTP' && o.side && o.side !== entries[0].side,
+  )
+  const closing = exits.some((o) =>
+    ['NEW', 'PARTIALLY_FILLED'].includes(`${o.status}`),
+  )
+  // Coin-margined orders match in contracts: the same base at another price is
+  // another number of them.
+  const sum = (list: EntryOrderRow[]) =>
+    list.reduce(
+      (acc, o) =>
+        acc +
+        dealLeftOpenSize(+(o.executedQty ?? 0)) *
+          (opts.coinm ? +(o.price ?? 0) : 1),
+      0,
+    )
+  const opened = sum(entries)
+  const share = opened > 0 ? sum(exits.filter(acknowledged)) / opened : 0
+  if (!(share > 0)) {
+    return { left: entered, closed: false, closing }
+  }
+  const left = +(entered * (1 - share)).toFixed(10)
+  // Float noise only on a futures order; a coin-margined one's base is rounded.
+  const residue = opts.spotLot
+    ? opts.spotLot.fee * entered + opts.spotLot.step
+    : entered * (opts.coinm ? 1e-4 : 1e-9)
+  return left < residue
+    ? { left: 0, closed: true, closing }
+    : { left, closed: false, closing }
 }
 
 /**

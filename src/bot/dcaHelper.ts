@@ -506,7 +506,7 @@ import {
   dealLeftOpenSize,
   isProfitUnknown,
   leftOpenPositionMessage,
-  unbookedEntryQty,
+  unbookedEntryOutcome,
   strandedStartCancelMessage,
   unactionedCloseMessage,
   verdictForMissingDealOnClose,
@@ -8578,25 +8578,70 @@ function createDCABotHelper<
 
     /**
      * {@link DCABotHelper#dealLeftOpenSize}, plus what the entry orders of a
-     * deal that never booked its base already executed on the venue — see
-     * {@link unbookedEntryQty}. Only reads the order rows when the books say
-     * nothing is held, so an ordinary close costs no extra query.
+     * deal that never booked its base already executed on the venue, less what
+     * the bot closed of it — see {@link unbookedEntryOutcome}. Only reads the
+     * order rows when the books say nothing is held, so an ordinary close costs
+     * no extra query.
+     *
+     * Spec `515` §4.2: an entry that fills during the cancel is closed by
+     * `startDeal`, beside this. While that runs, waits for it, bounded: the
+     * caller can hold the bot's close lock.
      */
-    async dealLeftOpenSizeWithEntry(deal: ExcludeDoc<Deal>): Promise<number> {
+    async dealLeftOpenSizeWithEntry(
+      deal: ExcludeDoc<Deal>,
+    ): Promise<{ left: number; closed: boolean }> {
       const booked = this.dealLeftOpenSize(deal)
       if (booked || (deal.levels?.complete ?? 0) > 0) {
-        return booked
+        return { left: booked, closed: false }
       }
-      const orders = await this.ordersDb.readData(
-        { dealId: `${deal._id}`, typeOrder: TypeOrderEnum.dealStart } as any,
-        { orderId: 1, executedQty: 1, typeOrder: 1 },
-        {},
-        true,
-      )
-      if (orders.status === StatusEnum.notok) {
-        return booked
+      const until = Date.now() + this.closingFillSettleMs
+      // An entry that fills during the first read has no start running yet, so
+      // one that reads as left is always read a second time.
+      for (let first = true; ; first = false) {
+        // Before the read: a close that ends in between is then read again.
+        const starting = this.dealStartWork.size > 0
+        const orders = await this.ordersDb.readData(
+          {
+            dealId: `${deal._id}`,
+            typeOrder: { $in: [TypeOrderEnum.dealStart, TypeOrderEnum.dealTP] },
+          } as any,
+          {
+            orderId: 1,
+            executedQty: 1,
+            typeOrder: 1,
+            side: 1,
+            status: 1,
+            price: 1,
+          },
+          {},
+          true,
+        )
+        if (orders.status === StatusEnum.notok) {
+          return { left: booked, closed: false }
+        }
+        const rows = orders.data.result ?? []
+        const spotLot =
+          !this.futures &&
+          rows.some((o) => o.typeOrder === TypeOrderEnum.dealTP)
+            ? {
+                fee: worstFee(await this.getUserFee(deal.symbol.symbol)),
+                step:
+                  10 ** -(await this.baseAssetPrecision(deal.symbol.symbol)),
+              }
+            : undefined
+        const outcome = unbookedEntryOutcome(deal.levels?.complete, rows, {
+          coinm: this.coinm,
+          spotLot,
+        })
+        if (
+          !outcome.left ||
+          !(first || starting || outcome.closing) ||
+          Date.now() >= until
+        ) {
+          return outcome
+        }
+        await this.sleepForClosingFill(this.closingFillPollMs)
       }
-      return unbookedEntryQty(deal.levels?.complete, orders.data.result ?? [])
     }
 
     /**
@@ -8630,9 +8675,11 @@ function createDCABotHelper<
         }
       }
       if (deal.status === DCADealStatusEnum.canceled) {
+        const { left, closed } = await this.dealLeftOpenSizeWithEntry(deal)
         return dealCloseEventDescription({
           ...deal,
-          size: await this.dealLeftOpenSizeWithEntry(deal),
+          size: left,
+          entryClosed: closed,
         })
       }
       return dealCloseEventDescription(deal)
@@ -8723,7 +8770,7 @@ function createDCABotHelper<
      * A deal holding nothing stays silent; leaving an empty deal costs nothing.
      */
     async announceLeftOpenPosition(deal: ExcludeDoc<Deal>) {
-      const left = await this.dealLeftOpenSizeWithEntry(deal)
+      const { left } = await this.dealLeftOpenSizeWithEntry(deal)
       if (!left || !this.shouldProceed()) {
         return
       }
