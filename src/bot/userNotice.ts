@@ -114,6 +114,20 @@ export const closeRefusedForStatusMessage = (
 export const botNotLoadedMessage =
   'Your last action on this bot was not applied: the bot is not loaded on the server right now. Please try again in a minute; if it keeps happening, contact support.'
 
+/** Spec 514. `legName`: the hedge bot's side, when the bot is one. */
+export const startCutOffMessage = (o: {
+  terminal?: boolean
+  legName?: string
+}) => {
+  const why = 'our server restarted while it was starting'
+  if (o.legName) {
+    return `One side of the hedge bot (${o.legName}) did not start: ${why}. No order was placed for it. To run both sides, stop the hedge bot and start it again.`
+  }
+  return o.terminal
+    ? `Your trade did not start: ${why}. No order was placed. If you still want this trade, start it again.`
+    : `The bot did not start: ${why}. No order was placed and the bot is closed. Start it again to run it.`
+}
+
 export const manualNewDealMaxDealsMessage = (symbol: string) =>
   `New deal on ${symbol} was not opened: the maximum number of open deals (for the bot or for this pair) is reached.`
 

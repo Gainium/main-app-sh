@@ -96,6 +96,35 @@ export const defaultBotNotLoadedDeps: BotNotLoadedDeps = {
 }
 
 /**
+ * Write one shown bot message and emit it, for a bot that has no instance to
+ * report through. Throws on failure; the caller decides what that costs.
+ */
+export const sendUserNotice = async (
+  notice: UserNotice,
+  deps: Pick<
+    BotNotLoadedDeps,
+    'createMessage' | 'publish'
+  > = defaultBotNotLoadedDeps,
+) => {
+  const time = Date.now()
+  const saved = await deps.createMessage(userNoticeRow(notice, time))
+  const _id =
+    saved?.status === StatusEnum.ok && saved.data ? `${saved.data._id}` : v4()
+  await deps.publish(
+    `${liveupdate}${notice.userId}`,
+    JSON.stringify({
+      event: 'bot sends message',
+      data: {
+        botId: notice.botId,
+        data: userNoticePayload(notice, _id, time),
+        botType: notice.botType,
+        paperContext: !!notice.paperContext,
+      },
+    }),
+  )
+}
+
+/**
  * The parent routed a user's action to a worker that does not hold the bot, so
  * the action was dropped after the API had already answered "scheduled". There
  * is no bot instance to report through, so write the message the way
@@ -112,30 +141,17 @@ export const reportBotNotLoaded = async (
     if (!bot?.userId) {
       return
     }
-    const time = Date.now()
-    const notice: UserNotice = {
-      userId: `${bot.userId}`,
-      botId,
-      botType,
-      botName: bot.settings?.name,
-      message: botNotLoadedMessage,
-      exchange: bot.exchange,
-      paperContext: !!bot.paperContext,
-    }
-    const saved = await deps.createMessage(userNoticeRow(notice, time))
-    const _id =
-      saved?.status === StatusEnum.ok && saved.data ? `${saved.data._id}` : v4()
-    await deps.publish(
-      `${liveupdate}${notice.userId}`,
-      JSON.stringify({
-        event: 'bot sends message',
-        data: {
-          botId,
-          data: userNoticePayload(notice, _id, time),
-          botType,
-          paperContext: !!bot.paperContext,
-        },
-      }),
+    await sendUserNotice(
+      {
+        userId: `${bot.userId}`,
+        botId,
+        botType,
+        botName: bot.settings?.name,
+        message: botNotLoadedMessage,
+        exchange: bot.exchange,
+        paperContext: !!bot.paperContext,
+      },
+      deps,
     )
   } catch (e) {
     logger.warn(

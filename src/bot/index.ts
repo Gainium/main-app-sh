@@ -1,4 +1,5 @@
 import { withImportedFillHistory } from './importedFillHistory'
+import { releaseCutOffStarts } from './cutOffStarts'
 import type { Order as ImportedFillOrder } from '../../types'
 import { gridTrailingRefusal } from './gridTrailingGate'
 import { coerceBaseFundingSetting } from './baseFundingGate'
@@ -993,6 +994,16 @@ class Bot<T extends UserSchema = UserSchema> {
     }
   }
 
+  /** Spec 514. See `releaseCutOffStarts` in `./cutOffStarts`. */
+  protected async releaseCutOffStarts(
+    botType?: string,
+    scope?: Parameters<typeof releaseCutOffStarts>[1],
+  ) {
+    if (botType === BotType.dca || botType === BotType.combo) {
+      await releaseCutOffStarts(botType, scope)
+    }
+  }
+
   @IdMute(mutex, (id: number) => `handleWorkerTerminate${id}`)
   protected async handleWorkerTerminate(id: number) {
     this.handleWarn(`${loggerPrefix} Worker terminated: ${id}`)
@@ -1009,6 +1020,19 @@ class Bot<T extends UserSchema = UserSchema> {
       this.comboBots = this.comboBots.filter((b) => b.worker !== id)
       this.hedgeComboBots = this.hedgeComboBots.filter((b) => b.worker !== id)
       this.hedgeDcaBots = this.hedgeDcaBots.filter((b) => b.worker !== id)
+      // Before the restarts below: they load bots again, and loading locks.
+      if (dcaBots.length) {
+        await this.releaseCutOffStarts(BotType.dca, {
+          ids: dcaBots.map((b) => b.id),
+          isLoaded: (botId) => this.dcaBots.some((b) => b.id === botId),
+        })
+      }
+      if (comboBots.length) {
+        await this.releaseCutOffStarts(BotType.combo, {
+          ids: comboBots.map((b) => b.id),
+          isLoaded: (botId) => this.comboBots.some((b) => b.id === botId),
+        })
+      }
       if (gridBots.length) {
         const findBots = await this.botDb.readData(
           {
@@ -10568,6 +10592,8 @@ class Bot<T extends UserSchema = UserSchema> {
       ...(findHedgeComboBotsData ?? []),
       ...(findHedgeDcaBotsData ?? []),
     ].map((b) => ({ id: `${b._id}`, uuid: b.uuid }))
+    // Before the window: no command is taken yet, so no start is in progress.
+    await this.releaseCutOffStarts(BotServiceType)
     this.beginRestartWindow(
       restartBots.length,
       restartBots.map((b) => b.id),
