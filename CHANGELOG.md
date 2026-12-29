@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.160.26] - 2026-12-29
+
+### Fixed
+
+- Hyperliquid perps: bots check, size and explain an order with the free balance of the wallet that pair trades from (the main wallet, or the builder market wallet such as xyz), not the sum of all wallets. When the money is in another wallet, the message says which one. Accounts where Hyperliquid pools the money are unchanged.
+
 ## [1.160.25] - 2026-12-29
 
 ### Fixed
