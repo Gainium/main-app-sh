@@ -3553,9 +3553,51 @@ function createComboBotHelper<
       return true
     }
 
+    /** Spec `516`. A grid that sells the position of a long, buys back a short. */
+    protected override isClosingOrder(order: Order): boolean {
+      return (
+        super.isClosingOrder(order) ||
+        (order.typeOrder === TypeOrderEnum.dealGrid &&
+          !order.reduceFundsId &&
+          order.side === (this.isLong ? OrderSideEnum.sell : OrderSideEnum.buy))
+      )
+    }
+    /** Spec `516`. A grid fill's profit is booked with its transaction. */
+    protected override async closingFillBooked(order: Order): Promise<boolean> {
+      if (order.typeOrder !== TypeOrderEnum.dealGrid) {
+        return false
+      }
+      const read = await this.transactionsDb.countData({
+        index: order.clientOrderId,
+      })
+      return read.status === StatusEnum.ok && !!read.data.result
+    }
+    /**
+     * Spec `516`. A grid exit whose deal was canceled before its fill was
+     * reported: there is no deal or ladder left in memory to book it on.
+     */
+    private async isExitOfCanceledDeal(order: Order): Promise<boolean> {
+      const { dealId } = order
+      if (!dealId || !this.isClosingOrder(order)) {
+        return false
+      }
+      if (this.cancelEventPending?.has(dealId)) {
+        return true
+      }
+      if (this.getDeal(dealId)) {
+        return false
+      }
+      const stored = await this.dealsDb.readData({ _id: dealId })
+      return stored.data?.result?.status === DCADealStatusEnum.canceled
+    }
     @IdMute(mutex, (order: Order) => `${order.botId}update${order.dealId}`)
     private async updateMinigrid(order: Order) {
       const _id = this.startMethod('updateMinigrid')
+      if (await this.isExitOfCanceledDeal(order)) {
+        await this.bookFillAfterCancel(this.botId, `${order.dealId}`, order)
+        this.endMethod(_id)
+        return
+      }
       const minigrid = this.getMinigrid(order.minigridId)
 
       if (!minigrid) {
@@ -4273,7 +4315,8 @@ function createComboBotHelper<
      * BUYs and SELLs into a deal that was being sold. Track the close for
      * as long as it runs and, afterwards, for as long as its closing order is
      * live. Not tracked when the close leaves nothing resting, so a refused
-     * close does not freeze the grid.
+     * close does not freeze the grid. A cancel settles the grid exits the same
+     * way (spec `516`), and is tracked for as long as it runs.
      */
     override async closeDealById(
       botId: string,
@@ -4307,7 +4350,8 @@ function createComboBotHelper<
       ] as const
       const tracked =
         (closeType === CloseDCATypeEnum.closeByMarket ||
-          closeType === CloseDCATypeEnum.closeByLimit) &&
+          closeType === CloseDCATypeEnum.closeByLimit ||
+          closeType === CloseDCATypeEnum.cancel) &&
         this.getDeal(dealId)?.deal.status === DCADealStatusEnum.open
       if (!tracked) {
         return super.closeDealById(...args)
@@ -6021,10 +6065,16 @@ function createComboBotHelper<
             order.clientOrderId.indexOf('DSR') === -1)
         ) {
           this.allowToPlaceOrders.delete(dealId)
-          this.closeDeal(this.botId, dealId, order)
+          this.trackClosingFill(
+            dealId,
+            this.closeDeal(this.botId, dealId, order),
+          )
         }
         if (order.typeOrder === TypeOrderEnum.dealGrid) {
-          this.updateMinigrid(order)
+          const booking = this.updateMinigrid(order)
+          if (this.isClosingOrder(order)) {
+            this.trackClosingFill(dealId, booking)
+          }
         }
         if (order.typeOrder === TypeOrderEnum.dealStart) {
           this.startDeal(order)

@@ -732,6 +732,9 @@ describe('spec 503 — a bot stop during a deal close', () => {
         b.filterCoinsByVolume = async (_: string, l: string[]) => l
         b.saveProfitToDb = () => undefined
         b.precisionsMap = new Map()
+        b.allowToPlaceOrders = new Map()
+        b.closesRunning = new Map()
+        b.closeRequested = new Set()
         b.allowedMethods = new Set()
         b.profitBaseDealMap = new Map()
         b.loadingComplete = true

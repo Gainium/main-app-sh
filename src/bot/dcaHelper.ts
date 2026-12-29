@@ -7499,6 +7499,13 @@ function createDCABotHelper<
         if (stop) {
           this.stop()
         }
+      } else if (
+        tpOrder &&
+        dealId &&
+        (!findDeal || findDeal.deal.status === DCADealStatusEnum.canceled)
+      ) {
+        // Spec `516`: the deal was canceled before its closing fill arrived.
+        await this.bookFillAfterCancel(this.botId, dealId, tpOrder)
       }
       this.endMethod(_id)
     }
@@ -9432,13 +9439,31 @@ function createDCABotHelper<
           deal.deal.closeExecution = null
           deal.deal.executionSplit = null
 
-          if (this.shouldProceed() && !silent) {
+          const tell = this.shouldProceed() && !silent
+          let description = tell
+            ? await this.dealCloseEventDescription(deal.deal)
+            : ''
+          if (
+            deal.deal.status === DCADealStatusEnum.canceled &&
+            (this.closingFillWork?.has(dealId) ||
+              this.cancelEventPending?.get(dealId))
+          ) {
+            // Spec `516`: a closing fill arrived during the cancel.
+            await this.adoptBookedClose(deal.deal)
+            if (tell) {
+              description = await this.dealCloseEventDescription(deal.deal)
+            }
+          }
+          // Nothing awaited from here to the event: a fill booked later
+          // writes its own.
+          this.cancelEventPending?.delete(dealId)
+          if (tell) {
             this.botEventDb.createData({
               userId: this.userId,
               botId: this.botId,
               event: 'Deal',
               botType: this.botType,
-              description: await this.dealCloseEventDescription(deal.deal),
+              description,
               paperContext: !!this.data?.paperContext,
               deal: deal.deal._id,
               symbol: deal.deal.symbol.symbol,
@@ -12962,6 +12987,474 @@ function createDCABotHelper<
     protected sleepForClosingFill(ms: number) {
       return sleep(ms)
     }
+    /** Spec `516`. Bookings of closing fills still running, per deal. */
+    protected closingFillWork?: Map<string, Set<Promise<unknown>>>
+    /**
+     * Spec `516`. Cancels whose deal event is not written yet, and whether a
+     * closing fill has been booked on the deal since.
+     */
+    protected cancelEventPending?: Map<string, boolean>
+    /** Spec `516`. Note a closing fill's booking until it ends. */
+    protected trackClosingFill(dealId: string, work: unknown) {
+      const all = (this.closingFillWork ??= new Map())
+      const running = all.get(dealId) ?? new Set<Promise<unknown>>()
+      all.set(dealId, running)
+      const tracked: Promise<unknown> = Promise.allSettled([work]).finally(
+        () => {
+          running.delete(tracked)
+          if (!running.size && all.get(dealId) === running) {
+            all.delete(dealId)
+          }
+        },
+      )
+      running.add(tracked)
+    }
+    /** Bounded: a booking can wait for a lock the caller holds. */
+    private async waitClosingFill(dealId: string) {
+      const running = this.closingFillWork?.get(dealId)
+      if (running?.size) {
+        await Promise.race([
+          Promise.allSettled([...running]),
+          this.sleepForClosingFill(this.closingFillSettleMs),
+        ])
+      }
+    }
+    /**
+     * Spec `516`. Whether a fill of `order` takes the deal out of its position.
+     * The combo helper adds its closing-side grids.
+     */
+    protected isClosingOrder(order: Order): boolean {
+      return order.typeOrder === TypeOrderEnum.dealTP && !order.reduceFundsId
+    }
+    /** Spec `516`. Whether the fill is already in the deal's stored profit. */
+    protected async closingFillBooked(_order: Order): Promise<boolean> {
+      return false
+    }
+    /**
+     * Spec `516`. The deal's fill rows, stored and in memory, with `newer` on
+     * top. The stored ones are read because a reload does not bring every old
+     * fill back to memory, and a missing entry would make an exit look full.
+     */
+    private async dealFillRows(dealId: string, newer: Order[]) {
+      const read = await this.ordersDb.readData({ dealId } as any, {}, {}, true)
+      if (read.status === StatusEnum.notok) {
+        return
+      }
+      const rows = new Map<string, Order>()
+      for (const o of [
+        ...((read.data?.result ?? []) as Order[]),
+        ...this.getOrdersByStatusAndDealId({ dealId }),
+        ...newer,
+      ]) {
+        const known = rows.get(o.clientOrderId)
+        if (!known || +o.executedQty >= +known.executedQty) {
+          rows.set(o.clientOrderId, o)
+        }
+      }
+      return [...rows.values()].filter(
+        (o) =>
+          +o.executedQty > 0 &&
+          ![
+            TypeOrderEnum.br,
+            TypeOrderEnum.rebalance,
+            TypeOrderEnum.funding,
+          ].includes(o.typeOrder),
+      )
+    }
+    /**
+     * Spec `516`. What a deal's fills add up to: what is still held, whether
+     * the exits cover the entries, and the gross profit of the exits against
+     * the average entry.
+     */
+    private async closingLedger(deal: ExcludeDoc<Deal>, rows: Order[]) {
+      const entrySide = this.isLong ? OrderSideEnum.buy : OrderSideEnum.sell
+      // A coin-margined position is counted in contracts, not in coins.
+      const amount = (o: Order) => +o.executedQty * (this.coinm ? +o.price : 1)
+      const sum = (all: Order[], f: (o: Order) => number) =>
+        all.reduce((acc, o) => acc + f(o), 0)
+      const entries = rows.filter((o) => o.side === entrySide)
+      const exits = rows.filter((o) => o.side !== entrySide)
+      const entered = sum(entries, amount)
+      const open = entered - sum(exits, amount)
+      const { symbol } = deal.symbol
+      // On spot the entry fee can be taken from the coins and the exit is
+      // rounded to the lot, so a full exit leaves that much behind.
+      const residue = this.futures
+        ? entered * (this.coinm ? 1e-4 : 1e-9)
+        : worstFee(await this.getUserFee(symbol)) * entered +
+          10 ** -(await this.baseAssetPrecision(symbol))
+      const entryQty = sum(entries, (o) => +o.executedQty)
+      const { gross } = tpHistoryRealized(
+        exits.map((o) => ({
+          qty: +o.executedQty,
+          price: +o.price,
+        })),
+        this.coinm
+          ? entered / entryQty
+          : sum(entries, (o) => +o.executedQty * +o.price) / entryQty,
+        !!this.isLong,
+        !!(await this.profitBase(deal)),
+      )
+      return {
+        entered,
+        open,
+        amount,
+        gross,
+        covered: entered > 0 && open <= residue,
+      }
+    }
+    /**
+     * Spec `516`. Settle a deal's closing orders before a cancel is saved. One
+     * that filled, or fills while it is being cancelled, is the deal's close:
+     * it is booked by the normal close (`superseded`, the cancel has nothing
+     * left to do) or, when that cannot run here, by the cancel itself
+     * (`closed`). A part fill is a partial take profit.
+     *
+     * Never waits for `closeDeal` while the close lock is held (spec `202`).
+     */
+    private async settleClosingOrdersBeforeCancel(
+      dealId: string,
+      holdingCloseLock: boolean,
+    ): Promise<{
+      verdict?: 'superseded' | 'closed'
+      gross?: number
+      late: Order[]
+    }> {
+      const late: Order[] = []
+      const isOpen = () =>
+        this.getDeal(dealId)?.deal.status === DCADealStatusEnum.open
+      const running = () => !!this.closingFillWork?.has(dealId)
+      if (running()) {
+        if (!holdingCloseLock) {
+          await this.waitClosingFill(dealId)
+        }
+        if (
+          !isOpen() ||
+          (running() && (!holdingCloseLock || this.pendingClose?.has(dealId)))
+        ) {
+          return { verdict: 'superseded', late }
+        }
+      }
+      const full = this.getDeal(dealId)
+      if (!full) {
+        return { verdict: 'superseded', late }
+      }
+      // Nothing new goes on the book while the deal's orders are settled, and a
+      // combo base minigrid that ends here must not sell the rest at market.
+      this.allowToPlaceOrders.set(dealId, false)
+      const { closeBySl } = full
+      full.closeBySl = this.combo || closeBySl
+      const sizeBefore = full.deal.size ?? 0
+      const booked = (o: Order) =>
+        !!this.dealUpdateOrders.get(dealId)?.has(o.clientOrderId) ||
+        !!full.deal.tpFilledHistory?.some((h) => h.id === o.clientOrderId)
+      const known = (o: Order) =>
+        +(full.deal.tpHistory?.find((h) => h.id === o.clientOrderId)?.qty ?? 0)
+      const ended: Order[] = []
+      await Promise.all(
+        this.getOrdersByStatusAndDealId({
+          dealId,
+          status: ['NEW', 'PARTIALLY_FILLED', 'FILLED'],
+        })
+          .filter((o) => this.isClosingOrder(o) && !booked(o))
+          .map(async (o) => {
+            const answer =
+              o.status === 'FILLED'
+                ? o
+                : await this.cancelOrderOnExchange(o, true, true, false)
+            const last = answer ?? this.getOrderFromMap(o.clientOrderId) ?? o
+            if (
+              +last.executedQty > 0 &&
+              !booked(last) &&
+              !(await this.closingFillBooked(last))
+            ) {
+              ended.push(last)
+            }
+          }),
+      )
+      if (!ended.length) {
+        // A fill reported by the stream while the orders were cancelled.
+        await (holdingCloseLock ? undefined : this.waitClosingFill(dealId))
+        return { verdict: isOpen() ? undefined : 'superseded', late }
+      }
+      const rows = await this.dealFillRows(dealId, ended)
+      const ledger = rows && (await this.closingLedger(full.deal, rows))
+      const filled = ended.filter((o) => o.status === 'FILLED')
+      const covered = !!ledger?.covered && filled.length > 0
+      const route = holdingCloseLock
+        ? []
+        : filled.filter((o) => covered || !this.closesWholeDeal(o))
+      if (route.length) {
+        await Promise.race([
+          Promise.allSettled(route.map((o) => this.handleUnknownOrder(o))),
+          this.sleepForClosingFill(this.closingFillSettleMs),
+        ])
+      }
+      if (!holdingCloseLock) {
+        await this.waitClosingFill(dealId)
+      }
+      if (!isOpen() || (running() && !holdingCloseLock)) {
+        full.closeBySl = closeBySl
+        return { verdict: 'superseded', late }
+      }
+      const { deal } = full
+      const sold = ended.filter((o) => +o.executedQty > known(o))
+      if (ledger && !covered) {
+        // For the event only: what this cancel leaves is less than the size.
+        const fresh = sold.reduce(
+          (acc, o) => acc + ledger.amount(o) * (1 - known(o) / +o.executedQty),
+          0,
+        )
+        const before = ledger.open + fresh
+        if (fresh > 0 && before > 0) {
+          deal.size = (sizeBefore * Math.max(0, ledger.open)) / before
+        }
+      }
+      for (const o of sold) {
+        if (this.combo) {
+          if (!(await this.closingFillBooked(o)) && !covered) {
+            late.push(o)
+          }
+          continue
+        }
+        deal.tpHistory = [
+          ...(deal.tpHistory ?? []).filter((h) => h.id !== o.clientOrderId),
+          { id: o.clientOrderId, qty: +o.executedQty, price: +o.price },
+        ]
+      }
+      if (this.combo && covered) {
+        // The whole deal is booked from its fills; a later report of one of
+        // them must find it.
+        deal.tpHistory = ended.map((o) => ({
+          id: o.clientOrderId,
+          qty: +o.executedQty,
+          price: +o.price,
+        }))
+      }
+      return {
+        verdict: covered ? 'closed' : undefined,
+        gross: ledger?.gross,
+        late,
+      }
+    }
+    /**
+     * Spec `516`. Whether routing a fill of `order` ends the deal: `closeDeal`
+     * sells whatever the take profit did not, which a cancel must never do.
+     */
+    protected closesWholeDeal(order: Order): boolean {
+      return order.typeOrder === TypeOrderEnum.dealTP
+    }
+    /**
+     * Spec `516`. Book a closing fill that is reported after its deal was
+     * canceled, on the stored deal and the bot, once per filled quantity. When
+     * the exits then cover the entries the deal is closed, not canceled.
+     */
+    @IdMute(
+      mutex,
+      (botId: string, dealId: string) => `${botId}lateClosingFill${dealId}`,
+    )
+    protected async bookFillAfterCancel(
+      _botId: string,
+      dealId: string,
+      order: Order,
+    ): Promise<void> {
+      if (
+        !this.shouldProceed() ||
+        !this.data ||
+        !this.isClosingOrder(order) ||
+        !(+order.executedQty > 0) ||
+        (await this.closingFillBooked(order))
+      ) {
+        return
+      }
+      const readDeal = async () =>
+        (await this.dealsDb.readData({ _id: dealId } as any)).data?.result as
+          | ExcludeDoc<Deal>
+          | undefined
+      let deal = await readDeal()
+      const deadline = Date.now() + this.closingFillSettleMs
+      while (
+        deal?.status === DCADealStatusEnum.open &&
+        this.getDeal(dealId)?.deal.status !== DCADealStatusEnum.open &&
+        Date.now() < deadline
+      ) {
+        // The cancel's own save is still on its way.
+        await this.sleepForClosingFill(this.closingFillPollMs)
+        deal = await readDeal()
+      }
+      if (
+        !deal ||
+        deal.status !== DCADealStatusEnum.canceled ||
+        (deal.child && deal.parentId) ||
+        deal.tpFilledHistory?.some((h) => h.id === order.clientOrderId)
+      ) {
+        return
+      }
+      const executed = +order.executedQty
+      const known = +(
+        deal.tpHistory?.find((h) => h.id === order.clientOrderId)?.qty ?? 0
+      )
+      const rows = await this.dealFillRows(dealId, [order])
+      if (!rows) {
+        this.handleWarn(
+          `Order ${order.clientOrderId} filled after deal ${dealId} was canceled, cannot book it: orders not readable`,
+        )
+        return
+      }
+      const ledger = await this.closingLedger(deal, rows)
+      const covered = order.status === 'FILLED' && ledger.covered
+      if (!(executed > known) && !covered) {
+        return
+      }
+      const { symbol, quoteAsset } = deal.symbol
+      const profitBase = !!(await this.profitBase(deal))
+      const oldFee = deal.commission ?? 0
+      let total = 0
+      let fee = 0
+      if (covered) {
+        fee = (await this.getCommDeal(deal, rows)) - oldFee
+        total = ledger.gross - (oldFee + fee) - (deal.profit.total ?? 0)
+      } else {
+        const dq = executed - known
+        const exitSide = this.isLong ? OrderSideEnum.sell : OrderSideEnum.buy
+        const entries = rows.filter((o) => o.side !== exitSide)
+        const entryQty = entries.reduce((acc, o) => acc + +o.executedQty, 0)
+        fee =
+          ((await this.getCommDeal(deal, [order])) * dq) / executed +
+          (entryQty > 0
+            ? ((await this.getCommDeal(deal, entries)) * dq) / entryQty
+            : 0)
+        total =
+          tpHistoryRealized(
+            [{ qty: dq, price: +order.price }],
+            deal.avgPrice,
+            !!this.isLong,
+            profitBase,
+          ).gross - fee
+      }
+      if (!Number.isFinite(total) || !Number.isFinite(fee)) {
+        this.handleWarn(
+          `Order ${order.clientOrderId} filled after deal ${dealId} was canceled, cannot book it: no usable price`,
+        )
+        return
+      }
+      const rate = await this.getUsdRate(symbol)
+      const totalUsd = total * (profitBase ? +order.price : 1) * rate
+      const tpHistory = [
+        ...(deal.tpHistory ?? []).filter((h) => h.id !== order.clientOrderId),
+        { id: order.clientOrderId, qty: executed, price: +order.price },
+      ]
+      const closed = covered
+        ? {
+            status: DCADealStatusEnum.closed,
+            closeTrigger: closeTriggerForFilledClose(undefined, !!order.sl),
+          }
+        : {}
+      this.handleLog(
+        `Order ${order.clientOrderId} ${order.status} ${executed} after deal ${dealId} was canceled: booking ${total}${covered ? ', deal closed' : ''}`,
+      )
+      const res = await this.dealsDb.updateData(
+        { _id: dealId } as any,
+        {
+          $inc: {
+            'profit.total': total,
+            'profit.totalUsd': totalUsd,
+            commission: fee,
+          },
+          $set: {
+            tpHistory,
+            lastPrice: +order.price,
+            updateTime: order.updateTime,
+            ...closed,
+          },
+        } as any,
+      )
+      if (res.status === StatusEnum.notok) {
+        this.handleWarn(`Error saving deal: ${dealId}. Reason: ${res.reason}`)
+        return
+      }
+      this.data.profit = {
+        ...this.data.profit,
+        total: this.data.profit.total + total,
+        totalUsd: this.data.profit.totalUsd + totalUsd,
+      }
+      this.saveProfitToDb(
+        totalUsd,
+        deal.closeTime ?? +new Date(),
+        !profitBase
+          ? { asset: quoteAsset, amount: total }
+          : fiatPartFromUsd(quoteAsset, totalUsd, rate),
+      )
+      this.updateData({ profit: this.data.profit })
+      this.emit('bot settings update', { profit: this.data.profit })
+      if (!covered) {
+        return
+      }
+      const settled: ExcludeDoc<Deal> = {
+        ...deal,
+        ...closed,
+        tpHistory,
+        lastPrice: +order.price,
+        commission: oldFee + fee,
+        profit: {
+          ...deal.profit,
+          total: (deal.profit.total ?? 0) + total,
+          totalUsd: (deal.profit.totalUsd ?? 0) + totalUsd,
+        },
+      }
+      await this.settleClosedDealFunding({
+        deal: settled,
+        initialOrders: [],
+        currentOrders: [],
+        previousOrders: [],
+        closeBySl: false,
+        notCheckSl: false,
+        closeByTp: false,
+      } as FullDeal<ExcludeDoc<Deal>>)
+      this.emit('bot deal update', settled)
+      // The cancel's event, when still to come, is written from this result.
+      if (this.cancelEventPending?.has(dealId)) {
+        this.cancelEventPending.set(dealId, true)
+      } else {
+        this.botEventDb.createData({
+          userId: this.userId,
+          botId: this.botId,
+          event: 'Deal',
+          botType: this.botType,
+          description: await this.dealCloseEventDescription(settled),
+          paperContext: !!this.data?.paperContext,
+          deal: dealId,
+          symbol,
+        })
+        this.sendDealClosedAlert(settled, order)
+      }
+    }
+    /**
+     * Spec `516`. A closing fill can be booked while the cancel takes the
+     * deal's orders off the exchange. Take its result over, so the cancel's
+     * event and alert say what happened to the deal. Bounded.
+     */
+    private async adoptBookedClose(deal: ExcludeDoc<Deal>) {
+      const dealId = `${deal._id}`
+      const deadline = Date.now() + this.closingFillSettleMs
+      for (;;) {
+        const running = !!this.closingFillWork?.has(dealId)
+        const stored = (await this.dealsDb.readData({ _id: dealId } as any))
+          .data?.result as ExcludeDoc<Deal> | undefined
+        if (stored?.status === DCADealStatusEnum.closed) {
+          deal.status = stored.status
+          deal.profit = stored.profit
+          deal.commission = stored.commission
+          deal.tpHistory = stored.tpHistory
+          deal.closeTrigger = stored.closeTrigger
+          return
+        }
+        if (!running || Date.now() >= deadline) {
+          return
+        }
+        await this.sleepForClosingFill(this.closingFillPollMs)
+      }
+    }
     /**
      * Size a combo close only once the deal's own closing-side orders the
      * sweep left resting have settled. Spec `268`.
@@ -13243,11 +13736,34 @@ function createDCABotHelper<
           closeType === CloseDCATypeEnum.cancel)
       ) {
         const settings = await this.getAggregatedSettings(findDeal.deal)
-        const status =
+        const simpleDone =
           settings.terminalDealType === TerminalDealTypeEnum.simple &&
           findDeal.deal.levels.complete === 1
+        // Spec `516`: a closing order that has filled is the deal's close.
+        const settled =
+          !simpleDone &&
+          this.data &&
+          this.exchange &&
+          findDeal.deal.status === DCADealStatusEnum.open &&
+          !(findDeal.deal.child && findDeal.deal.parentId)
+            ? await this.settleClosingOrdersBeforeCancel(
+                dealId,
+                holdingCloseLock,
+              )
+            : undefined
+        if (settled?.verdict === 'superseded') {
+          this.handleLog(
+            `Deal ${dealId} is closed by its own order, nothing to cancel`,
+          )
+          this.endMethod(_id)
+          return
+        }
+        findDeal = this.getDeal(dealId) ?? findDeal
+        const status =
+          simpleDone || settled?.verdict === 'closed'
             ? DCADealStatusEnum.closed
             : DCADealStatusEnum.canceled
+        ;(this.cancelEventPending ??= new Map()).set(dealId, false)
         findDeal.deal.status = status
         findDeal.deal.closeTrigger = closeTrigger
         // A combo deal books realized profit as each minigrid round-trip
@@ -13257,6 +13773,23 @@ function createDCABotHelper<
         // stays visible on the deal but is counted nowhere. A deal that never
         // traded has zero here, so the ordinary cancel is unaffected.
         const realized = findDeal.deal.profit
+        if (
+          this.combo &&
+          settled?.verdict === 'closed' &&
+          Number.isFinite(settled.gross)
+        ) {
+          // The deal is out of its position: its fills give the whole profit,
+          // net of the fees its grids already took off it (added back below).
+          const whole =
+            +(settled.gross ?? 0) -
+            (await this.getFeeNettedIntoProfit(findDeal.deal))
+          const base = !!(await this.profitBase(findDeal.deal))
+          realized.totalUsd =
+            whole *
+            (base ? findDeal.deal.lastPrice : 1) *
+            (await this.getUsdRate(findDeal.deal.symbol.symbol))
+          realized.total = whole
+        }
         const carried = !!(realized.total || realized.totalUsd)
         // Spec 316: a DCA deal keeps its partial take-profit fills in
         // `tpHistory` (spec 212), and only `closeDeal` books them. A cancel
@@ -13323,7 +13856,19 @@ function createDCABotHelper<
           profit: findDeal.deal.profit,
           commission: findDeal.deal.commission,
           closeTrigger: findDeal.deal.closeTrigger,
+          ...(settled && findDeal.deal.tpHistory
+            ? { tpHistory: findDeal.deal.tpHistory }
+            : {}),
         })
+        if (settled?.verdict === 'closed') {
+          await this.settleClosedDealFunding(findDeal)
+        }
+        for (const o of settled?.late ?? []) {
+          this.trackClosingFill(
+            dealId,
+            this.bookFillAfterCancel(this.botId, dealId, o),
+          )
+        }
         // Spec `202`: a stop started inside a deal close already holds the
         // close lock; waiting on it here would never return.
         stop = await (
@@ -13340,6 +13885,7 @@ function createDCABotHelper<
         )
         // The deal has left memory; no `closeDeal` can reach it now.
         this.cancelTpCredited?.delete(dealId)
+        this.cancelEventPending?.delete(dealId)
         if (stop) {
           this.endMethod(_id)
           return this.stop()
@@ -34505,7 +35051,10 @@ function createDCABotHelper<
             }
           }
           this.allowToPlaceOrders.delete(dealId)
-          this.closeDeal(this.botId, dealId, order)
+          this.trackClosingFill(
+            dealId,
+            this.closeDeal(this.botId, dealId, order),
+          )
         }
 
         if (order.typeOrder === TypeOrderEnum.dealStart) {
