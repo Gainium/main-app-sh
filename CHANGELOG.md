@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.160.16] - 2026-12-29
+
+### Fixed
+
+- Futures grid bots on Binance accounts that trade with credits put their refused orders back as soon as margin is free, instead of running with one side missing until a restart
+
 ## [1.160.15] - 2026-12-29
 
 ### Fixed
