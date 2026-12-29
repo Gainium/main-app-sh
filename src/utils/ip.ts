@@ -19,9 +19,14 @@ export type IPInfo = {
   lon?: string
 }
 
+/** Sign-in and registration wait for this lookup, so it must always end. */
+const LOOKUP_TIMEOUT_MS = 3000
+
 const getIPInfo = async (ip: string): Promise<IPInfo | null> => {
   try {
-    const response = await axios.get(`http://ip-api.com/json/${ip}`)
+    const response = await axios.get(`http://ip-api.com/json/${ip}`, {
+      signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS),
+    })
     const data = response.data
     const formattedData = {
       Country: `${data.country} (${data.countryCode})`,

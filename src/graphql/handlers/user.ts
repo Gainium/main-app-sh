@@ -51,6 +51,14 @@ export const createOrUpdateUser = async (
   if (findUser.status === StatusEnum.notok) {
     return findUser
   }
+  // Only a login may open an existing account: it has checked the password.
+  if (create && findUser.data.result) {
+    return {
+      status: StatusEnum.notok,
+      reason: 'Registration is closed',
+      data: null,
+    }
+  }
   // SECURITY (GHSA-7gxr-ppgj-jjg8): this used to hand `jwt.sign` an ms-epoch
   // timestamp as `expiresIn`, which jsonwebtoken reads as SECONDS — signing an
   // `exp` ~56,000 years out, so no session ever expired. `signSessionToken`

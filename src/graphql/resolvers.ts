@@ -210,6 +210,7 @@ import { createOrUpdateUser, findUser as _findUser } from './handlers/user'
 import { isSessionRow, keepSessions } from '../utils/sessionVersion'
 import { sessionRowPull } from '../utils/sessionTokenHash'
 import { publishSessionsEnded } from '../utils/sessionsEnded'
+import { IdMutex } from '../utils/mutex'
 import { resetUser } from '../utils/user'
 import {
   literalSearchPattern,
@@ -278,6 +279,9 @@ import {
  * oracle (GHSA-whmj-5f67-9f3w).
  */
 const GENERIC_LOGIN_REASON = 'Invalid email or password'
+
+/** Registrations finish one at a time, see `registerAccount`. */
+const registerMutex = new IdMutex()
 
 const MAX_FAVORITE_PRESET_LENGTH = 4000
 
@@ -6973,7 +6977,29 @@ const resolvers = <
         }
       }
 
-      return await createOrUpdateUser(input, userAgent, ip, true)
+      // The licence check takes a while, so another registration may have
+      // finished meanwhile: count again and create under one lock. Spec `522`.
+      const held = await registerMutex.lock('register')
+      try {
+        const current = await userDb.countData({})
+        if (current.status === StatusEnum.notok) {
+          return {
+            status: StatusEnum.notok,
+            reason: 'Error while checking users count',
+            data: null,
+          }
+        }
+        if (!!current.data.result) {
+          return {
+            status: StatusEnum.notok,
+            reason: 'Registration is closed',
+            data: null,
+          }
+        }
+        return await createOrUpdateUser(input, userAgent, ip, true)
+      } finally {
+        registerMutex.release('register', held)
+      }
     },
     userSettings: async (
       _parent: any,
