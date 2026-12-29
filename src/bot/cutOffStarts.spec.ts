@@ -22,6 +22,7 @@ import {
 } from '../../types'
 import { botEventDb, botMessageDb, comboBotDb, dcaBotDb } from '../db/dbInit'
 import RedisClient from '../db/redis'
+import logger from '../utils/logger'
 import Bot from './index'
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -42,6 +43,7 @@ const row = (n: number, over: Record<string, any> = {}) => ({
   isDeleted: false,
   deals: { active: 0, all: 0 },
   settings: { name: `Bot ${n}`, type: DCATypeEnum.regular },
+  updated: new Date() as unknown,
   ...over,
 })
 type Row = ReturnType<typeof row> & { parentBotId?: string }
@@ -81,6 +83,17 @@ const matches = (r: any, filter: any): boolean =>
             cond,
           ),
   )
+
+/** Top level only: enough to notice a field the query does not ask for. */
+const project = (r: any, fields: any) => {
+  const keys = Object.keys(fields ?? {}).map((k) => k.split('.')[0])
+  return keys.length
+    ? Object.fromEntries(Object.entries(r).filter(([k]) => keys.includes(k)))
+    : { ...r }
+}
+
+const MINUTE = 60 * 1000
+const ago = (ms: number) => new Date(Date.now() - ms)
 
 const flush = () => new Promise((r) => setTimeout(r, 5))
 
@@ -162,19 +175,20 @@ for (const type of [BotType.dca, BotType.combo] as const) {
       published = []
       updates = []
       lockedAtWindow = []
-      sandbox.stub(db, 'readData').callsFake(async (filter: any) => {
+      sandbox.stub(db, 'readData').callsFake((async (f: any, fields: any) => {
         const result = rows
-          .filter((r) => matches(r, filter))
-          .map((r) => ({ ...r }))
+          .filter((r) => matches(r, f))
+          .map((r) => project(r, fields))
         return {
           status: StatusEnum.ok,
           data: { result, count: result.length },
         }
-      })
+      }) as any)
       sandbox.stub(db, 'updateData').callsFake(async (f: any, u: any) => {
         updates.push([f, u])
         const found = rows.find((r) => matches(r, f))
-        if (found) Object.assign(found, u.$set ?? u)
+        // As `MongoCrud.updateData` does: every such write refreshes `updated`.
+        if (found) Object.assign(found, u.$set ?? u, { updated: new Date() })
         return { status: StatusEnum.ok, data: found }
       })
       for (const m of ['readData', 'updateData']) {
@@ -268,7 +282,7 @@ for (const type of [BotType.dca, BotType.combo] as const) {
     })
 
     describe('the message (§4.3)', () => {
-      it('says the bot did not start and can be started again', async () => {
+      it('says the start was interrupted, what to check, and to start again', async () => {
         rows = [row(1, { paperContext: true })]
         await startService()
         expect(messages[0]).to.include({
@@ -279,9 +293,10 @@ for (const type of [BotType.dca, BotType.combo] as const) {
           paperContext: true,
         })
         expect(messages[0].message)
-          .to.contain('The bot did not start')
-          .and.contain('No order was placed')
-          .and.contain('Start it again')
+          .to.contain("The bot's start was interrupted")
+          .and.contain('Check your open orders and positions')
+          .and.contain('start it again')
+          .and.not.match(/no order/i)
         expect(published[0].channel).to.equal(`liveupdate${USER_ID}`)
         expect(published[0].msg.event).to.equal('bot sends message')
         expect(events).to.have.length(1)
@@ -295,7 +310,10 @@ for (const type of [BotType.dca, BotType.combo] as const) {
             row(1, { settings: { name: 't', type: DCATypeEnum.terminal } }),
           ]
           await startService()
-          expect(messages[0].message).to.contain('Your trade did not start')
+          expect(messages[0].message)
+            .to.contain("Your trade's start was interrupted")
+            .and.contain('Check your open orders and positions')
+            .and.not.match(/no order/i)
           expect(messages[0].terminal).to.equal(true)
         })
       }
@@ -309,7 +327,10 @@ for (const type of [BotType.dca, BotType.combo] as const) {
           botType:
             type === BotType.combo ? BotType.hedgeCombo : BotType.hedgeDca,
         })
-        expect(messages[0].message).to.contain('Bot 1')
+        expect(messages[0].message)
+          .to.contain('Bot 1')
+          .and.contain('Check your open orders and positions')
+          .and.not.match(/no order/i)
       })
 
       it('unlocks an archived bot without a message', async () => {
@@ -317,6 +338,54 @@ for (const type of [BotType.dca, BotType.combo] as const) {
         await startService()
         expect(get(1).locked).to.equal(false)
         expect(messages).to.deep.equal([])
+      })
+    })
+
+    describe('the age of the start (§4.3.1)', () => {
+      const paths: [string, () => Promise<void>][] = [
+        ['service start', () => startService()],
+        ['worker death', () => killWorker([id(1)])],
+      ]
+      const silent: [string, unknown][] = [
+        ['61 minutes old', ago(61 * MINUTE)],
+        ['three weeks old', ago(21 * 24 * 60 * MINUTE)],
+        ['of missing age', undefined],
+        ['of null age', null],
+        ['of unreadable age', 'not a date'],
+      ]
+      for (const [path, run] of paths) {
+        for (const [name, updated] of silent) {
+          it(`${path}: a start ${name} is unlocked with one log line only`, async () => {
+            const warn = sandbox.stub(logger, 'warn')
+            rows = [row(1, { updated })]
+            await run()
+            expect(get(1).locked).to.equal(false)
+            // The unlock itself refreshed `updated`; the age is from before.
+            expect(+new Date(get(1).updated as Date)).to.be.greaterThan(
+              +ago(MINUTE),
+            )
+            expect(messages).to.deep.equal([])
+            expect(events).to.deep.equal([])
+            expect(published).to.deep.equal([])
+            const lines = warn.args.filter(([m]) => `${m}`.includes(id(1)))
+            expect(lines).to.have.length(1)
+          })
+        }
+
+        it(`${path}: a start 59 minutes old is reported`, async () => {
+          rows = [row(1, { updated: ago(59 * MINUTE) })]
+          await run()
+          expect(get(1).locked).to.equal(false)
+          expect(messages).to.have.length(1)
+          expect(events).to.have.length(1)
+        })
+      }
+
+      it('decides for each bot on its own', async () => {
+        rows = [row(1, { updated: ago(61 * MINUTE) }), row(2)]
+        await startService()
+        expect(rows.map((r) => r.locked)).to.deep.equal([false, false])
+        expect(messages.map((m) => m.botId)).to.deep.equal([id(2)])
       })
     })
 

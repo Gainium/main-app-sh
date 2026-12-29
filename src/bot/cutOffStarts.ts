@@ -14,7 +14,8 @@ import { sendUserNotice } from './worker/botNotLoadedNotice'
  * `start()` locks the bot in the database and saves it as open only once it is
  * loaded. If its process or worker dies in between, the start is gone but the
  * lock stays, and a restart resumes only bots that are open or have a deal.
- * This releases such bots and tells their owners. It never starts anything.
+ * This releases such bots and tells the owners of the recent ones. It never
+ * starts anything.
  * Spec 514.
  */
 export type CutOffBot = {
@@ -25,6 +26,7 @@ export type CutOffBot = {
   parentBotId?: string
   status?: BotStatusEnum
   settings?: { name?: string; type?: DCATypeEnum }
+  updated?: Date
 }
 
 type LockableBotType = BotType.dca | BotType.combo
@@ -59,6 +61,7 @@ export const defaultCutOffStartsDeps: CutOffStartsDeps = {
         status: 1,
         'settings.name': 1,
         'settings.type': 1,
+        updated: 1,
       },
       {},
       true,
@@ -96,6 +99,17 @@ const cutOffFilter = (alsoError: boolean): Record<string, unknown> => ({
     ],
   },
 })
+
+/** An older start is unlocked silently: news of it would only confuse. */
+const REPORT_MAX_AGE_MS = 60 * 60 * 1000
+
+/**
+ * `start()` begins with the lock write, which sets `updated`. Pass the row read
+ * BEFORE the unlock: the unlock refreshes `updated` too. An age that cannot be
+ * read is not recent.
+ */
+const isRecentStart = ({ updated }: CutOffBot) =>
+  !!updated && Date.now() - +new Date(updated) <= REPORT_MAX_AGE_MS
 
 const notifyCutOffStart = async (
   botType: LockableBotType,
@@ -175,7 +189,7 @@ export const releaseCutOffStarts = async (
     }
     released.push(id)
     logger.warn(`Start of ${botType} bot ${id} was cut off, bot unlocked`)
-    if (bot.status === BotStatusEnum.archive) {
+    if (bot.status === BotStatusEnum.archive || !isRecentStart(bot)) {
       continue
     }
     // Not awaited: a message must not hold up the restart.

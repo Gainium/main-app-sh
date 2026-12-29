@@ -114,18 +114,23 @@ export const closeRefusedForStatusMessage = (
 export const botNotLoadedMessage =
   'Your last action on this bot was not applied: the bot is not loaded on the server right now. Please try again in a minute; if it keeps happening, contact support.'
 
-/** Spec 514. `legName`: the hedge bot's side, when the bot is one. */
+/**
+ * Spec 514. `legName`: the hedge bot's side, when the bot is one. It does not
+ * say that nothing was ordered: work queued while the bot loads runs before the
+ * bot is saved as open, so an order may be out.
+ */
 export const startCutOffMessage = (o: {
   terminal?: boolean
   legName?: string
 }) => {
   const why = 'our server restarted while it was starting'
+  const check = 'Check your open orders and positions on the exchange first'
   if (o.legName) {
-    return `One side of the hedge bot (${o.legName}) did not start: ${why}. No order was placed for it. To run both sides, stop the hedge bot and start it again.`
+    return `The start of one side of the hedge bot (${o.legName}) was interrupted: ${why}. ${check}. To run both sides, stop the hedge bot and start it again.`
   }
   return o.terminal
-    ? `Your trade did not start: ${why}. No order was placed. If you still want this trade, start it again.`
-    : `The bot did not start: ${why}. No order was placed and the bot is closed. Start it again to run it.`
+    ? `Your trade's start was interrupted: ${why}. ${check}. If you still want this trade, start it again.`
+    : `The bot's start was interrupted: ${why}. The bot is closed. ${check}, then start it again to run it.`
 }
 
 export const manualNewDealMaxDealsMessage = (symbol: string) =>
