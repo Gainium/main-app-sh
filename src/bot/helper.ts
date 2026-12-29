@@ -85,6 +85,7 @@ import {
   gridTrailingOn,
   gridTrailingStopLossAfter,
   gridTrailingStateValid,
+  gridTrailingMoveAnchor,
   initGridTrailingState,
   planGridTrailing,
   type GridTrailingPlan,
@@ -1271,25 +1272,33 @@ function createBotHelper<
             // A fill outside the current grid belongs to a range the user has
             // since moved away from; anchoring on it would split the new grid
             // around a stale price (e.g. every level a SELL, some below market).
+            const moved = this.restart ? this.trailingMoveAnchor() : null
             const anchor =
+              !moved &&
               this.restart &&
               this.lastFilled &&
               this.isPriceOnCurrentGrid(parseFloat(this.lastFilled.price))
                 ? this.lastFilled
                 : null
-            if (this.restart && this.lastFilled && !anchor) {
+            if (this.restart && this.lastFilled && !anchor && !moved) {
               this.handleLog(
                 `Last filled price ${this.lastFilled.price} is outside the grid ${this.data.settings.lowPrice}-${this.data.settings.topPrice}, place orders from the latest price`,
               )
             }
             this.limitOrders(
               this.botId,
-              anchor
-                ? anchor.side === 'BUY'
-                  ? OrderSideEnum.buy
-                  : OrderSideEnum.sell
-                : OrderSideEnum.buy,
-              anchor ? parseFloat(anchor.price) : undefined,
+              moved
+                ? moved.side
+                : anchor
+                  ? anchor.side === 'BUY'
+                    ? OrderSideEnum.buy
+                    : OrderSideEnum.sell
+                  : OrderSideEnum.buy,
+              moved
+                ? moved.price
+                : anchor
+                  ? parseFloat(anchor.price)
+                  : undefined,
             ).then(async () => {
               this.loadingComplete = true
               await this.runAfterLoading()
@@ -1854,18 +1863,21 @@ function createBotHelper<
               }
             }
           }
-          let lastPrice = _lastPrice
+          const moved = this.trailingMoveAnchor()
+          let lastPrice = moved?.price ?? _lastPrice
           if (!lastPrice) {
             lastPrice = await this.getLatestPrice(pair)
           }
           if (lastPrice) {
             await this.generateCurrentGrids(
               lastPrice,
-              this.lastFilled?.side
-                ? this.lastFilled.side === 'BUY'
-                  ? OrderSideEnum.buy
-                  : OrderSideEnum.sell
-                : OrderSideEnum.buy,
+              moved
+                ? moved.side
+                : this.lastFilled?.side
+                  ? this.lastFilled.side === 'BUY'
+                    ? OrderSideEnum.buy
+                    : OrderSideEnum.sell
+                  : OrderSideEnum.buy,
             )
 
             const activeRegularOrders = this.getOrdersByStatusAndDealId({
@@ -2218,10 +2230,11 @@ function createBotHelper<
     /**
      * The levels the grid wants now: `this.grids` together with the ladder
      * rebuilt, without changing `this.grids`, from the anchor a fill and a
-     * restart use (the last fill if it is on the grid, else the latest price
-     * on the BUY side). `limitOrders` drops every level it failed to place
-     * from `this.grids`, so `this.grids` alone forgets exactly the levels a
-     * trading pause refused. Spec 356 §4.1.
+     * restart use (a trailing move newer than the last fill, else the last
+     * fill if it is on the grid, else the latest price on the BUY side).
+     * `limitOrders` drops every level it failed to place from `this.grids`,
+     * so `this.grids` alone forgets exactly the levels a trading pause
+     * refused. Spec 356 §4.1.
      */
     private async ladderForHeldLevels(): Promise<Grid[]> {
       const known = this.grids ?? []
@@ -2229,14 +2242,18 @@ function createBotHelper<
         const fill = this.lastFilled
         const fillPrice = fill ? parseFloat(fill.origPrice || fill.price) : NaN
         const anchored = !!fill && this.isPriceOnCurrentGrid(fillPrice)
-        const price = anchored
-          ? fillPrice
-          : await this.getLatestPrice(this.data?.settings.pair ?? '')
+        const moved = this.trailingMoveAnchor()
+        const price = moved
+          ? moved.price
+          : anchored
+            ? fillPrice
+            : await this.getLatestPrice(this.data?.settings.pair ?? '')
         if (!price || isNaN(price)) {
           return known
         }
-        const side =
-          anchored && fill?.side === 'SELL'
+        const side = moved
+          ? moved.side
+          : anchored && fill?.side === 'SELL'
             ? OrderSideEnum.sell
             : OrderSideEnum.buy
         const rebuilt = await this.generateCurrentGrids(
@@ -4359,6 +4376,16 @@ function createBotHelper<
       return gridTrailingStateValid(d.settings, d.gridTrailing)
         ? d.gridTrailing
         : null
+    }
+
+    /** Spec 619: the last trailing move, while no fill is newer than it. */
+    private trailingMoveAnchor() {
+      return gridTrailingMoveAnchor(
+        this.currentGridTrailing(),
+        this.initialGrid,
+        !!this.data?.settings.futures,
+        this.lastFilled?.updateTime,
+      )
     }
 
     protected override gridTrailingPin(): number {
