@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.160.21] - 2026-12-29
+
+### Fixed
+
+- Two test harnesses were not updated when the engine gained n
+
 ## [1.160.20] - 2026-12-29
 
 ### Fixed
