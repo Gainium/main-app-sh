@@ -8,6 +8,7 @@ import type {
   ClearOrderSchema,
   ExcludeDoc,
   FreeAsset,
+  WalletBalance,
   Grid,
   Order,
   OrderQuarantine,
@@ -358,6 +359,7 @@ import {
   poolSizesPercentOrders,
   widenByPool,
 } from './pooledMargin'
+import { balanceForSymbol, walletNote, walletOfSymbol } from './walletBalance'
 import { VenueSpotBuyLimit, type VenueAccountReader } from './venueSpotBuyLimit'
 import {
   computeFunding,
@@ -6271,9 +6273,22 @@ class MainBot<T extends IMainBot> {
     // asked eagerly, every bot on every account called the venue at once and
     // drained the connector node's shared request-weight budget for ~20 min,
     // parking every other user's orders on that node behind it.
-    let spendablePromise: Promise<number> | undefined
-    const spendable = () =>
-      (spendablePromise ??= this.spendableForNotEnoughBalance(asset, free))
+    // Asked once per wallet (spec 520); every other venue has just one.
+    const perWallet = this.data.exchange === ExchangeEnum.hyperliquidLinear
+    const spendableByWallet = new Map<string, Promise<number>>()
+    const spendable = (symbol: string) => {
+      const wallet = perWallet ? walletOfSymbol(symbol) : ''
+      let answer = spendableByWallet.get(wallet)
+      if (!answer) {
+        answer = (async () =>
+          this.spendableForNotEnoughBalance(
+            asset,
+            perWallet ? await this.storedFreeFor(asset, symbol, free) : free,
+          ))()
+        spendableByWallet.set(wallet, answer)
+      }
+      return answer
+    }
     // Spec 489: asked last, so only when our figure already covers the key.
     const venueCovers = async (
       key: string,
@@ -6333,7 +6348,7 @@ class MainBot<T extends IMainBot> {
         recent(key) ||
         (this.balanceChangeClearedAt.has(key) &&
           !this.refusedSinceBalanceClear.has(key)) ||
-        !this.clearsRefusedConstraint(key, await spendable()) ||
+        !this.clearsRefusedConstraint(key, await spendable(symbol)) ||
         !(await venueCovers(key, symbol, side)) ||
         // The venue read can take a while: the key may be gone by now, or
         // cleared by a later balance change.
@@ -6359,12 +6374,14 @@ class MainBot<T extends IMainBot> {
           this.spendsAsset(order.side, order.baseAsset, order.quoteAsset) !==
             asset ||
           recent(`level:${levelKey}`) ||
-          !(this.requiredForOrder(order) <= (await spendable()))
+          !(this.requiredForOrder(order) <= (await spendable(order.symbol)))
         ) {
           continue
         }
         const nbKey = this.getNotEnoughOrdersIdByOrder(order)
-        if (!this.clearsRefusedConstraint(nbKey, await spendable())) {
+        if (
+          !this.clearsRefusedConstraint(nbKey, await spendable(order.symbol))
+        ) {
           // The cooldown would answer the retry, and a refusal from it would
           // only lengthen this level's back-off.
           continue
@@ -6401,7 +6418,7 @@ class MainBot<T extends IMainBot> {
       )
       .sort(([, a], [, b]) => +a.origPrice - +b.origPrice)
     for (const [levelKey, order] of waiting) {
-      const available = await spendable()
+      const available = await spendable(order.symbol)
       const required = this.requiredForOrder(order)
       const nbKey = this.getNotEnoughOrdersIdByOrder(order)
       if (
@@ -6437,6 +6454,13 @@ class MainBot<T extends IMainBot> {
       )
       this.scheduleMarketClosedRetry(this.botId, 0)
     }
+  }
+
+  /** Spec 520. The free amount of `asset` an order on `symbol` can use, from
+   *  the stored row; `free`, the account's total, when that is unknown. */
+  private async storedFreeFor(asset: string, symbol: string, free: number) {
+    const row = (await this.checkAssets(true, false, true))?.get(asset)
+    return row?.wallets ? (balanceForSymbol(row, symbol)?.free ?? free) : free
   }
 
   /** The asset an order on this side spends. Same rule as
@@ -6685,7 +6709,7 @@ class MainBot<T extends IMainBot> {
     const terminal = this.data?.settings.type === DCATypeEnum.terminal
     const time = new Date().getTime()
     const subType = 'Not enough balance'
-    const { asset, balance, required } =
+    const { asset, balance, required, note } =
       await this.getAssetBalanceAndRequiredByOrder(order)
     // Report what the venue will actually let the bot commit. On a pooled
     // account the wallet quantity is not that number, and printing it is how
@@ -6697,7 +6721,7 @@ class MainBot<T extends IMainBot> {
       (await this.spendableForNotEnoughBalance(asset, balance?.free ?? 0))
     message = `${message}, balance total - ${
       (balance?.free ?? 0) + (balance?.locked ?? 0)
-    } ${asset}, free - ${free} ${asset}, required - ${required} ${asset}`
+    } ${asset}, free - ${free} ${asset}, required - ${required} ${asset}${note ?? ''}`
     // `errorString` is the venue's own refusal (it matched a venue wording
     // above). Quote it: the figures before it are our stored balance row,
     // which can disagree with what the venue counts as spendable.
@@ -8309,6 +8333,7 @@ class MainBot<T extends IMainBot> {
           asset: string
           free: number
           locked: number
+          wallets?: WalletBalance[]
           updated?: Date
         }>(
           {
@@ -8318,7 +8343,7 @@ class MainBot<T extends IMainBot> {
               ? linkedExchange
               : this.data?.exchangeUUID,
           },
-          { asset: 1, free: 1, locked: 1, updated: 1 },
+          { asset: 1, free: 1, locked: 1, wallets: 1, updated: 1 },
           {},
           true,
         )
@@ -8361,6 +8386,7 @@ class MainBot<T extends IMainBot> {
                 asset: balance.asset,
                 free: balance.free,
                 locked: balance.locked,
+                ...(balance.wallets ? { wallets: balance.wallets } : {}),
               })
             })
           }
@@ -8445,6 +8471,7 @@ class MainBot<T extends IMainBot> {
                 asset: balance.asset,
                 free: balance.free,
                 locked: balance.locked,
+                ...(balance.wallets ? { wallets: balance.wallets } : {}),
               })
             })
         }
@@ -12030,11 +12057,14 @@ class MainBot<T extends IMainBot> {
       : order.side === 'BUY'
         ? order.quoteAsset
         : order.baseAsset
-    const balance = await this.checkAssets(true)
+    const row = (await this.checkAssets(true))?.get(asset)
     return {
       asset,
-      balance: balance?.get(asset),
+      // Spec 520: the wallet this pair trades from. One that could not be read
+      // falls back to the account's row, and `note` says so.
+      balance: row && (balanceForSymbol(row, order.symbol) ?? row),
       required: this.requiredForOrder(order),
+      note: walletNote(row, order.symbol),
     }
   }
   /**

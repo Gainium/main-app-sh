@@ -182,6 +182,12 @@ import {
 } from './dca/profitSplit'
 import { NewDealMarginClaims } from './dca/newDealMarginClaims'
 import {
+  balanceForSymbol,
+  balancesForSymbol,
+  walletAssetKey,
+  walletNote,
+} from './walletBalance'
+import {
   looksLikeQtyFromPrice,
   repairRestoredDcaLadder,
 } from './dca/restoredLadderRepair'
@@ -19888,7 +19894,14 @@ function createDCABotHelper<
                 ? ed.baseAsset.name
                 : ed.quoteAsset.name
               : ed?.[long ? 'quoteAsset' : 'baseAsset'].name
-            const held = balances.data.find((b) => b.asset === asset)
+            const row = balances.data.find((b) => b.asset === asset)
+            const held = row && balanceForSymbol(row, symbol)
+            if (held === null) {
+              return this.handleErrors(
+                `Error getting balance${walletNote(row, symbol)}`,
+                'placeBaseOrder',
+              )
+            }
             // Pooled collateral (OKX Multi-currency margin, Kraken flex,
             // Bitget multi_assets): the quote row can be 0 or missing while
             // the account margins the deal from other coins.
@@ -25691,6 +25704,8 @@ function createDCABotHelper<
        * the account holds — callers must not price a shortfall off it.
        */
       unknown?: boolean
+      /** Spec 520: said after the figures when other wallets hold money. */
+      note?: string
       /**
        * The asset `required` / `available` are in, when it is not the one the
        * bot's direction implies (a bot-funded short is refused on quote).
@@ -25746,10 +25761,13 @@ function createDCABotHelper<
       // Spec 288: taken before the request, so only claims placed before it
       // are treated as already in the figure.
       const readStartedAt = Date.now()
-      const balance =
+      const account =
         source === 'stored'
           ? await this.checkAssets(true, false, true)
           : await this.checkAssets(true, true)
+      // Spec 520: only the wallet this pair trades from. `null` when that
+      // wallet is the one the venue did not answer for.
+      const balance = account && balancesForSymbol(account, symbol)
       if (!balance) {
         // The read failed — it is already reported on its own by
         // `checkAssets()`. Bypass exactly like the `latestPrice === 0` and
@@ -26001,7 +26019,10 @@ function createDCABotHelper<
         this.futures && claimMargin && source === 'live'
           ? this.newDealMarginClaims
           : null
-      const claimAsset = this.coinm ? ed.baseAsset.name : ed.quoteAsset.name
+      const marginAsset = this.coinm ? ed.baseAsset.name : ed.quoteAsset.name
+      const marginRow = this.futures ? balance.get(marginAsset) : undefined
+      // Margin promised out of one wallet leaves the others alone (spec 520).
+      const claimAsset = walletAssetKey(marginAsset, symbol, marginRow)
       claims?.settle(readStartedAt)
       const ownFree = available
       if (
@@ -26036,11 +26057,13 @@ function createDCABotHelper<
             ),
           })
         }
+        const note = walletNote(marginRow, symbol)
         return {
           status: false,
           required: requiredAmount / leverage,
           available,
           price: latestPrice,
+          ...(note ? { note } : {}),
           ...(claimed > 0 ? { claimed } : {}),
         }
       }
@@ -26378,10 +26401,11 @@ function createDCABotHelper<
           : this.isLong
             ? symbol?.quoteAsset.name
             : symbol?.baseAsset.name) || ''
-      const riskBalance = balances?.get(asset)?.free
+      const riskRow = balances?.get(asset)
+      const riskBalance = riskRow && balanceForSymbol(riskRow, pair)?.free
       if ((riskBalance ?? 0) <= 0) {
         this.handleErrors(
-          `Balance for ${asset} is lower than 0 (${riskBalance})`,
+          `Balance for ${asset} is lower than 0 (${riskBalance})${walletNote(riskRow, pair)}`,
           'riskReward',
           '',
           false,
@@ -27861,7 +27885,7 @@ function createDCABotHelper<
         ? { ratio: null }
         : await this.reduceToAvailableRatio(checkBalance, symbol)
       if (!checkBalance.status && reduce.ratio === null) {
-        const msg = `Not enough balance to add an entry to the ${symbol} position. Required: ${checkBalance.required}, available: ${checkBalance.available}`
+        const msg = `Not enough balance to add an entry to the ${symbol} position. Required: ${checkBalance.required}, available: ${checkBalance.available}${checkBalance.note ?? ''}`
         if (trigger === 'manual') {
           await this.reportUserRefusal(msg, symbol)
         } else if (
@@ -28482,7 +28506,7 @@ function createDCABotHelper<
               checkBalance.price
                 ? `, price: ${checkBalance.price} ${ed.quoteAsset.name}`
                 : ''
-            }${
+            }${checkBalance.note ?? ''}${
               reduce.belowFloor !== undefined
                 ? `. A reduced deal would need a base order of ${this.math.round(reduce.belowFloor, 8)}, below the minimum reduced base order of ${settings.reduceToAvailableMinSize}`
                 : reduce.heldByOtherDeal
@@ -31974,9 +31998,13 @@ function createDCABotHelper<
                   ? ed.baseAsset.name
                   : ed.quoteAsset.name
                 : ed[long ? 'quoteAsset' : 'baseAsset'].name
-              const findBalance = balances.data.find((b) => b.asset === asset)
+              const row = balances.data.find((b) => b.asset === asset)
+              const findBalance = row && balanceForSymbol(row, symbol)
               if (!findBalance) {
-                this.handleErrors(`Balances not found`, 'create intial orders')
+                this.handleErrors(
+                  `Balances not found${walletNote(row, symbol)}`,
+                  'create intial orders',
+                )
               } else {
                 balanceUseQty =
                   orderSizeType === OrderSizeTypeEnum.percFree

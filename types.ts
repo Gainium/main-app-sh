@@ -3915,7 +3915,24 @@ export type FreeAsset = {
   free: number
   /** Locked amount */
   locked: number
+  /** See {@link WalletBalance}. Absent when the money is one pool. */
+  wallets?: WalletBalance[]
 }[]
+
+/**
+ * One margin wallet's part of a futures balance (spec 520). Sent only by a
+ * venue that keeps the money of its perps markets in separate wallets
+ * (Hyperliquid: main plus one per market builder).
+ *
+ * `''` is the main wallet, a wallet that is not listed is empty, `null` means
+ * it could not be read. Mirrors `WalletBalance` in exchange-connector's
+ * `core/src/exchange/types.ts`; there is no compile-time link between the two.
+ */
+export type WalletBalance = {
+  wallet: string
+  free: number | null
+  locked: number | null
+}
 
 export type MessageSocket = {
   type: 'error' | 'info'
@@ -4150,6 +4167,8 @@ export interface BalancesSchema extends SchemaI {
    * is not tracking — otherwise invisible until an order is rejected.
    */
   venueAvailable?: number
+  /** Spec 520: the split of `free` / `locked` per margin wallet. */
+  wallets?: WalletBalance[]
   paperContext?: boolean
 }
 

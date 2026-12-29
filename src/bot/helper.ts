@@ -130,6 +130,7 @@ import {
   type GridCorrectionFill,
   type ProfitCorrectionDelta,
 } from './profitCorrection'
+import { balanceForSymbol, walletNote } from './walletBalance'
 
 /**
  * Price in initial grids
@@ -1097,13 +1098,16 @@ function createBotHelper<
             }
             this.handleLog(`Exact qty to swap - ${exactQtyToSwap}`)
             const balances = await this.checkAssets(true)
-            const balance = this.futures
+            const row = this.futures
               ? this.coinm
                 ? balances?.get(ed.baseAsset.name)
                 : balances?.get(ed.quoteAsset.name)
               : swapSide === OrderSideEnum.buy
                 ? balances?.get(ed.quoteAsset.name)
                 : balances?.get(ed.baseAsset.name)
+            // Spec 520: the wallet this pair trades from. Unreadable leaves
+            // `free` unknown, as an unreadable account does.
+            const balance = row && balanceForSymbol(row, pair)
             const base = exactQtyToSwap
             const quote = price * exactQtyToSwap
             const required = this.futures
@@ -1138,7 +1142,7 @@ function createBotHelper<
                   !this.isShort
                     ? ed?.priceAssetPrecision
                     : await this.baseAssetPrecision(ed.pair),
-                )}`,
+                )}${walletNote(row, pair)}`,
                 'swapAssets()',
               )
             }

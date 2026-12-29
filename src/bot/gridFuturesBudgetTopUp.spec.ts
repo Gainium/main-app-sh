@@ -38,6 +38,8 @@ const makeBot = (opts: {
   swapType?: BuyTypeEnum
   swapOrderQty?: number
   restart?: boolean
+  /** the stored USDT row; default: 1000 free, one pool */
+  balance?: Record<string, unknown>
 }) => {
   class TestBot extends Helper {
     public errors: string[] = []
@@ -99,7 +101,7 @@ const makeBot = (opts: {
       return PRICE
     }
     async checkAssets() {
-      return new Map([['USDT', { free: 1000, locked: 0 }]])
+      return new Map([['USDT', opts.balance ?? { free: 1000, locked: 0 }]])
     }
     async sendOrderToExchange(o: any) {
       this.sent.push(o)
@@ -107,6 +109,9 @@ const makeBot = (opts: {
     }
     async limitOrders() {
       this.limitOrdersCalls += 1
+    }
+    async pooledMarginOrKeep(_a: string, available: number) {
+      return available
     }
     async checkOrders() {}
     async clearAllOrderQuarantine() {}
@@ -176,6 +181,32 @@ describe('spec 379: a futures grid budget raise buys the position its reduce-sid
     expect(bot.sent).to.have.length(1)
     expect(bot.sent[0].side).to.equal(OrderSideEnum.sell)
     expect(+bot.sent[0].origQty).to.equal(30)
+  })
+
+  it('spec 520 §3.3: names the wallet that holds the money when the traded one is empty', async function () {
+    this.timeout(20000)
+    const balance = (main: number, xyz: number) => ({
+      asset: 'USDT',
+      free: main + xyz,
+      locked: 0,
+      wallets: [
+        { wallet: '', free: main, locked: 0 },
+        { wallet: 'xyz', free: xyz, locked: 0 },
+      ],
+    })
+    const run = async (row: Record<string, unknown>) => {
+      const bot = makeBot({
+        required: 102,
+        position: { side: PositionSide.LONG, qty: 31 },
+        balance: row,
+      })
+      await bot.swapAssets()
+      return bot
+    }
+    const refused = await run(balance(0, 1000))
+    expect(refused.errors).to.have.length(1)
+    expect(refused.errors[0]).to.include('1000 USDT is in the xyz wallet')
+    expect((await run(balance(1000, 0))).errors).to.deep.equal([])
   })
 
   it('§4.2 places no swap when the position covers the ladder, and runs limitOrders', async () => {

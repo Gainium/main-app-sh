@@ -166,6 +166,11 @@ import {
   venueMinimumRefusalMessage,
 } from './combo/gridVenueMinimum'
 import { RetryBackoff } from './retryBackoff'
+import {
+  balanceForSymbol,
+  balancesForSymbol,
+  walletNote,
+} from './walletBalance'
 
 /**
  * The Combo engine's per-deal locks (`${botId}update${dealId}` and the rest).
@@ -8657,6 +8662,8 @@ function createComboBotHelper<
        */
       unknown?: boolean
       /** See `dcaHelper.checkBalance`. */
+      note?: string
+      /** See `dcaHelper.checkBalance`. */
       asset?: string
     }> {
       const result = {
@@ -8683,10 +8690,13 @@ function createComboBotHelper<
         return result
       }
       const ex = await this.getExchangeInfo(symbol)
-      const balance =
+      const account =
         source === 'stored'
           ? await this.checkAssets(true, false, true)
           : await this.checkAssets(true, true)
+      // Spec 520: only the wallet this pair trades from. `null` when that
+      // wallet is the one the venue did not answer for.
+      const balance = account && balancesForSymbol(account, symbol)
       if (!balance) {
         // Same defect and same reasoning as the DCA path; see
         // `dcaHelper.checkBalance` and spec 054.
@@ -8889,11 +8899,18 @@ function createComboBotHelper<
         )
       }
       if (scaledAmount / leverage > available) {
+        const note = this.futures
+          ? walletNote(
+              balance.get(this.coinm ? ed.baseAsset.name : ed.quoteAsset.name),
+              symbol,
+            )
+          : ''
         return {
           status: false,
           required: scaledAmount / leverage,
           available,
           price: latestPrice,
+          ...(note ? { note } : {}),
         }
       }
       if (this.futures && source === 'live') {
@@ -9166,7 +9183,14 @@ function createComboBotHelper<
               : long
                 ? ed.quoteAsset.name
                 : ed.baseAsset.name
-            const held = balances.data.find((b) => b.asset === asset)
+            const row = balances.data.find((b) => b.asset === asset)
+            const held = row && balanceForSymbol(row, symbol)
+            if (held === null) {
+              return this.handleErrors(
+                `Error getting balance${walletNote(row, symbol)}`,
+                'placeBaseOrder',
+              )
+            }
             // Pooled collateral (OKX Multi-currency margin, Kraken flex,
             // Bitget multi_assets): the quote row can be 0 or missing while
             // the account margins the deal from other coins.
@@ -10340,7 +10364,7 @@ function createComboBotHelper<
               checkBalance.price
                 ? `, price: ${checkBalance.price} ${ed.quoteAsset.name}`
                 : ''
-            }`
+            }${checkBalance.note ?? ''}`
             // Once per (pair, condition), not once per cycle — same defect and
             // same reasoning as the DCA path; see `dcaHelper.openNewDeal` and
             // spec 008. Combo has no terminal deal type, so there is no

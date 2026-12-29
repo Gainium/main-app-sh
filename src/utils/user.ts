@@ -101,6 +101,7 @@ import {
 import { createHoldRefresh } from './holdRefresh'
 import { createSerialQueue } from './serialQueue'
 import { announceBalanceChange } from './balanceChangeAnnouncer'
+import { fillUnreadWallets, sameWallets } from '../bot/walletBalance'
 import { pegRateEntries } from './pegRates'
 import { withExchangeCaller } from '../exchange/requestContext'
 import {
@@ -549,10 +550,13 @@ export const updateUserBalance = async (
             locked: normalizeLocked(b.locked),
           })
         }
-        for (const b of balancesMap.values()) {
+        for (const reported of balancesMap.values()) {
           const getPair = userBalances.data.result.find(
-            (rb) => rb.asset === b.asset && rb.exchangeUUID === e.uuid,
+            (rb) => rb.asset === reported.asset && rb.exchangeUUID === e.uuid,
           )
+          // Spec 520: a wallet the venue did not answer for keeps its last
+          // known amount instead of dropping out of the total.
+          const b = fillUnreadWallets(reported, getPair)
           if (!getPair) {
             await balanceDb.updateData(
               { exchangeUUID: e.uuid, asset: b.asset, userId },
@@ -570,11 +574,10 @@ export const updateUserBalance = async (
             announceBalanceChange(e.uuid, user.exchanges, b.asset, b.free)
           } else if (
             getPair &&
-            (getPair.free !== b.free || getPair.locked !== b.locked)
+            (getPair.free !== b.free ||
+              getPair.locked !== b.locked ||
+              !sameWallets(getPair.wallets, b.wallets))
           ) {
-            if (getPair.free !== b.free) {
-              announceBalanceChange(e.uuid, user.exchanges, b.asset, b.free)
-            }
             await balanceDb.updateData(
               {
                 asset: b.asset,
@@ -583,10 +586,29 @@ export const updateUserBalance = async (
                 exchangeUUID: e.uuid,
                 paperContext: paperExchanges.includes(e.provider),
               },
-              { $set: { free: b.free, locked: b.locked } },
+              b.wallets
+                ? {
+                    $set: {
+                      free: b.free,
+                      locked: b.locked,
+                      wallets: b.wallets,
+                    },
+                  }
+                : {
+                    $set: { free: b.free, locked: b.locked },
+                    ...(getPair.wallets ? { $unset: { wallets: 1 } } : {}),
+                  },
               false,
               true,
             )
+            // After the write: a bot answers by reading the stored row. Money
+            // moved between wallets leaves the total alone and still counts.
+            if (
+              getPair.free !== b.free ||
+              !sameWallets(getPair.wallets, b.wallets)
+            ) {
+              announceBalanceChange(e.uuid, user.exchanges, b.asset, b.free)
+            }
           }
         }
         // Zero out only THIS exchange's stored balances whose asset the
@@ -612,7 +634,10 @@ export const updateUserBalance = async (
                 exchangeUUID: e.uuid,
                 paperContext: paperExchanges.includes(e.provider),
               },
-              { $set: { free: 0, locked: 0 } },
+              {
+                $set: { free: 0, locked: 0 },
+                ...(ub.wallets ? { $unset: { wallets: 1 } } : {}),
+              },
               false,
               true,
             )

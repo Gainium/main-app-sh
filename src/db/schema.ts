@@ -1442,6 +1442,12 @@ const balancesSchema: Schema<BalancesSchema> = new Schema({
   // Optional on purpose: absent means the venue publishes no such figure, which
   // is not the same as zero. See `BalancesSchema.venueAvailable`.
   venueAvailable: Number,
+  // Spec 520. No default: an absent list means "one pool", an empty one would
+  // mean "every wallet is empty".
+  wallets: {
+    type: [{ _id: false, wallet: String, free: Number, locked: Number }],
+    default: undefined,
+  },
   paperContext: Boolean,
   ...CreatedUpdated,
 })
