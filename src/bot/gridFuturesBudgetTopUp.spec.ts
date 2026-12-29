@@ -65,6 +65,7 @@ const makeBot = (opts: {
       },
       position: { ...opts.position, price: PRICE },
     }
+    noteCollateralFunded() {}
     get futures() {
       return !!this.data?.settings.futures
     }

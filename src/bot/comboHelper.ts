@@ -8880,6 +8880,7 @@ function createComboBotHelper<
           available = Math.max(0, available - reserved)
         }
       }
+      const ownFree = available
       if (scaledAmount / leverage > available) {
         available = await this.pooledMarginOrKeep(
           ed.quoteAsset.name,
@@ -8894,6 +8895,14 @@ function createComboBotHelper<
           available,
           price: latestPrice,
         }
+      }
+      if (this.futures && source === 'live') {
+        this.noteCollateralFunded(
+          ed.quoteAsset.name,
+          scaledAmount / leverage,
+          ownFree,
+          symbol,
+        )
       }
       return result
     }

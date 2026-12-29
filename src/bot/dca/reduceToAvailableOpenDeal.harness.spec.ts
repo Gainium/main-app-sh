@@ -139,6 +139,7 @@ const buildBot = (settings: Record<string, unknown>) => {
     async createCurrentDealOrders() {
       return []
     }
+    noteCollateralFunded() {}
     async pooledMarginOrKeep(_a: string, available: number) {
       return available
     }

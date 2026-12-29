@@ -1,4 +1,4 @@
-import { ExchangeEnum } from '../../types'
+import { BotMarginTypeEnum, ExchangeEnum } from '../../types'
 
 /**
  * What a pooled-collateral account can commit, in the unit the caller's funds
@@ -26,14 +26,41 @@ import { ExchangeEnum } from '../../types'
  * Credits-mode account holds USDC and trades USDT-quoted perpetuals from it.
  * Other venues' USDT-M behaviour in pooled mode is unverified, so they keep
  * the per-asset USDT balance.
+ *
+ * Bybit linear (spec 518): a unified account in cross margin backs USDT and
+ * USDC contracts with every coin held as collateral. An `isolated` bot
+ * switches the account to isolated margin, which needs the exact settlement
+ * coin, so the pool never covers it — whatever mode the account is in now.
  */
 export const poolCoversQuote = (
   quoteAsset: string,
   exchange?: ExchangeEnum,
-): boolean =>
-  quoteAsset === 'USD' ||
-  quoteAsset === 'USDC' ||
-  (quoteAsset === 'USDT' && exchange === ExchangeEnum.binanceUsdm)
+  marginType?: BotMarginTypeEnum,
+): boolean => {
+  if (exchange === ExchangeEnum.bybitUsdm) {
+    return (
+      (quoteAsset === 'USDT' || quoteAsset === 'USDC') &&
+      marginType !== BotMarginTypeEnum.isolated
+    )
+  }
+  return (
+    quoteAsset === 'USD' ||
+    quoteAsset === 'USDC' ||
+    (quoteAsset === 'USDT' && exchange === ExchangeEnum.binanceUsdm)
+  )
+}
+
+/**
+ * Whether percent-of-balance orders are sized from the pool. Not on Bybit
+ * (spec 518 §3.4): a bot set to a percent of its USDT would start sizing from
+ * the whole account, and spend it as borrowed USDT.
+ */
+export const poolSizesPercentOrders = (exchange?: ExchangeEnum): boolean =>
+  exchange !== ExchangeEnum.bybitUsdm
+
+/** Spec 518 §3.5: what a deal funded by other collateral means on Bybit. */
+export const collateralFundedNotice = (quoteAsset: string): string =>
+  `Your Bybit account does not have enough free ${quoteAsset} for this order, so its margin comes from the other coins you use as collateral. Fees and losses can become borrowed ${quoteAsset}, and Bybit charges interest on it. In cross margin a loss can liquidate the whole account.`
 
 export const widenByPool = (
   available: number,

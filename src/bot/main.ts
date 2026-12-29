@@ -352,7 +352,12 @@ import {
 import { parseBalanceChange } from '../utils/balanceChangeAnnouncer'
 import FundingStream, { fundingChannel } from './fundingStream'
 import FundingStore from './fundingStore'
-import { poolCoversQuote, widenByPool } from './pooledMargin'
+import {
+  collateralFundedNotice,
+  poolCoversQuote,
+  poolSizesPercentOrders,
+  widenByPool,
+} from './pooledMargin'
 import { VenueSpotBuyLimit, type VenueAccountReader } from './venueSpotBuyLimit'
 import {
   computeFunding,
@@ -1261,6 +1266,8 @@ class MainBot<T extends IMainBot> {
    * {@link MainBot#spendableForNotEnoughBalance}.
    */
   private pooledMarginMemo?: { value: number | null; at: number }
+  /** Spec 518 §3.5: UTC day the collateral-funded notice was last posted. */
+  private collateralNoticeDay?: string
   botService = new Bot()
   sharedStream = SharedStream.getInstance()
   finishLoad = false
@@ -15544,7 +15551,11 @@ class MainBot<T extends IMainBot> {
   ): Promise<number> {
     if (
       !this.futures ||
-      !poolCoversQuote(quoteAsset, this.data?.exchange) ||
+      !poolCoversQuote(
+        quoteAsset,
+        this.data?.exchange,
+        this.data?.settings.marginType,
+      ) ||
       !this.exchange
     ) {
       return available
@@ -15562,6 +15573,29 @@ class MainBot<T extends IMainBot> {
   }
 
   /**
+   * Spec 518 §3.5: tell the user that an order the quote balance cannot cover
+   * is funded by other collateral, which on Bybit can leave borrowed USDT.
+   * Call it once the funds check has passed. At most one notice per bot and
+   * UTC day; never throws and never delays the order.
+   */
+  protected noteCollateralFunded(
+    quoteAsset: string,
+    required: number,
+    ownFree: number,
+    symbol?: string,
+  ): void {
+    if (this.data?.exchange !== ExchangeEnum.bybitUsdm || required <= ownFree) {
+      return
+    }
+    const day = new Date().toISOString().slice(0, 10)
+    if (this.collateralNoticeDay === day) {
+      return
+    }
+    this.collateralNoticeDay = day
+    void this.postUserNotice(collateralFundedNotice(quoteAsset), symbol)
+  }
+
+  /**
    * The balance row a percent-of-balance order is sized from, widened by the
    * account's pooled collateral (see `pooledMarginOrKeep`). An account that
    * holds none of `asset` still sizes from the pool; `held` is returned
@@ -15573,6 +15607,9 @@ class MainBot<T extends IMainBot> {
     held: { asset: string; free: number; locked: number } | undefined,
     price: number,
   ): Promise<{ asset: string; free: number; locked: number } | undefined> {
+    if (!poolSizesPercentOrders(this.data?.exchange)) {
+      return held
+    }
     const free = held?.free ?? 0
     const pooled = await this.pooledMarginOrKeep(quoteAsset, free, price)
     if (pooled <= free) {
@@ -15631,7 +15668,11 @@ class MainBot<T extends IMainBot> {
     if (
       !this.futures ||
       this.coinm ||
-      !poolCoversQuote(quoteAsset, this.data?.exchange) ||
+      !poolCoversQuote(
+        quoteAsset,
+        this.data?.exchange,
+        this.data?.settings.marginType,
+      ) ||
       !this.exchange
     ) {
       return cachedFree

@@ -220,6 +220,7 @@ describe('new-deal margin claims (core spec 288)', () => {
         async baseFundingAllowed() {
           return false
         }
+        noteCollateralFunded() {}
         async pooledMarginOrKeep(_a: string, available: number) {
           return available
         }

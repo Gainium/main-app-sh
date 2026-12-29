@@ -102,6 +102,7 @@ const build = (over: any = {}, o: any = {}) => {
     async createCurrentDealOrders() {
       return []
     }
+    noteCollateralFunded() {}
     async pooledMarginOrKeep(_a: string, v: number) {
       return v
     }

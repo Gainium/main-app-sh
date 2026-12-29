@@ -215,6 +215,7 @@ const buildBot = (Helper: any, read: Read) => {
     async createCurrentDealOrders() {
       return []
     }
+    noteCollateralFunded() {}
     async pooledMarginOrKeep(_a: string, available: number) {
       return available
     }

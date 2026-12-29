@@ -26003,6 +26003,7 @@ function createDCABotHelper<
           : null
       const claimAsset = this.coinm ? ed.baseAsset.name : ed.quoteAsset.name
       claims?.settle(readStartedAt)
+      const ownFree = available
       if (
         requiredAmount / leverage >
         available - (claims?.claimed(claimAsset) ?? 0)
@@ -26042,6 +26043,14 @@ function createDCABotHelper<
           price: latestPrice,
           ...(claimed > 0 ? { claimed } : {}),
         }
+      }
+      if (this.futures && source === 'live') {
+        this.noteCollateralFunded(
+          ed.quoteAsset.name,
+          requiredAmount / leverage,
+          ownFree - claimed,
+          symbol,
+        )
       }
       if (claims) {
         // What this gate just required: the base order and the DCA orders

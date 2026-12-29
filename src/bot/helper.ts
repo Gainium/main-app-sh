@@ -1142,6 +1142,14 @@ function createBotHelper<
                 'swapAssets()',
               )
             }
+            if (this.futures && required / this.currentLeverage <= free) {
+              this.noteCollateralFunded(
+                ed.quoteAsset.name,
+                required / this.currentLeverage,
+                balance?.free ?? Infinity,
+                this.data.settings.pair,
+              )
+            }
             const swapId = this.getOrderId(`GRID-BO`)
             this.swapAssetData = {
               clientOrderId: swapId,
