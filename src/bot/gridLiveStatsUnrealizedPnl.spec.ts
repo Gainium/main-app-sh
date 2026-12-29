@@ -125,4 +125,124 @@ describe('spec 327: grid live stats store the unrealized P&L', () => {
     expect(s.value).to.equal(223)
     expect(s.valueChangePerc).to.equal(11.5)
   })
+
+  describe('spec 517: a closed grid', () => {
+    const closed = (over: any = {}, settings: any = {}) =>
+      base({
+        status: 'closed',
+        lastPrice: 90,
+        lastUsdRate: 1,
+        settings: { ...base().settings, strategy: 'LONG', ...settings },
+        workingShift: [{ start: 0, end: 86400000 }],
+        ...over,
+      })
+
+    it('§4.2 spot long, sold: Net is the booked profit', async () => {
+      // Sold 1 at 90: balances 190, closing result −10, grid profit 3 beside it.
+      const s = await run(
+        closed({
+          currentBalances: { base: 0, quote: 190 },
+          profit: { total: -7, totalUsd: -7.2, freeTotal: 3, freeTotalUsd: 3 },
+        }),
+      )
+      expect(s.value).to.equal(192.8)
+      expect(s.valueChange).to.equal(-7.2)
+      expect(s.unrealizedPnl).to.equal(0)
+      expect(s.totalProfitUsd).to.equal(-7.2)
+      expect(s.avgDaily).to.equal(-7.2)
+    })
+
+    it('§4.2 spot long, sold, no grid profit: the close counts once', async () => {
+      const s = await run(
+        closed({
+          currentBalances: { base: 0, quote: 190 },
+          profit: { total: -10, totalUsd: -10, freeTotal: 0, freeTotalUsd: 0 },
+        }),
+      )
+      expect(s.value).to.equal(190)
+      expect(s.valueChange).to.equal(-10)
+      expect(s.unrealizedPnl).to.equal(0)
+    })
+
+    it('§4.2 spot short, bought back', async () => {
+      // Started with 2 base at 100, bought back at 90 and holds 2.2 base.
+      const s = await run(
+        closed(
+          {
+            initialBalances: { base: 2, quote: 0 },
+            currentBalances: { base: 2.2, quote: 0 },
+            profit: { total: 1, totalUsd: 1, freeTotal: 3, freeTotalUsd: 3 },
+          },
+          { strategy: 'SHORT' },
+        ),
+      )
+      expect(s.value).to.equal(201)
+      expect(s.valueChange).to.equal(1)
+      expect(s.unrealizedPnl).to.equal(0)
+    })
+
+    it('§4.2 profit in base', async () => {
+      // 180 quote = 2 base at 90; started with 2 base worth. Grid profit 0.01 base.
+      const s = await run(
+        closed(
+          {
+            initialBalances: { base: 0, quote: 200 },
+            currentBalances: { base: 0, quote: 200 },
+            profit: {
+              total: 200 / 90 - 2 + 0.01,
+              totalUsd: 0.9,
+              freeTotal: 0.01,
+              freeTotalUsd: 0.9,
+            },
+          },
+          { profitCurrency: 'base' },
+        ),
+      )
+      expect(s.value).to.equal(200.9)
+      expect(s.valueChange).to.equal(0.9)
+      expect(s.unrealizedPnl).to.equal(0)
+    })
+
+    it('§4.2 spot with inventory still held keeps it unrealized', async () => {
+      // 1*90 + 100 + 3 = 193, initial 200: Net −7, booked 3, unrealized −10.
+      const s = await run(closed({ currentBalances: { base: 1, quote: 100 } }))
+      expect(s.value).to.equal(193)
+      expect(s.valueChange).to.equal(-7)
+      expect(s.unrealizedPnl).to.equal(-10)
+    })
+
+    it('§4.2 a sold grid whose USD booking disagrees keeps its real value', async () => {
+      const s = await run(
+        closed({
+          currentBalances: { base: 0, quote: 190 },
+          profit: { total: 3, totalUsd: 40, freeTotal: 3, freeTotalUsd: 3 },
+        }),
+      )
+      expect(s.value).to.equal(193)
+      expect(s.valueChange).to.equal(-7)
+      expect(s.unrealizedPnl).to.equal(-47)
+    })
+
+    it('§4.3 futures: Net is the booked profit, nothing unrealized', async () => {
+      const s = await run(
+        closed(
+          {
+            exchange: ExchangeEnum.binanceUsdm,
+            position: { side: PositionSide.LONG, qty: 0, price: 0 },
+            profit: { total: -5, totalUsd: -5, freeTotal: 2, freeTotalUsd: 2 },
+          },
+          { futures: true },
+        ),
+      )
+      expect(s.valueChange).to.equal(-5)
+      expect(s.unrealizedPnl).to.equal(0)
+    })
+
+    it('§4.4 closed within seconds: average daily is 0', async () => {
+      const s = await run(closed({ workingShift: [{ start: 0, end: 2000 }] }))
+      expect(s.avgDaily).to.equal(0)
+      expect(s.avgDailyPerc).to.equal(0)
+      expect(s.annualizedReturn).to.equal(0)
+    })
+  })
 })

@@ -25,6 +25,7 @@ import { IdMute, IdMutex } from '../utils/mutex'
 import { botDb, comboBotDb, dcaBotDb } from '../db/dbInit'
 import logger from '../utils/logger'
 import { gridPositionEntry } from './gridCloseEntry'
+import { closedSpotGridValue } from './gridClosedValue'
 
 const { findUSDRate } = utils
 
@@ -93,6 +94,7 @@ export type CalculateGridLiveStatsParams = {
       | 'budget'
       | 'pair'
       | 'futures'
+      | 'strategy'
     >
   }
 }
@@ -599,6 +601,7 @@ class BotMonitor {
     let valueCurrent = 0
     let valueChange = 0
     let notUseValueChange = false
+    let netIsBooked = false
     const leverage =
       bot.settings.marginType !== BotMarginTypeEnum.inherit
         ? (bot.settings.leverage ?? 1)
@@ -658,10 +661,10 @@ class BotMonitor {
         valueCurrent = bot.profit.totalUsd + initialBalance / leverage
         valueChange = bot.profit.totalUsd
       } else {
-        valueCurrent =
-          bot.currentBalances.base * bot.lastPrice + bot.currentBalances.quote
-        valueCurrent += bot.profit?.total || 0
-        valueCurrent *= bot.lastUsdRate
+        // Spec 517 §4.2.
+        const closed = closedSpotGridValue(bot)
+        valueCurrent = closed.valueUsd
+        netIsBooked = closed.matchesBooked
       }
     } else {
       notUseValueChange = true
@@ -677,7 +680,9 @@ class BotMonitor {
       ? 0
       : bot.settings.futures
         ? math.round(valueChange, 2)
-        : math.round(math.round(valueCurrent) - math.round(initialBalance), 2)
+        : netIsBooked
+          ? math.round(bot.profit.totalUsd, 2)
+          : math.round(math.round(valueCurrent) - math.round(initialBalance), 2)
     valueChange = notUseValueChange
       ? 0
       : bot.settings.futures
@@ -698,11 +703,11 @@ class BotMonitor {
             return acc
           }, 0)
         : 0
-    const avgDaily = math.round(
-      (bot.profit?.totalUsd || 0) /
-        math.round(workingTime / (24 * 60 * 60 * 1000), 4),
-      2,
-    )
+    // Spec 517 §4.4: 0 days for a grid closed within seconds.
+    const workingDays = math.round(workingTime / (24 * 60 * 60 * 1000), 4)
+    const avgDaily = workingDays
+      ? math.round((bot.profit?.totalUsd || 0) / workingDays, 2)
+      : 0
     let resWork = ''
     let count: number
     count = Math.floor(workingTime / (24 * 60 * 60 * 1000))

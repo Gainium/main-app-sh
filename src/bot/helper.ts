@@ -326,6 +326,15 @@ function createBotHelper<
     protected enterMarketTimer: NodeJS.Timeout | null = null
     private statsTimer: NodeJS.Timeout | null = null
     private lastStatsCheck = 0
+    /** The live-stats write in flight; the next one waits for it (spec 517). */
+    private statsWrite?: Promise<void>
+    /** The grid stopped: only its final live stats may be written (spec 517). */
+    private statsFinal?: boolean
+    /**
+     * Balances the spot close was booked with (spec 517). Kept out of `data`: a
+     * second delivery of the closing fill is computed from the balances there.
+     */
+    private closingBalances?: ClearBotSchema['currentBalances']
     /**
      * Prepare DB instaces
      *
@@ -3896,6 +3905,8 @@ function createBotHelper<
           clearTimeout(this.closeTimer)
           this.closeTimer = null
         }
+        this.statsFinal = false
+        this.closingBalances = undefined
         this.setStatsTimer()
       }
       this.precisions = new Map()
@@ -5598,6 +5609,7 @@ function createBotHelper<
             feeBalance: 0,
             profit: this.data.profit,
           }
+          this.closingBalances = currentBalances
 
           this.emit('bot settings update', data)
           this.updateData({ ...data })
@@ -5695,8 +5707,10 @@ function createBotHelper<
           haveStarted: false,
         }
         this.data = { ...this.data, ...data }
+        this.statsFinal = true
         await this.updateData({ ...data })
         this.emit('bot settings update', data)
+        this.saveFinalLiveStats()
       }
       this.firstRun = true
       this.swapLock = false
@@ -7779,6 +7793,7 @@ function createBotHelper<
                 currentBalances,
                 profit: this.data.profit,
               }
+              this.closingBalances = currentBalances
               this.emit('bot settings update', data)
               this.updateData({ ...data })
             }
@@ -8256,10 +8271,80 @@ function createBotHelper<
         return added ? `applied, persist failed: ${why}` : `refused: ${why}`
       }
     }
+    private gridLiveStatsParams(
+      data: ClearBotSchema,
+    ): CalculateGridLiveStatsParams {
+      return {
+        bot: {
+          _id: this.botId,
+          stats: data.stats,
+          symbol: data.symbol,
+          initialBalances: data.initialBalances,
+          initialPrice: data.initialPrice,
+          usdRate: data.usdRate,
+          exchange: data.exchange,
+          profit: data.profit,
+          status: data.status,
+          position: data.position,
+          closeEntry: data.closeEntry,
+          currentBalances: data.currentBalances,
+          lastPrice: data.lastPrice,
+          lastUsdRate: data.lastUsdRate,
+          workingShift: data.workingShift,
+          settings: {
+            profitCurrency: data.settings.profitCurrency,
+            marginType: data.settings.marginType,
+            leverage: data.settings.leverage,
+            budget: data.settings.budget,
+            pair: data.settings.pair,
+            futures: data.settings.futures,
+            strategy: data.settings.strategy,
+          },
+        },
+      }
+    }
+    /**
+     * Save the live stats of the closed grid (spec 517 §4.1). Large accounts sort
+     * their lists by them, and nothing writes them again. Not awaited by `stop()`:
+     * a slow or failed write must not hold the close.
+     */
+    private saveFinalLiveStats() {
+      if (this.statsTimer) {
+        clearTimeout(this.statsTimer)
+      }
+      this.statsWrite = (this.statsWrite ?? Promise.resolve())
+        .catch(() => undefined)
+        .then(async () => {
+          // Read now, so a booking that ended meanwhile is included. No initial
+          // price: the grid never started. No flag: it was started again.
+          if (
+            !this.statsFinal ||
+            !this.data?.initialPrice ||
+            !this.shouldProceed()
+          ) {
+            return
+          }
+          await botMonitor.calculateGridLiveStats(
+            this.gridLiveStatsParams({
+              ...this.data,
+              currentBalances:
+                this.closingBalances ?? this.data.currentBalances,
+            }),
+          )
+        })
+        .catch((e) =>
+          this.handleWarn(
+            `Final live stats were not saved: ${(e as Error)?.message ?? e}`,
+          ),
+        )
+    }
     @IdMute(mutex, (botId: string) => `${botId}updateLiveStats`)
     async updateLiveStats(_botId: string, time: number) {
       if (!this.data || !this.shouldProceed()) {
         this.handleDebug(`No data or shouldn't proceed for live stats update`)
+        return
+      }
+      if (this.statsFinal) {
         return
       }
       if (time < this.lastStatsCheck) {
@@ -8281,35 +8366,17 @@ function createBotHelper<
       ) {
         await this.tpSlEntryQueue
       }
-      const botStats: CalculateGridLiveStatsParams = {
-        bot: {
-          _id: this.botId,
-          stats: this.data.stats,
-          symbol: this.data.symbol,
-          initialBalances: this.data.initialBalances,
-          initialPrice: this.data.initialPrice,
-          usdRate: this.data.usdRate,
-          exchange: this.data.exchange,
-          profit: this.data.profit,
-          status: this.data.status,
-          position: this.data.position,
-          closeEntry: this.data.closeEntry,
-          currentBalances: this.data.currentBalances,
-          lastPrice: this.data.lastPrice,
-          lastUsdRate: this.data.lastUsdRate,
-          workingShift: this.data.workingShift,
-          settings: {
-            profitCurrency: this.data.settings.profitCurrency,
-            marginType: this.data.settings.marginType,
-            leverage: this.data.settings.leverage,
-            budget: this.data.settings.budget,
-            pair: this.data.settings.pair,
-            futures: this.data.settings.futures,
-          },
-        },
+      // Spec 517: the grid stopped while this update waited.
+      if (this.statsFinal) {
+        return
       }
-      await botMonitor.calculateGridLiveStats(botStats)
-      this.setStatsTimer()
+      this.statsWrite = botMonitor.calculateGridLiveStats(
+        this.gridLiveStatsParams(this.data),
+      )
+      await this.statsWrite
+      if (!this.statsFinal) {
+        this.setStatsTimer()
+      }
     }
   }
 
