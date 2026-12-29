@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.160.19] - 2026-12-29
+
+### Fixed
+
+- When a deal is cancelled just as its entry order fills and the bot closes that position itself, the bot event now says so. It used to say the position was left open on the exchange and to close it there.
+
 ## [1.160.18] - 2026-12-29
 
 ### Fixed
