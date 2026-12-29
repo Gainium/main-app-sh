@@ -81,7 +81,7 @@
     "@gainium/indicators": "git+https://github.com/Gainium/indicators.git",
     "@scalar/express-api-reference": "^0.8.41",
     "amqplib": "^0.10.9",
-    "axios": "^1.13.2",
+    "axios": "^1.22.0",
     "bcryptjs": "^3.0.3",
     "big.js": "^7.0.1",
     "body-parser": "^2.4.0",
