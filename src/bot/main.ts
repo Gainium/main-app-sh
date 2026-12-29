@@ -3081,12 +3081,15 @@ class MainBot<T extends IMainBot> {
    * it is on the book, so without the retry the bot stayed red after the
    * user added funds. The combo engine drops it once the minigrid no longer
    * holds the level. Spec 396.
+   *
+   * `creditsGrid`: a grid bot's level on a credits account, held like a combo
+   * grid order ({@link MainBot#holdCreditsGridLevel}). Spec 513.
    */
-  protected noteBalanceRefusal(order: Order) {
-    if (!isBalanceRetriedOrder(order)) {
+  protected noteBalanceRefusal(order: Order, creditsGrid = false) {
+    if (!creditsGrid && !isBalanceRetriedOrder(order)) {
       return
     }
-    const isGrid = order.typeOrder === TypeOrderEnum.dealGrid
+    const isGrid = creditsGrid || order.typeOrder === TypeOrderEnum.dealGrid
     const key = marketClosedLevelKey(order)
     const prev = this.marketClosedAttempts?.get(key)
     const now = Date.now()
@@ -3126,6 +3129,66 @@ class MainBot<T extends IMainBot> {
           : balanceRefusalNotice(order.symbol),
         order.symbol,
       )
+    }
+  }
+
+  /**
+   * Hold an opening level of a USDⓈ-M grid bot refused for balance on a
+   * Binance credits account. Nothing else places it again until a fill or a
+   * restart rebuilds the ladder, so the grid ran with one side missing after
+   * the margin came back. Reduce-only closes spend no margin and COIN-M is
+   * margined in its coin: neither is held. Spec 513.
+   */
+  protected async holdCreditsGridLevel(order: Order): Promise<void> {
+    if (
+      order.typeOrder === TypeOrderEnum.regular &&
+      order.type !== 'MARKET' &&
+      !order.reduceOnly &&
+      this.futures &&
+      !this.coinm &&
+      (await this.isBNFCR())
+    ) {
+      this.noteBalanceRefusal(order, true)
+    }
+  }
+
+  /**
+   * Put off the due grid levels held by {@link MainBot#holdCreditsGridLevel}
+   * that the venue's own margin figure cannot pay for, instead of sending them
+   * into a certain refusal. Without a figure, or once the bot no longer wants
+   * them, they take the normal pass. Spec 513.
+   */
+  private async deferShortCreditsLevels(now: number): Promise<void> {
+    const { due } = takeDueLevels(
+      this.marketClosedDueAt,
+      this.marketClosedOrders?.keys() ?? [],
+      now,
+    )
+    for (const key of due) {
+      const order = this.marketClosedOrders?.get(key)
+      if (
+        order?.typeOrder !== TypeOrderEnum.regular ||
+        !this.balanceHeldLevels?.has(key) ||
+        !(this.data?.status === BotStatusEnum.error || this.mayPlaceBack(order))
+      ) {
+        continue
+      }
+      const margin = await this.spendableForNotEnoughBalance(
+        order.quoteAsset,
+        Infinity,
+      )
+      if (
+        margin < this.requiredForOrder(order) &&
+        this.marketClosedOrders?.get(key) === order
+      ) {
+        ;(this.marketClosedDueAt ??= new Map()).set(
+          key,
+          now +
+            marketClosedRetryDelay(
+              this.marketClosedAttempts?.get(key)?.attempts ?? 0,
+            ),
+        )
+      }
     }
   }
 
@@ -3217,6 +3280,14 @@ class MainBot<T extends IMainBot> {
    * of them. Spec 317.
    */
   protected async flushMarketClosed(now = Date.now()): Promise<void> {
+    const creditsLevelHeld = [...(this.marketClosedOrders ?? [])].some(
+      ([key, order]) =>
+        order.typeOrder === TypeOrderEnum.regular &&
+        this.balanceHeldLevels?.has(key),
+    )
+    if (creditsLevelHeld) {
+      await this.deferShortCreditsLevels(now)
+    }
     const held = this.marketClosedOrders
     if (!held?.size) {
       return
@@ -6163,6 +6234,9 @@ class MainBot<T extends IMainBot> {
    * 3. A spot grid sell given up for lack of coins (spec 434 §2) is
    *    sent the same way, nearest the price first, as far as `free` reaches.
    *
+   * On a Binance credits account every change lands on the BNFCR row, which no
+   * order spends: it stands for the quotes its margin pays for (spec 513).
+   *
    * Only the windows move. The counter, the refused sizes and
    * `thresholdPassed` stay until an order actually succeeds, exactly as
    * before. A signal-driven close is not sent from here: it waits for its
@@ -6170,6 +6244,12 @@ class MainBot<T extends IMainBot> {
    */
   protected async onAccountBalanceChanged(asset: string, free: number) {
     if (!this.data) {
+      return
+    }
+    if (asset === 'BNFCR' && this.futures && !this.coinm) {
+      for (const quote of ['USDT', 'USDC']) {
+        await this.onAccountBalanceChanged(quote, free)
+      }
       return
     }
     if (this.discardStaleNotEnoughBalanceKeys()) {
@@ -14063,6 +14143,7 @@ class MainBot<T extends IMainBot> {
               await this.resumeBalanceRefusalSpell(order)
               this.noteBalanceRefusal(order)
               await this.persistBalanceRefusalSpell(order)
+              await this.holdCreditsGridLevel(order)
             }
           }
           // Every other venue refusal lands here — min-notional, price band,

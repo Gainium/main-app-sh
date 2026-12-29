@@ -380,6 +380,30 @@ describe('held grid levels dropped by the retry pass (spec 356)', () => {
     expect(warns.some((m) => /ladder/.test(m))).to.equal(true)
   })
 
+  it('places a level of a credits account refused for balance through the same pass (spec 513 §4.2)', async () => {
+    const { bot, sent } = buildBot()
+    const own = MainBot.prototype as any
+    bot.noticeOncePerSpell = () => undefined
+    bot.requiredForOrder = () => 0.33
+    bot.deferShortCreditsLevels = own.deferShortCreditsLevels
+    let margin = 0.1
+    bot.spendableForNotEnoughBalance = async () => margin
+    own.noteBalanceRefusal.call(bot, refused(BUYS[0], 'BUY'), true)
+    // The refused level left the ladder state, as `limitOrders` leaves it.
+    bot.grids = []
+
+    await bot.flushMarketClosed(later())
+    expect(sent, 'margin still short').to.have.length(0)
+    expect(heldKeys(bot)).to.have.length(1)
+
+    margin = 6.84
+    await bot.flushMarketClosed(later() + 24 * 3600_000)
+    expect(sent.map((g) => [g.side, g.price, g.qty])).to.deep.equal([
+      [OrderSideEnum.buy, BUYS[0], QTY],
+    ])
+    expect(heldKeys(bot), 'nothing left held').to.have.length(0)
+  })
+
   it('the price-band hold places its level through the same pass (§2, spec 250)', async () => {
     const { bot, sent } = buildBot()
     await bot.flushOutOfBand([refused(SELLS[0])], SYMBOL, 15.3)
