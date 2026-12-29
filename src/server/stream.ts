@@ -1,6 +1,10 @@
 import { Server } from 'socket.io'
 import { hasStringCredentials } from '../utils/streamCredentials'
 import { resolveSessionUser } from '../utils/sessionUser'
+import {
+  closeLiveConnections,
+  sessionsEndedEvent,
+} from '../utils/sessionsEnded'
 import { StatusEnum, BotType, liveupdate } from '../../types'
 import http from 'http'
 import logger from '../utils/logger'
@@ -209,6 +213,10 @@ class UserStreamService {
     try {
       const data = JSON.parse(msg)
       const userId = room.replace(liveupdate, '')
+      if (data?.event === sessionsEndedEvent) {
+        closeLiveConnections(this.server, userId)
+        return
+      }
       if (data?.socketId) {
         this.server.sockets.sockets
           .get(data.socketId)

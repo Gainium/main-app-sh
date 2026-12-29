@@ -209,6 +209,7 @@ import {
 import { createOrUpdateUser, findUser as _findUser } from './handlers/user'
 import { isSessionRow, keepSessions } from '../utils/sessionVersion'
 import { sessionRowPull } from '../utils/sessionTokenHash'
+import { publishSessionsEnded } from '../utils/sessionsEnded'
 import { resetUser } from '../utils/user'
 import {
   literalSearchPattern,
@@ -8442,6 +8443,7 @@ const resolvers = <
       if (saveDataRequest.status === StatusEnum.notok) {
         return saveDataRequest
       }
+      await publishSessionsEnded(`${user.data._id}`)
       return {
         status: StatusEnum.ok,
         reason: 'Session revoked',
@@ -8482,6 +8484,7 @@ const resolvers = <
       if (saveDataRequest.status === StatusEnum.notok) {
         return saveDataRequest
       }
+      await publishSessionsEnded(`${user.data._id}`)
       return {
         status: StatusEnum.ok,
         reason: 'Other sessions logged out',
@@ -10877,6 +10880,7 @@ const resolvers = <
       if (result.status === StatusEnum.notok) {
         return result
       }
+      await publishSessionsEnded(`${user.data._id}`)
       return {
         status: StatusEnum.ok,
         reason: null,

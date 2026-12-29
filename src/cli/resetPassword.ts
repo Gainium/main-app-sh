@@ -3,6 +3,7 @@ import { hashPassword } from '../utils/password'
 import { verifyPassword } from '../graphql/handlers/password'
 import { StatusEnum } from '../../types'
 import logger from '../utils/logger'
+import { publishSessionsEnded } from '../utils/sessionsEnded'
 
 /**
  * CLI utility to reset user password
@@ -53,7 +54,9 @@ async function resetPassword() {
       // caller session to preserve here, so everything goes.
       {
         $inc: { tokenVersion: 1 },
-        $set: { password: hashedPassword, tokens: [] },
+        // API keys are credentials of their own: they do not depend on the
+        // password, so they are removed with the sessions (spec 519).
+        $set: { password: hashedPassword, tokens: [], apiKeys: [] },
       },
     )
 
@@ -64,6 +67,17 @@ async function resetPassword() {
 
     logger.info(`✓ Password reset successfully for user "${email}"`)
     logger.info('  All existing sessions for this user have been signed out.')
+    logger.info(
+      '  All API keys of this user have been removed. Integrations that used them, including connected apps, stop until new keys are created.',
+    )
+    logger.info(
+      '  Webhook addresses were NOT changed and still work. If someone else may know them, open the webhook settings of each bot and choose "Replace UUID" ("Replace secret" on a signal bot), then update your alerts.',
+    )
+    if (!(await publishSessionsEnded(findUser.data.result._id.toString()))) {
+      logger.warn(
+        '  Dashboards that are already open may stay connected. Restart the stream service to close them.',
+      )
+    }
     process.exit(0)
   } catch (error) {
     logger.error('Error resetting password:', error)
