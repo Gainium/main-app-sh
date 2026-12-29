@@ -52,7 +52,7 @@
 
 ### Fixed
 
-- Four monitoring checks matched a fixed message prefix, and a
+- The opening words and balance figures of the "Not enough balance" bot event are now covered by a test, so their format stays stable
 
 ## [1.160.9] - 2026-12-28
 
