@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.160.29] - 2026-12-29
+
+### Fixed
+
+- First-time registration handles one request at a time and closes as soon as the first account exists
+- The location lookup during sign-in and registration gives up after 3 seconds
+
 ## [1.160.28] - 2026-12-29
 
 ### Fixed
