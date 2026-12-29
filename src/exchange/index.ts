@@ -108,6 +108,8 @@ export interface Exchange {
   changeLeverage(data: {
     symbol: string
     leverage: number
+    /** Set when the change is for one side of a hedge-mode contract only. */
+    onlySide?: PositionSide
   }): Promise<BaseReturn<number>>
 
   getHedge(_symbol?: string): Promise<BaseReturn<boolean>>
@@ -596,6 +598,7 @@ abstract class AbsctractExchange implements Exchange {
     symbol: string
     leverage: number
     side: PositionSide
+    onlySide?: PositionSide
   }): Promise<BaseReturn<number>>
   abstract getHedge(_symbol?: string): Promise<BaseReturn<boolean>>
 

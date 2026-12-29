@@ -1,5 +1,6 @@
 import {
   BaseReturn,
+  BotMarginTypeEnum,
   FuturesStrategyEnum,
   PositionSide,
   StatusEnum,
@@ -107,6 +108,24 @@ export const hedgeLegForSettings = (settings?: {
   }
   return null
 }
+
+/**
+ * The one side a bot's leverage change is for, or `null` when it is for the
+ * whole contract (spec 508).
+ *
+ * Only isolated margin in hedge mode has a leverage per side. The `inherit`
+ * margin type is not treated as isolated here, although `loadData` sends it to
+ * the venue as such.
+ */
+export const leverageLegForSettings = (
+  hedge: boolean,
+  settings?: Parameters<typeof hedgeLegForSettings>[0] & {
+    marginType?: BotMarginTypeEnum | string | null
+  },
+): ReturnType<typeof hedgeLegForSettings> =>
+  hedge && settings?.marginType === BotMarginTypeEnum.isolated
+    ? hedgeLegForSettings(settings)
+    : null
 
 /**
  * Serve a cached mode outright for this long. Sized to cover a mass restart:

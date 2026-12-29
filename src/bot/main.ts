@@ -216,6 +216,7 @@ import {
   HEDGE_REFUSAL_MAX_AGE_MS,
   hedgeLegForSettings,
   isPositionSideRefusal,
+  leverageLegForSettings,
   readHedgeMode,
 } from './hedgeModeGuard'
 
@@ -7576,6 +7577,9 @@ class MainBot<T extends IMainBot> {
                   symbol,
                   leverage,
                   side: leverageSide,
+                  onlySide:
+                    leverageLegForSettings(!!hedge?.data, this.data.settings) ??
+                    undefined,
                 })
                 if (leverageResult.status === StatusEnum.notok) {
                   applied = false

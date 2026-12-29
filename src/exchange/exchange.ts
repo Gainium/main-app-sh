@@ -1505,10 +1505,11 @@ class Exchange extends AbstractExchange {
       symbol: string
       leverage: number
       side: PositionSide
+      onlySide?: PositionSide
     },
     timeProfile = this.getEmptyTimeProfile('changeLeverage'),
   ): Promise<BaseReturn<number>> {
-    const { leverage, symbol } = data
+    const { leverage, symbol, onlySide } = data
     const result = await this.apiCall<number>(
       {
         endpoint: 'leverage',
@@ -1516,6 +1517,7 @@ class Exchange extends AbstractExchange {
         body: {
           leverage,
           symbol,
+          ...(onlySide ? { side: onlySide } : {}),
         },
         isPrivate: true,
       },
