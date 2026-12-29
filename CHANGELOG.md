@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.160.23] - 2026-12-29
+
+### Security
+
+- Updated the axios web-request library to 1.22.0.
+
 ## [1.160.22] - 2026-12-29
 
 ### Fixed
