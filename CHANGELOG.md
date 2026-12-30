@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.160.40] - 2026-12-30
+
+### Fixed
+
+- Spot grid: a grid that sells its coins and closes no longer counts the result of starting coins sold earlier twice in its total profit
+- Spot grid: the closing fee is taken off the total profit as well as its USD value
+
 ## [1.160.39] - 2026-12-30
 
 ### Fixed
