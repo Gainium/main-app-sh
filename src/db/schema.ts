@@ -1035,6 +1035,8 @@ const botSchema: Schema<BotSchema> = new Schema({
   },
   // Spec 430: grid trailing state (origin, counters, last moves).
   gridTrailing: { type: Schema.Types.Mixed, default: undefined },
+  // Spec 620: the live price the current ladder was placed from.
+  gridLiveAnchor: { type: Schema.Types.Mixed, default: undefined },
 })
 
 const orderSchema: Schema<OrderSchema> = new Schema({

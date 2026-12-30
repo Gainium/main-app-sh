@@ -106,6 +106,7 @@ import type {
   OrderAdditionalParams,
   BotParentProcessStatsEventDtoGrid,
   GridTrailingState,
+  GridLiveAnchor,
 } from '../../types'
 import utils from '../utils'
 import { IdMutex, IdMute } from '../utils/mutex'
@@ -113,6 +114,11 @@ import { botDb, transactionDb } from '../db/dbInit'
 import { DealStats } from './worker/statsService'
 import { botMonitor, CalculateGridLiveStatsParams } from './botMonitor'
 import { priceMovedSince } from './priceStreamGap'
+import {
+  gridLiveAnchorPoint,
+  gridRangeChanged,
+  ladderCrossesPrice,
+} from './gridLiveAnchor'
 import {
   type Balances,
   type CarriedInventory,
@@ -1269,40 +1275,13 @@ function createBotHelper<
             // Not a service restart — the user started or restarted this bot,
             // which is the manual escape hatch from order quarantine.
             await this.clearAllOrderQuarantine('bot started by user')
-            // A fill outside the current grid belongs to a range the user has
-            // since moved away from; anchoring on it would split the new grid
-            // around a stale price (e.g. every level a SELL, some below market).
-            const moved = this.restart ? this.trailingMoveAnchor() : null
-            const anchor =
-              !moved &&
-              this.restart &&
-              this.lastFilled &&
-              this.isPriceOnCurrentGrid(parseFloat(this.lastFilled.price))
-                ? this.lastFilled
-                : null
-            if (this.restart && this.lastFilled && !anchor && !moved) {
-              this.handleLog(
-                `Last filled price ${this.lastFilled.price} is outside the grid ${this.data.settings.lowPrice}-${this.data.settings.topPrice}, place orders from the latest price`,
-              )
-            }
-            this.limitOrders(
-              this.botId,
-              moved
-                ? moved.side
-                : anchor
-                  ? anchor.side === 'BUY'
-                    ? OrderSideEnum.buy
-                    : OrderSideEnum.sell
-                  : OrderSideEnum.buy,
-              moved
-                ? moved.price
-                : anchor
-                  ? parseFloat(anchor.price)
-                  : undefined,
-            ).then(async () => {
-              this.loadingComplete = true
-              await this.runAfterLoading()
-            })
+            const anchor = await this.userStartAnchor()
+            this.limitOrders(this.botId, anchor.side, anchor.price).then(
+              async () => {
+                this.loadingComplete = true
+                await this.runAfterLoading()
+              },
+            )
           }
         }
         if (this.data.settings.feeOrder && (this.data.feeBalance ?? 0) <= 0) {
@@ -1863,7 +1842,7 @@ function createBotHelper<
               }
             }
           }
-          const moved = this.trailingMoveAnchor()
+          const moved = this.ladderAnchorSinceFill()
           let lastPrice = moved?.price ?? _lastPrice
           if (!lastPrice) {
             lastPrice = await this.getLatestPrice(pair)
@@ -2230,8 +2209,9 @@ function createBotHelper<
     /**
      * The levels the grid wants now: `this.grids` together with the ladder
      * rebuilt, without changing `this.grids`, from the anchor a fill and a
-     * restart use (a trailing move newer than the last fill, else the last
-     * fill if it is on the grid, else the latest price on the BUY side).
+     * restart use (a trailing move or a live-price placement newer than the
+     * last fill, else the last fill if it is on the grid, else the latest price
+     * on the BUY side).
      * `limitOrders` drops every level it failed to place from `this.grids`,
      * so `this.grids` alone forgets exactly the levels a trading pause
      * refused. Spec 356 §4.1.
@@ -2242,7 +2222,7 @@ function createBotHelper<
         const fill = this.lastFilled
         const fillPrice = fill ? parseFloat(fill.origPrice || fill.price) : NaN
         const anchored = !!fill && this.isPriceOnCurrentGrid(fillPrice)
-        const moved = this.trailingMoveAnchor()
+        const moved = this.ladderAnchorSinceFill()
         const price = moved
           ? moved.price
           : anchored
@@ -4386,6 +4366,116 @@ function createBotHelper<
         !!this.data?.settings.futures,
         this.lastFilled?.updateTime,
       )
+    }
+
+    /**
+     * What placed the current ladder, while no fill is newer: the last trailing
+     * move, or the live price it was placed from (spec 620).
+     */
+    private ladderAnchorSinceFill() {
+      const d = this.data
+      const live =
+        d && !d.settings.futures
+          ? gridLiveAnchorPoint(
+              d.gridLiveAnchor,
+              d.settings,
+              Math.max(
+                this.lastFilled?.updateTime ?? 0,
+                this.currentGridTrailing()?.lastMoveAt ?? 0,
+              ),
+            )
+          : null
+      return live ?? this.trailingMoveAnchor()
+    }
+
+    /** Spec 620: the settings the ladder was last placed for, on a reload. */
+    private settingsBeforeEdit: object | null = null
+
+    /**
+     * Where a ladder the user started or edited is placed from. No price means
+     * the latest one, read by `limitOrders`.
+     */
+    private async userStartAnchor(): Promise<{
+      side: OrderSideEnum
+      price?: number
+    }> {
+      const d = this.data
+      const before = this.settingsBeforeEdit
+      this.settingsBeforeEdit = null
+      if (!d) {
+        return { side: OrderSideEnum.buy }
+      }
+      const { pair, lowPrice, topPrice, levels, futures } = d.settings
+      const rangeEdited =
+        !futures && !!before && gridRangeChanged(before, d.settings)
+      if (this.restart) {
+        const placed = rangeEdited
+          ? this.trailingMoveAnchor()
+          : this.ladderAnchorSinceFill()
+        if (placed) {
+          return placed
+        }
+      }
+      // A directional futures ladder is reduce-only on one side, so its split
+      // has to keep matching the position: it stays on the last fill.
+      const live = futures ? 0 : await this.getLatestPrice(pair)
+      if (this.restart && this.lastFilled) {
+        const price = parseFloat(this.lastFilled.price)
+        const side =
+          this.lastFilled.side === 'BUY'
+            ? OrderSideEnum.buy
+            : OrderSideEnum.sell
+        // A fill outside the current grid belongs to a range the user has
+        // since moved away from; anchoring on it would split the new grid
+        // around a stale price (e.g. every level a SELL, some below market).
+        // One still inside an edited range is as stale once the price has
+        // passed an order of the ladder it gives.
+        const onGrid = this.isPriceOnCurrentGrid(price)
+        const passed =
+          onGrid &&
+          rangeEdited &&
+          live > 0 &&
+          ladderCrossesPrice(
+            (await this.generateCurrentGrids(
+              price,
+              side,
+              false,
+              false,
+              true,
+            )) ?? [],
+            live,
+          )
+        if (onGrid && !passed) {
+          if (rangeEdited && d.gridLiveAnchor) {
+            await this.saveGridLiveAnchor(null)
+          }
+          return { side, price }
+        }
+        this.handleLog(
+          onGrid
+            ? `Range edited and the price ${live} has left the last fill ${price}, place orders from the latest price`
+            : `Last filled price ${this.lastFilled.price} is outside the grid ${lowPrice}-${topPrice}, place orders from the latest price`,
+        )
+      }
+      if (!(live > 0)) {
+        return { side: OrderSideEnum.buy }
+      }
+      await this.saveGridLiveAnchor({
+        price: live,
+        at: Date.now(),
+        low: +lowPrice,
+        top: +topPrice,
+        levels: +levels,
+      })
+      return { side: OrderSideEnum.buy, price: live }
+    }
+
+    private async saveGridLiveAnchor(gridLiveAnchor: GridLiveAnchor | null) {
+      if (!this.data) {
+        return
+      }
+      this.data.gridLiveAnchor = gridLiveAnchor
+      await this.updateData({ gridLiveAnchor })
     }
 
     protected override gridTrailingPin(): number {
@@ -8168,6 +8258,10 @@ function createBotHelper<
       }
       this.profitCurrencyChanged = !!profitCurrencyChanged
       this.armEditContinuity(keepBaseline && !profitCurrencyChanged)
+      // An edit whose reload never placed a ladder is still to be placed.
+      if (this.data?.haveStarted) {
+        this.settingsBeforeEdit ??= { ...this.data.settings }
+      }
       this.endMethod(_id)
       try {
         await this.start(true)

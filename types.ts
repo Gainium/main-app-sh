@@ -468,6 +468,15 @@ export interface BotSettings extends BaseSettings {
   trailingDownLimit?: number | null
 }
 
+/** Spec 620: a spot ladder placed from the live price, not from a fill. */
+export type GridLiveAnchor = {
+  price: number
+  at: number
+  low: number
+  top: number
+  levels: number
+}
+
 export type GridTrailingState = {
   originLow: number
   originTop: number
@@ -3418,6 +3427,8 @@ export interface BotSchema extends MainBot<BotSettings> {
   liveStats?: GridLiveStats
   /** Spec 430: grid trailing state. */
   gridTrailing?: GridTrailingState
+  /** Spec 620: the live price the current ladder was placed from. */
+  gridLiveAnchor?: GridLiveAnchor | null
 }
 
 export type GridCloseEntry = PositionInBot & { entry: number }
