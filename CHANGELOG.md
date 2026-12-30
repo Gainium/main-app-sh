@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.160.41] - 2026-12-30
+
+### Fixed
+
+- Spot grid: starting it again after a start that placed no orders, for example one refused for balance, places the new orders around the live price, so no order lands on the wrong side of the market
+- Grid: a start that names no funding choice uses the coins at hand and no longer repeats the choice of an earlier start
+
 ## [1.160.40] - 2026-12-30
 
 ### Fixed
