@@ -100,11 +100,14 @@ export const unaffordableShortRemainderMessage = (p: {
     p.need,
   )} ${p.quoteAsset}, ${
     // Spec `399`: a refusal for balance with no readable balance.
-    Number.isFinite(p.free)
-      ? `the account has ${fmt(Math.max(p.free, 0))} ${p.quoteAsset} free, ${fmt(
-          p.need - Math.max(p.free, 0),
-        )} ${p.quoteAsset} short`
-      : `and the exchange refused that buy for insufficient balance`
+    // Spec `524` §3.4: a balance that covers it is not a shortfall.
+    p.free >= p.need
+      ? `the account has ${fmt(p.free)} ${p.quoteAsset} free, but the buy-back order was refused`
+      : Number.isFinite(p.free)
+        ? `the account has ${fmt(Math.max(p.free, 0))} ${p.quoteAsset} free, ${fmt(
+            p.need - Math.max(p.free, 0),
+          )} ${p.quoteAsset} short`
+        : `and the exchange refused that buy for insufficient balance`
   }. By this deal's records those coins are still owed on the account; they are not in this deal's profit, and no bot manages them.`
 
 /**

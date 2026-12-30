@@ -6603,7 +6603,25 @@ function createDCABotHelper<
               const refusedForBalance =
                 !!refusal && this.isErrorNotEnoughBalance(refusal)
               shortStampCheck = { need, free }
-              if (
+              // Spec `524`: refused for balance, and the venue now shows
+              // enough. A refusal is definite, so nothing can be bought twice.
+              if (sweep && refusedForBalance && free >= need) {
+                const resent = await this.resendFundedBuyBack(
+                  dealId,
+                  preRemainder,
+                  findDeal,
+                  { need, free },
+                )
+                // Not sent again: the first refusal stands.
+                sweep = resent ?? sweep
+                if (typeof sweep.result === 'string') {
+                  this.handleLog(
+                    `Deal ${dealId}: ${unbought} ${findDeal.deal.symbol.baseAsset} of the short not bought back at close, still refused (${sweep.result}) with ${free} ${sweepEd.quoteAsset.name} free of ${need} needed`,
+                  )
+                  unsoldBase = sweep.qty
+                  unaffordableShort = { need, free }
+                }
+              } else if (
                 (Number.isFinite(free) && free < need) ||
                 (refusedForBalance && !Number.isFinite(free))
               ) {
@@ -8744,6 +8762,38 @@ function createDCABotHelper<
     ) {
       const price = await this.getLatestPrice(deal.symbol.symbol)
       return qty * (price > 0 ? price : deal.avgPrice)
+    }
+
+    /**
+     * Spec `524` §3.1. Send a short's refused closing buy-back once more: the
+     * venue's own balance now covers it. Returns what `sellRemainder` does.
+     */
+    protected async resendFundedBuyBack(
+      dealId: string,
+      qty: number,
+      findDeal: FullDeal<ExcludeDoc<Deal>>,
+      seen: { need: number; free: number },
+    ) {
+      this.handleLog(
+        `Deal ${dealId}: buy-back refused for balance, but ${seen.free} ${findDeal.deal.symbol.quoteAsset} is free of ${seen.need} needed, sending it once more`,
+      )
+      const retries = (this.fundedBuyBackRetries ??= new Set<string>())
+      retries.add(dealId)
+      try {
+        return await this.sellRemainder(
+          dealId,
+          qty,
+          findDeal.deal.avgPrice,
+          true,
+          findDeal,
+          undefined,
+          true,
+          false,
+          'send',
+        )
+      } finally {
+        retries.delete(dealId)
+      }
     }
 
     /**

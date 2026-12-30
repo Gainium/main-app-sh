@@ -2752,6 +2752,12 @@ class MainBot<T extends IMainBot> {
    */
   protected fundsWaitingLevels?: Map<string, Order>
   /**
+   * Deals whose refused closing buy-back (`D-SR`) is being sent once more,
+   * after a balance read straight from the venue covered it (spec 524 §3.2).
+   * That one send is not answered by the balance cooldown or the give-up gate.
+   */
+  protected fundedBuyBackRetries?: Set<string>
+  /**
    * The venue's own balance refusal of an order the in-call balance retry
    * (Bybit, KuCoin, Coinbase) is re-asking, by client id. The cooldown that
    * refusal armed usually answers the retry, and without this the venue's
@@ -6073,6 +6079,17 @@ class MainBot<T extends IMainBot> {
   // isNotionalReason. No behavior change — same body, wider visibility.
   protected isErrorNotEnoughBalance(errorString: string): boolean {
     return matchesNotEnoughBalance(errorString)
+  }
+
+  /** Is this the one re-send {@link fundedBuyBackRetries} allows? */
+  protected isFundedBuyBackRetry(
+    order: Pick<Order, 'dealId' | 'clientOrderId'>,
+  ): boolean {
+    return (
+      !!order.dealId &&
+      !!this.fundedBuyBackRetries?.has(order.dealId) &&
+      order.clientOrderId.includes('D-SR')
+    )
   }
 
   @IdMute(mutex, (botId: string) => `checkNotEnoughBalanceErrors${botId}`)
@@ -13037,6 +13054,7 @@ class MainBot<T extends IMainBot> {
           if (
             atRefusedSize &&
             !isFreshlySizedResend(order) &&
+            !this.isFundedBuyBackRetry(order) &&
             (this.data.notEnoughBalance.orders?.[notEnoughBalanceId] ?? 0) >=
               this.notEnoughBalanceThreshold
           ) {
@@ -13447,8 +13465,9 @@ class MainBot<T extends IMainBot> {
         // refusal class allows is not sent again (an opening order), or only
         // once every 6 h (a closing order), whichever path re-sent it.
         let givenUpShortCircuit = false
-        let refusalSpellSeen = false
-        if (!request && isGiveUpTracked(order)) {
+        // Spec 524 §3.2: this one goes to the venue; accepted, it ends any spell.
+        let refusalSpellSeen = this.isFundedBuyBackRetry(order)
+        if (!request && !refusalSpellSeen && isGiveUpTracked(order)) {
           const levelKey = marketClosedLevelKey(order)
           const heldKey = `heldGridSell:${levelKey}`
           let fundsAsked = false

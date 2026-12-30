@@ -339,3 +339,121 @@ describe('spec 595: an answer from the give-up gate is not a refusal by the exch
     expect(`${answer}`).to.equal(VENUE_REASON)
   })
 })
+
+describe('spec 524 §3.2: the one funded re-send of a short buy-back reaches the exchange', () => {
+  const DEAL = '69e8e9b0e7ceef4e317f4f81'
+  const HELD = `Not sent: the exchange has refused this order since 2026-12-01T11:00:00.000Z. ${VENUE_REASON}`
+  const makeBuyBack = (id: string) => ({
+    ...makeOrder(id, '82077'),
+    side: 'BUY',
+    type: 'MARKET',
+    typeOrder: 'dealTP',
+    reduceOnly: true,
+  })
+  const originalClear = RefusalGiveUp.clear
+  let cleared = 0
+
+  /** The balance cooldown and/or the give-up gate hold every order. */
+  const makeHeldBot = (
+    accepts: boolean,
+    held: { cooldown?: boolean; gate?: boolean } = {
+      cooldown: true,
+      gate: true,
+    },
+  ) => {
+    const bot = makeBot({ tripped: !!held.cooldown })
+    cooldownAfterVenue(bot, true)
+    RefusalGiveUp.decide = (async () =>
+      held.gate
+        ? { send: false, spell: {}, reason: HELD, exists: true }
+        : { send: true, spell: null }) as any
+    bot.stampReferencePrice = async () => undefined
+    bot.stampPlacementTime = () => undefined
+    cleared = 0
+    RefusalGiveUp.clear = (async () => {
+      cleared++
+    }) as any
+    bot.updateNotEnoughBalanceErrors = () => undefined
+    bot.updateData = () => undefined
+    if (accepts) {
+      bot.exchange.openOrder = async (req: any) => {
+        bot.venueCalls.push(req)
+        return {
+          status: StatusEnum.ok,
+          reason: null,
+          data: {
+            ...makeBuyBack('D-SR-1'),
+            status: 'FILLED',
+            orderId: 'venue-1',
+            executedQty: '0.000479',
+            cummulativeQuoteQty: '1',
+            fills: [],
+          },
+        }
+      }
+    }
+    return bot
+  }
+
+  afterEach(() => {
+    RetryBackoff.prototype.check = originalCheck
+    RetryBackoff.prototype.record = originalRecord
+    RefusalGiveUp.decide = originalDecide
+    RefusalGiveUp.clear = originalClear
+  })
+
+  it('without the mark each guard still answers it', async () => {
+    const cooled = makeHeldBot(true, { cooldown: true })
+    expect(
+      await cooled.sendOrderToExchange(makeBuyBack('D-SR-1'), true),
+    ).to.equal('Not enough balance')
+    expect(cooled.venueCalls).to.have.length(0)
+
+    const gated = makeHeldBot(true, { gate: true })
+    expect(
+      await gated.sendOrderToExchange(makeBuyBack('D-SR-1'), true),
+    ).to.equal(HELD)
+    expect(gated.venueCalls).to.have.length(0)
+  })
+
+  it('with the mark each guard lets it through', async () => {
+    for (const held of [{ cooldown: true }, { gate: true }]) {
+      const bot = makeHeldBot(true, held)
+      bot.fundedBuyBackRetries = new Set([DEAL])
+      await bot.sendOrderToExchange(makeBuyBack('D-SR-1'), true)
+      expect(bot.venueCalls, JSON.stringify(held)).to.have.length(1)
+    }
+  })
+
+  it('with the mark it is sent, and its acceptance ends the refusal spell', async () => {
+    const bot = makeHeldBot(true)
+    bot.fundedBuyBackRetries = new Set([DEAL])
+    const answer = await bot.sendOrderToExchange(makeBuyBack('D-SR-1'), true)
+    expect(bot.venueCalls).to.have.length(1)
+    expect(answer?.status).to.equal('FILLED')
+    expect(cleared).to.equal(1)
+  })
+
+  it("refused again, the exchange's own reason comes back and is counted", async () => {
+    const bot = makeHeldBot(false)
+    bot.fundedBuyBackRetries = new Set([DEAL])
+    const answer = await bot.sendOrderToExchange(makeBuyBack('D-SR-1'), true)
+    expect(bot.venueCalls.length).to.be.greaterThan(0)
+    expect(`${answer}`).to.equal(VENUE_REASON)
+    expect(cleared).to.equal(0)
+    expect(bot.counted).to.deep.equal([{ id: 'D-SR-1', reason: VENUE_REASON }])
+  })
+
+  it('the mark frees nothing else: another order of the deal, or another deal', async () => {
+    const bot = makeHeldBot(true)
+    bot.fundedBuyBackRetries = new Set([DEAL])
+    for (const order of [
+      makeBuyBack('D-TP-1'),
+      { ...makeBuyBack('D-SR-2'), dealId: '69e8e9b0e7ceef4e317f4f82' },
+    ]) {
+      const answer = await bot.sendOrderToExchange(order, true)
+      expect(answer, order.clientOrderId).to.equal('Not enough balance')
+    }
+    expect(bot.venueCalls).to.have.length(0)
+  })
+})

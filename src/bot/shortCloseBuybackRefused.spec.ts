@@ -27,6 +27,9 @@ const DEAL_ID = 'aaaaaaaaaaaaaaaaaaaa0369'
 const BOT_ID = 'bbbbbbbbbbbbbbbbbbbb0369'
 const TAKER = 0.001
 const REFUSAL = 'Account has insufficient balance for requested action.'
+/** The give-up gate's own answer, quoting the venue's reason. */
+const HELD = `Not sent: the exchange has refused this order since 2026-12-01T11:00:00.000Z. ${REFUSAL}`
+const OTHER_REFUSAL = 'Market is closed.'
 
 type Row = Record<string, any>
 
@@ -84,11 +87,15 @@ const loadHelper = function (this: Mocha.Context) {
   )
 }
 
-type Answer = 'refused' | 'nothing' | 'filled'
+type Answer = 'refused' | 'held' | 'other' | 'nothing' | 'filled'
 
 const makeShortBot = (
   opts: {
     answer: Answer
+    /** What the second send answers; `answer` again when left out (spec 524). */
+    second?: Answer
+    /** Class flags of the bot, over the spot DCA short's. */
+    flags?: Row
     /** `'unreadable'`: the balance read returns nothing (spec 399). */
     free?: number | 'unreadable'
     /** The latest price; 0 is what a failed price read returns. */
@@ -128,6 +135,8 @@ const makeShortBot = (
   const saved: Row[] = []
   const warnings: string[] = []
   const logs: string[] = []
+  /** Per send: was it marked as the one funded retry (spec 524 §3.2)? */
+  const retryFlagged: boolean[] = []
   class TestBot extends Helper {
     public math = new MathHelper()
     public pendingClose = new Set<string>()
@@ -226,8 +235,13 @@ const makeShortBot = (
     }
     async sendGridToExchange(grid: any, additional: any) {
       sent.push({ ...grid, orderType: additional.type })
-      if (opts.answer === 'refused') return REFUSAL
-      if (opts.answer === 'nothing') return undefined
+      retryFlagged.push(!!bot.fundedBuyBackRetries?.has(DEAL_ID))
+      const answer =
+        sent.length > 1 ? (opts.second ?? opts.answer) : opts.answer
+      if (answer === 'refused') return REFUSAL
+      if (answer === 'held') return HELD
+      if (answer === 'other') return OTHER_REFUSAL
+      if (answer === 'nothing') return undefined
       return {
         ...grid,
         clientOrderId: grid.newClientOrderId,
@@ -241,7 +255,7 @@ const makeShortBot = (
     }
     async handleOrderErrors() {}
     isErrorNotEnoughBalance(reason: string) {
-      return reason === REFUSAL
+      return reason.includes(REFUSAL)
     }
     closeDealById() {}
     closeRemainderByLimit() {}
@@ -278,7 +292,8 @@ const makeShortBot = (
     endMethod() {}
   }
   const bot = new (TestBot as any)()
-  return { bot, deal, sent, sets, saved, warnings, logs }
+  Object.assign(bot, opts.flags)
+  return { bot, deal, sent, sets, saved, warnings, logs, retryFlagged }
 }
 
 const flagged = (sets: Row[]) => sets.some((s) => s.sellRemainder === true)
@@ -342,18 +357,6 @@ describe('spot SHORT close whose buy-back the account cannot pay for (spec 369)'
     expect(stamped(saved, sets)).to.deep.equal([])
     expect(warnings).to.deep.equal([])
     expect(flagged(sets)).to.equal(true)
-  })
-
-  it('§4.4 a refused sweep the balance could pay for: no stamp, still not marked bought', async () => {
-    const { bot, deal, sets, saved, warnings } = makeShortBot({
-      answer: 'refused',
-      free: 100,
-    })
-    await bot.closeDeal(BOT_ID, DEAL_ID, { ...TP })
-    expect(deal.status).to.equal('closed')
-    expect(stamped(saved, sets)).to.deep.equal([])
-    expect(warnings).to.deep.equal([])
-    expect(flagged(sets)).to.equal(false)
   })
 })
 
@@ -600,13 +603,19 @@ describe('unstamped spot SHORT close names its branch in the log (spec 442)', ()
     expect(lines[0]).to.contain('100 USDT free of')
   })
 
-  it('§4.1 a refused buy-back the balance could pay for names the refusal', async () => {
-    const { bot, logs, warnings } = makeShortBot({ answer: 'refused', free: 100 })
+  // Spec 524: a balance refusal with the money there is now sent again and
+  // stamped; a refusal for any other reason still only logs.
+  it('§4.1 a buy-back refused for another reason names the refusal', async () => {
+    const { bot, sent, logs, warnings } = makeShortBot({
+      answer: 'other',
+      free: 100,
+    })
     await bot.closeDeal(BOT_ID, DEAL_ID, { ...TP })
+    expect(sent, 'spec 524 §3.3: not sent again').to.have.length(1)
     expect(warnings).to.deep.equal([])
     const lines = unstamped(logs)
     expect(lines).to.have.length(1)
-    expect(lines[0]).to.contain(`buy-back refused (${REFUSAL})`)
+    expect(lines[0]).to.contain(`buy-back refused (${OTHER_REFUSAL})`)
   })
 
   it('§4.1 an unreadable balance with an unanswered buy-back says so', async () => {
@@ -641,5 +650,110 @@ describe('unstamped spot SHORT close names its branch in the log (spec 442)', ()
       ),
     ).to.equal(true)
     expect(unstamped(logs)[0]).to.contain('buy-back not sent')
+  })
+})
+
+/**
+ * Spec 524: the buy-back was refused for balance, and the balance read straight
+ * after covers it. It is sent once more; still refused, the user is told.
+ */
+describe('refused short buy-back the balance covers is sent once more (spec 524)', () => {
+  before(loadHelper)
+  const BOUGHT = 9506 - 3930 + 1389 + SWEPT
+
+  it('§3.1 refused, then filled: booked once, nothing stamped', async () => {
+    const t = makeShortBot({ answer: 'refused', second: 'filled', free: 100 })
+    await t.bot.closeDeal(BOT_ID, DEAL_ID, { ...TP })
+    expect(t.deal.status).to.equal('closed')
+    expect(t.sent.map((g) => [g.side, g.qty])).to.deep.equal([
+      ['BUY', SWEPT],
+      ['BUY', SWEPT],
+    ])
+    expect(t.deal.currentBalances.base).to.equal(BOUGHT)
+    expect(stamped(t.saved, t.sets)).to.deep.equal([])
+    expect(t.warnings).to.deep.equal([])
+    expect(flagged(t.sets)).to.equal(true)
+  })
+
+  it('§3.1 books the retry exactly as a buy-back that filled the first time', async () => {
+    const once = makeShortBot({ answer: 'filled', free: 100 })
+    await once.bot.closeDeal(BOT_ID, DEAL_ID, { ...TP })
+    const twice = makeShortBot({
+      answer: 'refused',
+      second: 'filled',
+      free: 100,
+    })
+    await twice.bot.closeDeal(BOT_ID, DEAL_ID, { ...TP })
+    for (const key of ['profit', 'currentBalances', 'commission', 'levels']) {
+      expect(twice.deal[key], key).to.deep.equal(once.deal[key])
+    }
+  })
+
+  it('§3.4 refused twice: two sends, stamped, and no shortfall is claimed', async () => {
+    const t = makeShortBot({ answer: 'refused', free: 100 })
+    await t.bot.closeDeal(BOT_ID, DEAL_ID, { ...TP })
+    expect(t.deal.status).to.equal('closed')
+    expect(t.sent).to.have.length(2)
+    expect(stamped(t.saved, t.sets)).to.deep.equal([SWEPT])
+    expect(t.warnings).to.have.length(1)
+    expect(t.warnings[0]).to.contain(`${SWEPT} ALT not bought back`)
+    expect(t.warnings[0]).to.contain(
+      'the account has 100 USDT free, but the buy-back order was refused',
+    )
+    expect(t.warnings[0]).to.not.contain('USDT short')
+    expect(flagged(t.sets)).to.equal(false)
+  })
+
+  it('§3.2 held by the give-up gate: only the second send is marked to pass it', async () => {
+    const t = makeShortBot({ answer: 'held', second: 'filled', free: 100 })
+    await t.bot.closeDeal(BOT_ID, DEAL_ID, { ...TP })
+    expect(t.retryFlagged).to.deep.equal([false, true])
+    expect(t.bot.fundedBuyBackRetries.size, 'the mark is gone').to.equal(0)
+    expect(t.deal.currentBalances.base).to.equal(BOUGHT)
+    expect(stamped(t.saved, t.sets)).to.deep.equal([])
+  })
+
+  it('§3.3 an unanswered buy-back is never sent again', async () => {
+    const t = makeShortBot({ answer: 'nothing', second: 'filled', free: 100 })
+    await t.bot.closeDeal(BOT_ID, DEAL_ID, { ...TP })
+    expect(t.sent).to.have.length(1)
+    expect(t.deal.currentBalances.base).to.equal(9506 - 3930 + 1389)
+  })
+
+  it('§3.3 an unanswered retry is not sent a third time, and not stamped', async () => {
+    const t = makeShortBot({ answer: 'refused', second: 'nothing', free: 100 })
+    await t.bot.closeDeal(BOT_ID, DEAL_ID, { ...TP })
+    expect(t.deal.status).to.equal('closed')
+    expect(t.sent).to.have.length(2)
+    expect(stamped(t.saved, t.sets)).to.deep.equal([])
+    expect(t.logs.some((l) => l.includes('buy-back unanswered'))).to.equal(true)
+  })
+
+  it('§3.3 a balance that does not cover it, or cannot be read: no retry', async () => {
+    for (const free of [undefined, 'unreadable'] as const) {
+      const t = makeShortBot({ answer: 'refused', second: 'filled', free })
+      await t.bot.closeDeal(BOT_ID, DEAL_ID, { ...TP })
+      expect(t.sent, `${free}`).to.have.length(1)
+      expect(stamped(t.saved, t.sets), `${free}`).to.deep.equal([SWEPT])
+    }
+  })
+
+  it('§3.5 futures, combo and profit-in-base shorts are never retried', async () => {
+    const cases: [string, Row][] = [
+      ['futures', { flags: { futures: true } }],
+      ['combo', { flags: { combo: true } }],
+      ['profit in base', { profitBase: true }],
+    ]
+    for (const [name, over] of cases) {
+      const t = makeShortBot({
+        answer: 'refused',
+        second: 'filled',
+        free: 100,
+        ...over,
+      })
+      await t.bot.closeDeal(BOT_ID, DEAL_ID, { ...TP })
+      expect(t.sent.length, name).to.be.lessThan(2)
+      expect(t.retryFlagged.includes(true), name).to.equal(false)
+    }
   })
 })

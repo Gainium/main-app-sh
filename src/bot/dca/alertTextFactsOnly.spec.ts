@@ -32,6 +32,14 @@ describe('spec 386 bot alerts state recorded facts, not causes', () => {
     expect(t).to.contain('0.0017 USDT free')
   })
 
+  it('spec 524 §3.4 a balance that covers the buy-back is not called short', () => {
+    const t = unaffordableShortRemainderMessage({ ...short, free: 12.5 })
+    expect(t).to.contain(
+      'the account has 12.5 USDT free, but the buy-back order was refused.',
+    )
+    expect(t).to.not.contain('USDT short')
+  })
+
   it('§1.1 both short remainder texts say the coins are owed by our records', () => {
     for (const t of [
       unaffordableShortRemainderMessage(short),
