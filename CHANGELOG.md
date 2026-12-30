@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.160.31] - 2026-12-30
+
+### Fixed
+
+- A deal closed with a leftover sweep always keeps the sweep in its stored profit and balances. The close's own save could land last and put back the values from before the sweep.
+
 ## [1.160.30] - 2026-12-29
 
 ### Fixed
