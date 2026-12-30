@@ -979,6 +979,7 @@ const botSchema: Schema<BotSchema> = new Schema({
   lastBalanceChange: Number,
   realInitialBalances: asset,
   baselineScale: Number,
+  baselineAt: Number,
   carriedInventory: {
     type: { qty: Number, price: Number, at: Number },
     default: undefined,

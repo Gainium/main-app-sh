@@ -3397,6 +3397,11 @@ export interface BotSchema extends MainBot<BotSettings> {
    */
   baselineScale?: number
   /**
+   * Spec 624 §4.3: when the P&L baseline (initial balances and price) was last
+   * set anew. A spot close counts booked results from here.
+   */
+  baselineAt?: number
+  /**
    * Spec 421 §2.2: inventory a spot grid carried into edited levels and its
    * average entry price; unpaired exits are booked against it.
    */

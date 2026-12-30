@@ -130,11 +130,20 @@ import {
   geometryChanged,
   isEntrySide,
   scaleBalances,
+  valueOf,
 } from './gridEditContinuity'
+import {
+  bookedSince,
+  legacyBaselineAt,
+  positionRowsFilter,
+  type LedgerRow,
+} from './gridCloseRemainder'
 import {
   addGridProfitCorrection,
   invalidGridProfitCorrection,
+  isPositionOnly,
   type GridCorrectionFill,
+  type GridPositionOnly,
   type ProfitCorrectionDelta,
 } from './profitCorrection'
 import { balanceForSymbol, walletNote } from './walletBalance'
@@ -5593,6 +5602,84 @@ function createBotHelper<
       await this.profitAfterPositionClosed(order, executed)
       await this.calculatePosition(order)
     }
+    /**
+     * Spec 624 — what a spot stop-and-sell close still has to book: the result
+     * since the baseline, less the position result already booked since then
+     * (starting coins sold on the way, an earlier close).
+     */
+    private async spotCloseRemainder(
+      currentBalances: Balances,
+      price: number,
+    ): Promise<number> {
+      const data = this.data
+      if (!data) {
+        return 0
+      }
+      const profitBase = this.profitBase
+      const result =
+        valueOf(currentBalances, price, profitBase) -
+        valueOf(data.initialBalances, data.initialPrice, profitBase)
+      try {
+        const since = data.baselineAt
+        const rows = await this.transactionDb.readData(
+          {
+            botId: this.botId,
+            ...(since ? { updateTime: { $gt: since } } : {}),
+            ...positionRowsFilter(),
+          },
+          {},
+          {},
+          true,
+        )
+        if (rows.status === StatusEnum.notok) {
+          throw new Error(rows.reason)
+        }
+        const { result: booked } = rows.data
+        return (
+          result -
+          bookedSince(
+            booked,
+            since ?? (await this.findBaselineAt(booked)),
+            profitBase,
+          )
+        )
+      } catch (e) {
+        this.handleWarn(
+          `Close: booked rows not read (${
+            (e as Error)?.message ?? e
+          }), using the bot's own profit to book the rest`,
+        )
+        const { total, freeTotal } = data.profit
+        return result - (total - (freeTotal ?? total))
+      }
+    }
+    /** Spec 624 §4.4 — for a bot last started before `baselineAt` existed. */
+    private async findBaselineAt(rows: LedgerRow[]): Promise<number> {
+      if (!rows.length) {
+        return 0
+      }
+      const swaps = await this.ordersDb.readData(
+        {
+          botId: this.botId,
+          typeOrder: TypeOrderEnum.swap,
+          status: 'FILLED',
+        },
+        { updateTime: 1 },
+        {},
+        true,
+      )
+      if (swaps.status === StatusEnum.notok) {
+        throw new Error(swaps.reason)
+      }
+      return legacyBaselineAt({
+        rows,
+        swapTimes: swaps.data.result.map((o) => o.updateTime),
+        isShort: this.isShort,
+        initialPriceStart: this.data?.initialPriceStart,
+        baselineScale: this.data?.baselineScale,
+        carriedInventory: this.data?.carriedInventory,
+      })
+    }
     private async processFilledStop(order: Order) {
       // Spec 189: every path that books the closing fill latches the close.
       this.stopFilled = true
@@ -5636,15 +5723,7 @@ function createBotHelper<
             : +(
                 order.cummulativeQuoteQty ?? +order.price * +order.executedQty
               ) * (_fee?.maker ?? 0)
-          const profit = this.profitBase
-            ? currentBalances.base +
-              currentBalances.quote / price -
-              (this.data.initialBalances.base +
-                this.data.initialBalances.quote / this.data.initialPrice)
-            : currentBalances.base * price +
-              currentBalances.quote -
-              (this.data.initialBalances.base * this.data.initialPrice +
-                this.data.initialBalances.quote)
+          const profit = await this.spotCloseRemainder(currentBalances, price)
           const profitUsd =
             (profit - fee) * (await this.getUsdRate(this.data.symbol.symbol))
           const fiatPart = {
@@ -5729,7 +5808,7 @@ function createBotHelper<
             // on a refused replay would book the close twice (spec 073).
             this.data.profit = {
               ...this.data.profit,
-              total: this.data.profit.total + profit,
+              total: this.data.profit.total + profit - fee,
               totalUsd: this.data.profit.totalUsd + profitUsd,
             }
           }
@@ -6761,6 +6840,8 @@ function createBotHelper<
       this.editContinuity = null
       const stored = data.baselineScale ?? 1
       let scale = resetScale || (!onlyBalances && !pending) ? 1 : stored
+      // Spec 624 §4.3: a start that does not continue the old baseline.
+      let rebased = !onlyBalances
       // A user-typed initial price is a re-base: it wins over any edit.
       if (
         !resetScale &&
@@ -6786,6 +6867,7 @@ function createBotHelper<
           target,
           pending.profitBase,
         )
+        rebased = !k
         if (k) {
           scale = k
           this.handleLog(
@@ -6804,6 +6886,10 @@ function createBotHelper<
       if (scale !== stored) {
         data.baselineScale = scale
         this.updateData({ baselineScale: scale })
+      }
+      if (rebased) {
+        data.baselineAt = Date.now()
+        this.updateData({ baselineAt: data.baselineAt })
       }
       return scale === 1 ? geometry : scaleBalances(geometry, scale)
     }
@@ -7809,15 +7895,10 @@ function createBotHelper<
                     resultOrder.cummulativeQuoteQty ??
                     +resultOrder.price * +resultOrder.executedQty
                   ) * (_fee?.maker ?? 0)
-              const profit = this.profitBase
-                ? currentBalances.base +
-                  currentBalances.quote / price -
-                  (this.data.initialBalances.base +
-                    this.data.initialBalances.quote / this.data.initialPrice)
-                : currentBalances.base * price +
-                  currentBalances.quote -
-                  (this.data.initialBalances.base * this.data.initialPrice +
-                    this.data.initialBalances.quote)
+              const profit = await this.spotCloseRemainder(
+                currentBalances,
+                price,
+              )
               const profitUsd =
                 (profit - fee) *
                 (await this.getUsdRate(this.data.symbol.symbol))
@@ -7914,7 +7995,7 @@ function createBotHelper<
                 // `processFilledStop` (spec 073).
                 this.data.profit = {
                   ...this.data.profit,
-                  total: this.data.profit.total + profit,
+                  total: this.data.profit.total + profit - fee,
                   totalUsd: this.data.profit.totalUsd + profitUsd,
                 }
               }
@@ -8307,7 +8388,9 @@ function createBotHelper<
      * copy and persists it with the id in `profitCorrections`, so a repeat of
      * the same id is a no-op.
      *
-     * `fill`, when given, is a fill the bot never booked. Its counters move
+     * `cause` is `{ positionOnly: true }` for a position result (spec 624
+     * §5.3): the free totals stay. Otherwise, when given, it is
+     * a fill the bot never booked. Its counters move
      * the way a booking moves them (`transactionsCount`, the futures position
      * through `calculatePosition` and its once-per-fill guard, `feePaid` on a
      * `feeByAsset` bot, the hourly account profit). It places, cancels and
@@ -8319,11 +8402,11 @@ function createBotHelper<
       delta: ProfitCorrectionDelta,
       reason: string,
       correctionId: string,
-      fill?: GridCorrectionFill,
+      cause?: GridCorrectionFill | GridPositionOnly,
     ): Promise<string> {
       let added = false
       try {
-        const invalid = invalidGridProfitCorrection(delta, correctionId, fill)
+        const invalid = invalidGridProfitCorrection(delta, correctionId, cause)
         if (invalid) {
           return `refused: ${invalid}`
         }
@@ -8339,9 +8422,15 @@ function createBotHelper<
           this.handleLog(`Profit correction ${correctionId} already applied`)
           return 'duplicate'
         }
+        const positionOnly = isPositionOnly(cause)
+        const fill = positionOnly ? undefined : cause
         const before = this.data.profit
         const profitCorrections = [...applied, correctionId]
-        this.data.profit = addGridProfitCorrection(this.data.profit, delta)
+        this.data.profit = addGridProfitCorrection(
+          this.data.profit,
+          delta,
+          positionOnly,
+        )
         this.data.profitCorrections = profitCorrections
         const update: Partial<ClearBotSchema> = {
           profit: { ...this.data.profit },

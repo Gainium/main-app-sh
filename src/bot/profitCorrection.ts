@@ -94,6 +94,20 @@ export type GridCorrectionFill = {
 }
 
 /**
+ * Marks a GRID correction that is a position result, not a grid step (core
+ * spec 624 §5.3): it moves `total` / `totalUsd` and leaves the free totals
+ * alone. Sent in the `fill` argument on purpose. A worker that predates it
+ * refuses it as a malformed fill, where an ignored extra argument would have
+ * moved the free totals.
+ */
+export type GridPositionOnly = { positionOnly: true }
+
+export const isPositionOnly = (v: unknown): v is GridPositionOnly =>
+  !!v &&
+  typeof v === 'object' &&
+  (v as Partial<GridPositionOnly>).positionOnly === true
+
+/**
  * Why a GRID correction cannot be applied, or null when it can. A grid bot
  * writes `pureBase`/`pureQuote` as 0 on every booking, so a non-zero delta
  * there would be wiped by the next one; it is refused instead.
@@ -111,7 +125,7 @@ export const invalidGridProfitCorrection = (
   if (d.pureBase !== 0 || d.pureQuote !== 0) {
     return 'a grid bot keeps no pureBase/pureQuote; both must be 0'
   }
-  if (fill === undefined) {
+  if (fill === undefined || isPositionOnly(fill)) {
     return null
   }
   const f = fill as Partial<GridCorrectionFill>
@@ -142,18 +156,25 @@ export const invalidGridProfitCorrection = (
 /**
  * The grid bot profit with `delta` added. A grid booking moves `freeTotal` /
  * `freeTotalUsd` by the same amount as `total` / `totalUsd` whenever it has no
- * separate free match (every futures booking), so the correction does too.
+ * separate free match (every futures booking), so the correction does too,
+ * unless it is a position result only.
  */
 export const addGridProfitCorrection = <
   P extends BotProfit & { freeTotal?: number; freeTotalUsd?: number },
 >(
   profit: P,
   delta: ProfitCorrectionDelta,
+  positionOnly = false,
 ): P => ({
   ...profit,
   total: (profit.total ?? 0) + delta.total,
   totalUsd: (profit.totalUsd ?? 0) + delta.totalUsd,
-  // `||`, as `createTransaction` falls back: a 0 freeTotal reads total.
-  freeTotal: (profit.freeTotal || profit.total || 0) + delta.total,
-  freeTotalUsd: (profit.freeTotalUsd || profit.totalUsd || 0) + delta.totalUsd,
+  ...(positionOnly
+    ? {}
+    : {
+        // `||`, as `createTransaction` falls back: a 0 freeTotal reads total.
+        freeTotal: (profit.freeTotal || profit.total || 0) + delta.total,
+        freeTotalUsd:
+          (profit.freeTotalUsd || profit.totalUsd || 0) + delta.totalUsd,
+      }),
 })

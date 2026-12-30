@@ -321,6 +321,34 @@ describe('core spec 284 — grid profit correction', function () {
     })
   })
 
+  describe('spec 624 §5.3 a position result leaves the free totals alone', () => {
+    const POSITION = { positionOnly: true }
+    it('moves total and totalUsd only, and no counter', async () => {
+      const bot = makeBot()
+      const count = { ...bot.data.transactionsCount }
+      expect(
+        await bot.applyProfitCorrection(DELTA, 'test', 'c1', POSITION),
+      ).to.equal('applied')
+      expect(bot.data.profit.total).to.be.closeTo(-21.6 + DELTA_TOTAL, 1e-12)
+      expect(bot.data.profit.totalUsd).to.be.closeTo(-21.9 + DELTA_TOTAL, 1e-12)
+      expect(bot.data.profit.freeTotal).to.equal(-17.8)
+      expect(bot.data.profit.freeTotalUsd).to.equal(-18.1)
+      expect(bot.data.transactionsCount).to.deep.equal(count)
+      expect(bot.data.position.qty).to.equal(0.226)
+      expect(bot.calls.profitRows).to.deep.equal([])
+      expect(bot.data.profitCorrections).to.deep.equal(['c1'])
+      expect(
+        await bot.applyProfitCorrection(DELTA, 'test', 'c1', POSITION),
+      ).to.equal('duplicate')
+    })
+    it('is not read as a fill without the marker, so an older worker refuses it', () => {
+      expect(
+        invalidGridProfitCorrection(DELTA, 'c', { positionOnly: false }),
+      ).to.match(/fill.clientOrderId/)
+      expect(invalidGridProfitCorrection(DELTA, 'c', POSITION)).to.equal(null)
+    })
+  })
+
   describe('§3 loadOrders with a row repaired to FILLED in the database', () => {
     const order = (o: Record<string, unknown>): Record<string, any> => ({
       symbol: PAIR,
