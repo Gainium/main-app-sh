@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.160.44] - 2026-12-30
+
+### Fixed
+
+- Spot grid: closing a grid takes off the position results stored as booked since its starting balances, so the closing result matches the Unrealized figure
+
 ## [1.160.43] - 2026-12-30
 
 ### Fixed
