@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.160.36] - 2026-12-30
+
+### Fixed
+
+- An entry order that fills just as its deal is cancelled or its bot is stopped is now closed even when the exchange reports the fill late
+
 ## [1.160.35] - 2026-12-30
 
 ### Fixed
