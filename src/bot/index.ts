@@ -6520,6 +6520,15 @@ class Bot<T extends UserSchema = UserSchema> {
                   $set: {
                     'profit.total': profit,
                     'profit.freeTotal': freeProfit,
+                    ...(typeof oldSettings.bookedSinceBaseline === 'number'
+                      ? {
+                          bookedSinceBaseline:
+                            oldSettings.bookedSinceBaseline *
+                            (settings.profitCurrency === 'base'
+                              ? 1 / price.data
+                              : price.data),
+                        }
+                      : {}),
                   },
                 },
               )

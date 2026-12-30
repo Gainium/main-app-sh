@@ -3662,6 +3662,7 @@ export const BotSchema = /* GraphQL */ `
     workingTimeTotal: Float
     position: BotPosition
     closeEntry: BotCloseEntry
+    bookedSinceBaseline: Float
     exchangeUnassigned: Boolean
     vars: botVars
     stats: profitLossStats

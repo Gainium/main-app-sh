@@ -1,5 +1,6 @@
 import type { ClearBotSchema } from '../../types'
 import { StrategyEnum } from '../../types'
+import { profitOutsideBalances } from './gridCloseRemainder'
 
 /** Below this share of the final value the held side is only dust. */
 const DUST_SHARE = 0.005
@@ -18,6 +19,7 @@ export type ClosedSpotGrid = Pick<
   | 'profit'
   | 'lastPrice'
   | 'lastUsdRate'
+  | 'bookedSinceBaseline'
 > & {
   settings: Pick<ClearBotSchema['settings'], 'profitCurrency' | 'strategy'>
 }
@@ -26,8 +28,9 @@ export type ClosedSpotGrid = Pick<
  * What a finished spot grid ended with, at its last price (spec 517 §4.2).
  *
  * Closing by selling moves the proceeds into `currentBalances` and books the
- * result into `profit.total`. Only grid profit (`freeTotal`) sits outside the
- * balances, so adding `total` would count the closing result twice.
+ * result into `profit.total`. Only grid profit (`freeTotal`) and the results of
+ * earlier runs (spec 625) sit outside the balances, so adding `total` would count
+ * the closing result twice.
  *
  * The dashboard shows closed grids by the same rule (`closedGridValue`). Keep the
  * two in step, or lists sort by other figures than they show.
@@ -55,8 +58,13 @@ export const closedSpotGridValue = (
       : undefined
 
   const total = bot.profit?.total ?? 0
-  let free = bot.profit?.freeTotal || total
-  if (!bot.profit?.freeTotal && nothingHeld && initialQuote !== undefined) {
+  let free = profitOutsideBalances(bot)
+  if (
+    typeof bot.bookedSinceBaseline !== 'number' &&
+    !bot.profit?.freeTotal &&
+    nothingHeld &&
+    initialQuote !== undefined
+  ) {
     // No separate grid profit: `total` is either the closing result, which the
     // balances already hold, or grid profit from before the two were split.
     const closingResult = profitInBase

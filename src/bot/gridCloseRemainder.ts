@@ -6,7 +6,7 @@
  * the gain or loss on starting coins, which `createTransaction` already booked
  * with each sell of them, and the result of any earlier close.
  */
-import type { TransactionSchema } from '../../types'
+import type { ClearBotSchema, TransactionSchema } from '../../types'
 import type { CarriedInventory } from './gridEditContinuity'
 
 export type LedgerRow = Pick<
@@ -28,7 +28,8 @@ export type LedgerRow = Pick<
   | 'profitQuote'
   | 'profitCurrency'
   | 'baseAsset'
->
+> &
+  Partial<Pick<TransactionSchema, 'feeBase' | 'feeQuote'>>
 
 export const INITIAL_PRICE_ID = 'initial price'
 export const CARRIED_INVENTORY_ID = 'carried inventory'
@@ -127,4 +128,47 @@ export function bookedSince(
   return rows
     .filter((r) => r.updateTime > since)
     .reduce((sum, r) => sum + positionPart(r, profitBase), 0)
+}
+
+/** A close row holds its profit before the fee; `profit.total` got it after. */
+const lessCloseFee = (row: LedgerRow): LedgerRow =>
+  CLOSE_INDEX.test(row.index ?? '')
+    ? {
+        ...row,
+        profitBase: row.profitBase - (row.feeBase ?? 0),
+        profitQuote: row.profitQuote - (row.feeQuote ?? 0),
+      }
+    : row
+
+/**
+ * Spec 625 §4.2 — `bookedSinceBaseline` of a running grid, from its rows.
+ * Undefined when no position result was booked before the baseline.
+ */
+export function bookedSinceBaseline(
+  rows: LedgerRow[],
+  baselineAt: number,
+  profitBase: boolean,
+): number | undefined {
+  const earlier = rows.some(
+    (r) => r.updateTime <= baselineAt && positionPart(r, profitBase) !== 0,
+  )
+  return earlier
+    ? bookedSince(rows.map(lessCloseFee), baselineAt, profitBase)
+    : undefined
+}
+
+/**
+ * Spec 625 §4.1 — a spot grid's profit that its balances do not explain, in its
+ * profit unit. Position results booked since the baseline are in the balances;
+ * earlier ones are in the starting balances too, so they count here.
+ *
+ * The dashboard has the same rule (`profitOutsideBalances`). Keep them in step.
+ */
+export function profitOutsideBalances(
+  bot: Pick<ClearBotSchema, 'profit' | 'bookedSinceBaseline'>,
+): number {
+  const booked = bot.bookedSinceBaseline
+  return typeof booked === 'number'
+    ? (bot.profit?.total ?? 0) - booked
+    : ((bot.profit?.freeTotal || bot.profit?.total) ?? 0)
 }

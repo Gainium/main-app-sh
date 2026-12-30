@@ -135,7 +135,9 @@ import {
 } from './gridEditContinuity'
 import {
   bookedSince,
+  bookedSinceBaseline,
   legacyBaselineAt,
+  positionPart,
   positionRowsFilter,
   type LedgerRow,
 } from './gridCloseRemainder'
@@ -353,6 +355,10 @@ function createBotHelper<
      * second delivery of the closing fill is computed from the balances there.
      */
     private closingBalances?: ClearBotSchema['currentBalances']
+    /** Spec 625 §4.5: the rows were read for `bookedSinceBaseline`. */
+    private bookedSinceChecked?: boolean
+    /** Rows that read counted; a booking still in flight must not add its own. */
+    private bookedSinceRows?: Set<string | undefined>
     /**
      * Prepare DB instaces
      *
@@ -4131,8 +4137,16 @@ function createBotHelper<
             this.data.profit.freeTotal =
               oldFree *
               (this.data.settings.profitCurrency === 'base' ? 1 / price : price)
-            this.emit('bot settings update', { profit: this.data.profit })
-            this.updateData({ profit: this.data.profit })
+            const converted: Partial<ClearBotSchema> = {
+              profit: this.data.profit,
+            }
+            if (typeof this.data.bookedSinceBaseline === 'number') {
+              this.data.bookedSinceBaseline *=
+                this.data.settings.profitCurrency === 'base' ? 1 / price : price
+              converted.bookedSinceBaseline = this.data.bookedSinceBaseline
+            }
+            this.emit('bot settings update', converted)
+            this.updateData(converted)
             this.handleLog(
               `Profit currency changed. Recalculate profit. Old: ${old}, new: ${this.data.profit.total}`,
             )
@@ -5731,6 +5745,87 @@ function createBotHelper<
         carriedInventory: this.data?.carriedInventory,
       })
     }
+    /**
+     * Spec 625 §4.4 — add a booked position result to `bookedSinceBaseline`. Call
+     * after the row is in; returns the fields to save with the profit.
+     */
+    private addBookedSinceBaseline(
+      index: string | undefined,
+      updateTime: number,
+      amount: number,
+    ): Partial<ClearBotSchema> {
+      const data = this.data
+      if (
+        !data ||
+        this.futures ||
+        typeof data.bookedSinceBaseline !== 'number'
+      ) {
+        return {}
+      }
+      if (
+        updateTime > (data.baselineAt ?? 0) &&
+        !this.bookedSinceRows?.has(index)
+      ) {
+        data.bookedSinceBaseline += amount
+      }
+      return { bookedSinceBaseline: data.bookedSinceBaseline }
+    }
+    /** Spec 625 §4.5 — a grid that restarted before the field existed. */
+    private async fillBookedSinceBaseline(): Promise<void> {
+      const data = this.data
+      if (
+        !data?.profit ||
+        !this.shouldProceed() ||
+        this.futures ||
+        this.bookedSinceChecked ||
+        this.profitCurrencyChanged ||
+        typeof data.bookedSinceBaseline === 'number' ||
+        data.profit.total === (data.profit.freeTotal ?? data.profit.total)
+      ) {
+        return
+      }
+      const { profit, baselineAt } = data
+      try {
+        const rows = await this.transactionDb.readData(
+          { botId: this.botId, ...positionRowsFilter() },
+          {},
+          {},
+          true,
+        )
+        if (rows.status === StatusEnum.notok) {
+          throw new Error(rows.reason)
+        }
+        const { result } = rows.data
+        const booked = bookedSinceBaseline(
+          result,
+          baselineAt ?? (await this.findBaselineAt(result)),
+          this.profitBase,
+        )
+        // A booking or a new baseline landed meanwhile: the next update reads again.
+        if (
+          this.data !== data ||
+          data.profit !== profit ||
+          data.baselineAt !== baselineAt ||
+          typeof data.bookedSinceBaseline === 'number'
+        ) {
+          return
+        }
+        this.bookedSinceChecked = true
+        if (booked === undefined) {
+          return
+        }
+        this.bookedSinceRows = new Set(result.map((r) => r.index))
+        data.bookedSinceBaseline = booked
+        this.emit('bot settings update', { bookedSinceBaseline: booked })
+        this.updateData({ bookedSinceBaseline: booked })
+      } catch (e) {
+        this.handleWarn(
+          `Booked rows not read for the live stats, trying again: ${
+            (e as Error)?.message ?? e
+          }`,
+        )
+      }
+    }
     private async processFilledStop(order: Order) {
       // Spec 189: every path that books the closing fill latches the close.
       this.stopFilled = true
@@ -5786,6 +5881,7 @@ function createBotHelper<
           if (!this.shouldProceed()) {
             return
           }
+          let booked: Partial<ClearBotSchema> = {}
           const res = await this.transactionDb.createData({
             updateTime: order.updateTime,
             side: order.side,
@@ -5862,11 +5958,17 @@ function createBotHelper<
               total: this.data.profit.total + profit - fee,
               totalUsd: this.data.profit.totalUsd + profitUsd,
             }
+            booked = this.addBookedSinceBaseline(
+              order.clientOrderId,
+              order.updateTime,
+              profit - fee,
+            )
           }
           const data = {
             currentBalances,
             feeBalance: 0,
             profit: this.data.profit,
+            ...booked,
           }
           this.closingBalances = currentBalances
 
@@ -6790,6 +6892,11 @@ function createBotHelper<
                   this.data?.feeByAsset,
                 )
               : undefined,
+            ...this.addBookedSinceBaseline(
+              transaction.index,
+              transaction.updateTime,
+              positionPart(transaction, this.profitBase),
+            ),
           }
           if (this.data) {
             this.data.transactionsCount =
@@ -6940,7 +7047,19 @@ function createBotHelper<
       }
       if (rebased) {
         data.baselineAt = Date.now()
-        this.updateData({ baselineAt: data.baselineAt })
+        const update: Partial<ClearBotSchema> = { baselineAt: data.baselineAt }
+        const { total, freeTotal } = data.profit
+        // Spec 625 §4.3: earlier position results are in this baseline.
+        if (
+          !this.futures &&
+          (typeof data.bookedSinceBaseline === 'number' ||
+            total !== (freeTotal ?? total))
+        ) {
+          data.bookedSinceBaseline = 0
+          this.bookedSinceRows = undefined
+          update.bookedSinceBaseline = 0
+        }
+        this.updateData(update)
       }
       return scale === 1 ? geometry : scaleBalances(geometry, scale)
     }
@@ -7962,6 +8081,7 @@ function createBotHelper<
               if (!this.shouldProceed()) {
                 return
               }
+              let booked: Partial<ClearBotSchema> = {}
               const res = await this.transactionDb.createData({
                 updateTime: resultOrder.updateTime,
                 side: resultOrder.side,
@@ -8049,10 +8169,16 @@ function createBotHelper<
                   total: this.data.profit.total + profit - fee,
                   totalUsd: this.data.profit.totalUsd + profitUsd,
                 }
+                booked = this.addBookedSinceBaseline(
+                  resultOrder.clientOrderId,
+                  resultOrder.updateTime,
+                  profit - fee,
+                )
               }
               const data = {
                 currentBalances,
                 profit: this.data.profit,
+                ...booked,
               }
               this.closingBalances = currentBalances
               this.emit('bot settings update', data)
@@ -8560,6 +8686,7 @@ function createBotHelper<
           status: data.status,
           position: data.position,
           closeEntry: data.closeEntry,
+          bookedSinceBaseline: data.bookedSinceBaseline,
           currentBalances: data.currentBalances,
           lastPrice: data.lastPrice,
           lastUsdRate: data.lastUsdRate,
@@ -8587,6 +8714,7 @@ function createBotHelper<
       }
       this.statsWrite = (this.statsWrite ?? Promise.resolve())
         .catch(() => undefined)
+        .then(() => this.fillBookedSinceBaseline())
         .then(async () => {
           // Read now, so a booking that ended meanwhile is included. No initial
           // price: the grid never started. No flag: it was started again.
@@ -8639,6 +8767,7 @@ function createBotHelper<
       ) {
         await this.tpSlEntryQueue
       }
+      await this.fillBookedSinceBaseline()
       // Spec 517: the grid stopped while this update waited.
       if (this.statsFinal) {
         return

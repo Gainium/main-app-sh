@@ -26,6 +26,7 @@ import { botDb, comboBotDb, dcaBotDb } from '../db/dbInit'
 import logger from '../utils/logger'
 import { gridPositionEntry } from './gridCloseEntry'
 import { closedSpotGridValue } from './gridClosedValue'
+import { profitOutsideBalances } from './gridCloseRemainder'
 
 const { findUSDRate } = utils
 
@@ -85,6 +86,7 @@ export type CalculateGridLiveStatsParams = {
     | 'lastPrice'
     | 'lastUsdRate'
     | 'workingShift'
+    | 'bookedSinceBaseline'
   > & {
     settings: Pick<
       BotSettings,
@@ -638,14 +640,12 @@ class BotMonitor {
         }
       } else if (bot.currentBalances && findPrice && bot.symbol) {
         const profitBase = bot.settings.profitCurrency === 'base'
+        const outside = profitOutsideBalances(bot)
         valueCurrent =
-          (bot.currentBalances.base +
-            (profitBase
-              ? ((bot.profit.freeTotal || bot.profit?.total) ?? 0)
-              : 0)) *
+          (bot.currentBalances.base + (profitBase ? outside : 0)) *
             findPrice.price +
           bot.currentBalances.quote +
-          (!profitBase ? ((bot.profit.freeTotal || bot.profit?.total) ?? 0) : 0)
+          (!profitBase ? outside : 0)
 
         if (usdRate) {
           valueCurrent *= usdRate

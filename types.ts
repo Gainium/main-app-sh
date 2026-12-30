@@ -3403,6 +3403,12 @@ export interface BotSchema extends MainBot<BotSettings> {
    */
   baselineAt?: number
   /**
+   * Spec 625: position results a spot grid booked since the baseline, in its
+   * profit unit. Absent = none was booked before it, so `profit.freeTotal` is
+   * the profit outside the balances.
+   */
+  bookedSinceBaseline?: number
+  /**
    * Spec 421 §2.2: inventory a spot grid carried into edited levels and its
    * average entry price; unpaired exits are booked against it.
    */
