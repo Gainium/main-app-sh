@@ -152,6 +152,29 @@ export const isBalanceRetriedOrder = (order: {
   order.type !== 'MARKET'
 
 /**
+ * Is this a resting DCA level spec 434 counts for balance? Those are listed as
+ * skipped once given up. Spec 623.
+ */
+export const isBalanceGivenUpDcaLevel = (
+  order: { typeOrder?: string; type?: string },
+  spell: { cls: string; close?: boolean },
+): boolean =>
+  spell.cls === 'balance' &&
+  !spell.close &&
+  order.typeOrder === TypeOrderEnum.dealRegular &&
+  isBalanceRetriedOrder(order)
+
+/** Why a DCA level was given up, when it is not spec 271's own clock. */
+export type LevelGiveUpReason = {
+  text: string
+  subType: string
+  /** Refused for balance: said in spec 271's words, once. Spec 623. */
+  balance?: boolean
+  /** Given up earlier: list it if it is missing from the skipped levels. */
+  heal?: boolean
+}
+
+/**
  * What the user is told when the bot stops retrying a level refused for
  * balance. `recorded`: the level is now on the deal's skipped DCA levels and
  * can be executed from the deal. Spec 271.

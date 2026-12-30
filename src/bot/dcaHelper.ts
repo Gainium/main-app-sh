@@ -327,6 +327,7 @@ import { venueCanceledDcaLevel } from './venueCancelReplace'
 import {
   balanceRefusalGaveUpNotice,
   isReduceOnlyRoomRefusal,
+  type LevelGiveUpReason,
 } from './marketClosedRetry'
 import { closeOrderQuoteMinimum, reachesMinimumLot } from './closeOrderMinValue'
 import {
@@ -38599,7 +38600,7 @@ function createDCABotHelper<
      */
     protected override async giveUpBalanceRefusedLevel(
       order: Order,
-      why?: { text: string; subType: string },
+      why?: LevelGiveUpReason,
     ): Promise<void> {
       const dealId = `${order.dealId ?? ''}`
       const findDeal = dealId ? this.getDeal(dealId) : undefined
@@ -38624,6 +38625,27 @@ function createDCABotHelper<
         !this.combo &&
         this.data?.settings.dcaCondition !== DCAConditionEnum.indicators &&
         typeof levelNumber === 'number'
+      if (why?.balance) {
+        const listed = findDeal.deal.missedLevels?.some(
+          (m) => m.level === levelNumber,
+        )
+        // Listed means told; a heal has nothing to add where none is listed.
+        if (listed || (why.heal && !records)) {
+          return
+        }
+        if (!records) {
+          // Levels of one deal side given up together are told once.
+          this.noticeOncePerSpell(
+            `givenUp|${dealId}|${order.typeOrder ?? ''}|${order.side}|${order.symbol}`,
+            why.text,
+            order.symbol,
+            why.subType,
+          )
+          return
+        }
+      }
+      // A balance give-up reads the same whichever rule reached it.
+      const other = why?.balance ? undefined : why
       if (records) {
         const missed = [
           ...(findDeal.deal.missedLevels ?? []).filter(
@@ -38635,8 +38657,8 @@ function createDCABotHelper<
         this.saveDeal(findDeal, { missedLevels: missed })
       }
       await this.postUserNotice(
-        why
-          ? `${why.text}${
+        other
+          ? `${other.text}${
               records
                 ? " It is listed under the deal's skipped DCA levels; you can execute it from the deal."
                 : ''
@@ -38650,7 +38672,7 @@ function createDCABotHelper<
         order.symbol,
         MessageTypeEnum.warning,
         'Deal',
-        why ? why.subType : 'Not enough balance',
+        other ? other.subType : 'Not enough balance',
       )
     }
 
@@ -51187,6 +51209,15 @@ function createDCABotHelper<
           }
           dcaOrder.price = this.math.round(price, ed.priceAssetPrecision)
         }
+        // Spec 623: the give-up on this level's resting order holds the bot,
+        // not the user asking for it.
+        await RefusalGiveUp.clear(this.botId, {
+          dealId,
+          typeOrder: dcaOrder.type,
+          side: dcaOrder.side,
+          symbol,
+          ladderLevel: level,
+        })
         const order = await this.sendGridToExchange(
           dcaOrder,
           {

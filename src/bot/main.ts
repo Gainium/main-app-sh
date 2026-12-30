@@ -146,6 +146,8 @@ import {
   balanceRefusalNotice,
   gridBalanceRefusalNotice,
   isBalanceRetriedOrder,
+  isBalanceGivenUpDcaLevel,
+  type LevelGiveUpReason,
   closedPairReason,
   marketClosedLevelKey,
   marketClosedNotice,
@@ -2836,6 +2838,9 @@ class MainBot<T extends IMainBot> {
         ? this.sellsShortOfCoins(order)
         : undefined
     if (!changed) {
+      if (givenUp) {
+        await this.healGivenUpBalanceLevel(order, spell)
+      }
       return givenUp
     }
     this.handleLog(
@@ -2848,12 +2853,9 @@ class MainBot<T extends IMainBot> {
       this.balanceHeldLevels?.delete(key)
       this.markDealOrderBlocked(order, null).catch(() => undefined)
     }
-    // A DCA order refused for balance has its own give-up notice (spec 271).
-    if (
-      spell.cls === 'balance' &&
-      isBalanceRetriedOrder(order) &&
-      order.typeOrder === TypeOrderEnum.dealRegular
-    ) {
+    const balanceDcaLevel = isBalanceGivenUpDcaLevel(order, spell)
+    // Until it is given up, spec 271 tells the user about it.
+    if (balanceDcaLevel && !givenUp) {
       return givenUp
     }
     const notice = refusalGiveUpNotice({
@@ -2865,7 +2867,21 @@ class MainBot<T extends IMainBot> {
       fundsRelease: !this.futures && spell.cls === 'balance',
       waitingSells,
     })
-    if (
+    if (balanceDcaLevel) {
+      // The caller skips spec 271 for an order given up here, so its record
+      // and its clock are settled now. Spec 623.
+      this.marketClosedAttempts?.delete(marketClosedLevelKey(order))
+      await this.persistBalanceRefusalSpell(order)
+      await this.giveUpBalanceRefusedLevel(order, {
+        text: notice,
+        subType: refusalGivenUpSubType,
+        balance: true,
+      }).catch((e) =>
+        this.handleWarn(
+          `Cannot record level ${order.origPrice} as skipped: ${(e as Error)?.message ?? e}`,
+        ),
+      )
+    } else if (
       givenUp &&
       !spell.close &&
       order.typeOrder === TypeOrderEnum.dealRegular
@@ -2893,6 +2909,30 @@ class MainBot<T extends IMainBot> {
       )
     }
     return givenUp
+  }
+
+  /**
+   * A DCA level already given up for balance that the engine still wants on
+   * the book: list it as skipped if it is not listed yet. Levels given up
+   * before the give-up recorded them are found this way. Spec 623.
+   */
+  protected async healGivenUpBalanceLevel(
+    order: Order,
+    spell: RefusalSpell,
+  ): Promise<void> {
+    if (!isBalanceGivenUpDcaLevel(order, spell)) {
+      return
+    }
+    await this.giveUpBalanceRefusedLevel(order, {
+      text: '',
+      subType: refusalGivenUpSubType,
+      balance: true,
+      heal: true,
+    }).catch((e) =>
+      this.handleWarn(
+        `Cannot record level ${order.origPrice} as skipped: ${(e as Error)?.message ?? e}`,
+      ),
+    )
   }
 
   /** Keep a given-up spot grid sell for the balance change that pays for it. */
@@ -3230,8 +3270,11 @@ class MainBot<T extends IMainBot> {
    */
   protected async giveUpBalanceRefusedLevel(
     order: Order,
-    why?: { text: string; subType: string },
+    why?: LevelGiveUpReason,
   ): Promise<void> {
+    if (why?.heal) {
+      return
+    }
     if (why) {
       await this.postUserNotice(
         why.text,
@@ -13480,6 +13523,7 @@ class MainBot<T extends IMainBot> {
         // refusal class allows is not sent again (an opening order), or only
         // once every 6 h (a closing order), whichever path re-sent it.
         let givenUpShortCircuit = false
+        let givenUpSpell: RefusalSpell | null = null
         // Spec 524 §3.2: this one goes to the venue; accepted, it ends any spell.
         let refusalSpellSeen = this.isFundedBuyBackRetry(order)
         if (!request && !refusalSpellSeen && isGiveUpTracked(order)) {
@@ -13510,6 +13554,7 @@ class MainBot<T extends IMainBot> {
           refusalSpellSeen = !!gate.exists
           if (!gate.send) {
             givenUpShortCircuit = true
+            givenUpSpell = gate.spell
             this.handleDebug(
               `Order ${order.clientOrderId} not sent: given up after repeated refusals`,
             )
@@ -14452,6 +14497,9 @@ class MainBot<T extends IMainBot> {
               }
             } else {
               await this.deleteOrderFromDb(order.clientOrderId)
+              if (givenUpShortCircuit && givenUpSpell) {
+                await this.healGivenUpBalanceLevel(order, givenUpSpell)
+              }
               // Spec 434 amendment (2026-12-21). The balance cooldown answers
               // only orders at least as big as one the venue refused on the
               // same pair and side this window, so its answer stands for the
