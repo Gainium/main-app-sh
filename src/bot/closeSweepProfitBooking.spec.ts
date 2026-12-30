@@ -353,3 +353,358 @@ describe('a close that sweeps the remainder books what its orders did (spec 260)
     })
   }
 })
+
+/**
+ * Spec 260 §1.5/§4.1: the same double count on a SHORT, and on any deal whose
+ * average moves while the close is under way. Own harness: a deal of 7 opened
+ * at 100, a take-profit of 3 at 99, the rest swept at 98. Every booked figure
+ * is compared with what the deal's order rows moved.
+ */
+describe('a close books its sweep once whatever the average does (spec 260)', () => {
+  const S_DEAL = 'cccccccccccccccccccc0260'
+  const S_BOT = 'dddddddddddddddddddd0260'
+  const T0 = 1_790_000_000_000
+  const ENTRY = 100
+  const ALL = 7
+  const TP_QTY = 3
+  const TP_AT = 99
+  const SWEEP_AT = 98
+  const FUNDS = 100_000
+  const FEE = 0.001
+
+  type Case = {
+    futures: boolean
+    isLong: boolean
+    combo?: boolean
+    /** When something sets the deal's average to 0. */
+    zeroed?: 'before the mark' | 'after the mark'
+    /** A ledger lost before the close: nothing is swept ahead of it. */
+    lostLedger?: boolean
+    /** An entry fill whose booking runs once the sweep has filled. */
+    lateEntry?: boolean
+  }
+
+  const build = (o: Case) => {
+    const dir = o.isLong ? 1 : -1
+    const entrySide = o.isLong ? 'BUY' : 'SELL'
+    const exitSide = o.isLong ? 'SELL' : 'BUY'
+    const row = (
+      id: string,
+      side: string,
+      typeOrder: string,
+      qty: number,
+      price: number,
+      t: number,
+    ): any => ({
+      clientOrderId: id,
+      botId: S_BOT,
+      dealId: S_DEAL,
+      symbol: 'AAA-USD',
+      baseAsset: 'AAA',
+      quoteAsset: 'USD',
+      side,
+      type: 'MARKET',
+      typeOrder,
+      status: 'FILLED',
+      price: `${price}`,
+      origPrice: `${price}`,
+      origQty: `${qty}`,
+      executedQty: `${qty}`,
+      cummulativeQuoteQty: `${qty * price}`,
+      feeAsset: 'USD',
+      feePaid: `${qty * price * FEE}`,
+      updateTime: T0 + t,
+    })
+    const first = o.lateEntry ? 4 : ALL
+    const entry = row('D-BO-s', entrySide, 'dealStart', first, ENTRY, 0)
+    const late = row('D-RO-s', entrySide, 'dealRegular', ALL - first, ENTRY, 1)
+    const tp = row('D-TP-s', exitSide, 'dealTP', TP_QTY, TP_AT, 1000)
+    const rows: any[] = o.lateEntry ? [entry, late, tp] : [entry, tp]
+    const initial = { base: o.isLong ? 0 : FUNDS, quote: o.isLong ? FUNDS : 0 }
+    const deal: any = {
+      _id: S_DEAL,
+      botId: S_BOT,
+      status: 'open',
+      strategy: o.isLong ? 'LONG' : 'SHORT',
+      symbol: { symbol: 'AAA-USD', baseAsset: 'AAA', quoteAsset: 'USD' },
+      size: ALL,
+      initialPrice: ENTRY,
+      avgPrice: ENTRY,
+      displayAvg: ENTRY,
+      settings: { avgPrice: ENTRY },
+      lastPrice: TP_AT,
+      tpHistory: [],
+      reduceFunds: [],
+      funds: [],
+      flags: ['newMultiTp', 'feeByAsset'],
+      levels: { all: 3, complete: 1 },
+      commission: 0,
+      profit: { total: 0, totalUsd: 0, pureBase: 0, pureQuote: 0 },
+      funding: { total: 0, totalUsd: 0 },
+      currentBalances: o.lostLedger
+        ? { base: 0, quote: 0 }
+        : {
+            base: initial.base + dir * first,
+            quote: initial.quote - dir * first * ENTRY,
+          },
+      initialBalances: { ...initial },
+      assets: { used: { base: 0, quote: 0 }, required: { base: 0, quote: 0 } },
+      updateTime: T0,
+    }
+    const sent: { side: string; qty: number }[] = []
+    const plannedFrom: number[] = []
+    const averages: number[] = []
+    const zero = (when: Case['zeroed']) => {
+      if (o.zeroed === when) deal.avgPrice = 0
+    }
+    const ok = (result: any) => ({
+      status: StatusEnum.ok,
+      data: { result },
+    })
+    class TestBot extends Helper {
+      public math = new MathHelper()
+      public pendingClose = new Set<string>()
+      public orders = new Map()
+      public deals = new Map()
+      public allowToPlaceOrders = new Map()
+      public ordersInBetweenUpdates = new Set<string>(
+        o.lateEntry ? [late.clientOrderId] : [],
+      )
+      public isLong = o.isLong
+      public futures = o.futures
+      public coinm = false
+      public hedge = false
+      public combo = !!o.combo
+      public botId = S_BOT
+      public botType = o.combo ? 'combo' : 'dca'
+      public data: any = {
+        exchange: o.futures ? ExchangeEnum.bybitUsdm : ExchangeEnum.kraken,
+        settings: { name: 'bot', pair: ['AAA-USD'], type: 'regular' },
+        flags: [],
+        profit: { total: 0, totalUsd: 0, pureBase: 0, pureQuote: 0 },
+      }
+      dealsDb = {
+        readData: async () => ok(deal),
+        updateData: async () => ({ status: StatusEnum.ok, data: null }),
+      }
+      ordersDb = { readData: async () => ok([entry]) }
+      private full = {
+        deal,
+        initialOrders: [],
+        currentOrders: [],
+        previousOrders: [],
+      }
+      getDeal(id: string) {
+        return id === S_DEAL ? this.full : undefined
+      }
+      setDeal() {}
+      saveDeal() {
+        return Promise.resolve()
+      }
+      async finishDealFunding() {}
+      async profitBase() {
+        return false
+      }
+      async getUserFee() {
+        return { maker: FEE, taker: FEE }
+      }
+      async getUsdRate() {
+        // Read by the close after its total is made, before the sweep is booked.
+        zero('after the mark')
+        return 1
+      }
+      async getExchangeInfo() {
+        return {
+          pair: 'AAA-USD',
+          priceAssetPrecision: 2,
+          baseAsset: { minAmount: 0.1, step: 0.1, name: 'AAA' },
+          quoteAsset: { minAmount: 1, step: 0.01, name: 'USD' },
+        }
+      }
+      async getLatestPrice() {
+        return SWEEP_AT
+      }
+      async baseAssetPrecision() {
+        return 1
+      }
+      getOrderId(prefix: string) {
+        return `${prefix}-${sent.length}`
+      }
+      convertGridToOrder(grid: any, additional: any) {
+        return { ...grid, ...additional, clientOrderId: grid.newClientOrderId }
+      }
+      async sendGridToExchange(grid: any) {
+        sent.push({ side: grid.side, qty: +grid.qty })
+        const id = grid.newClientOrderId
+        const filled = row(id, exitSide, 'dealTP', +grid.qty, SWEEP_AT, 3000)
+        rows.push(filled)
+        zero('before the mark')
+        if (o.lateEntry) {
+          await this.updateDeal(S_BOT, { ...late })
+          averages.push(deal.avgPrice, deal.settings.avgPrice, deal.displayAvg)
+        }
+        return filled
+      }
+      /** The venue-side fold, one-way: what is left and at what price. */
+      async calculateAbstractPosition(f: any, pos: any) {
+        const was = pos.side === 'SHORT' ? -pos.qty : pos.qty
+        const add = f.side === 'BUY' ? f.qty : -f.qty
+        const now = Math.round((was + add) * 1e9) / 1e9
+        const price =
+          now === 0
+            ? 0
+            : was * add >= 0
+              ? (Math.abs(was) * pos.price + Math.abs(add) * f.price) /
+                Math.abs(now)
+              : pos.price
+        return { price, qty: Math.abs(now), side: now < 0 ? 'SHORT' : 'LONG' }
+      }
+      async createCurrentDealOrders(..._a: any[]) {
+        plannedFrom.push(_a[3])
+        return []
+      }
+      async createInitialDealOrders() {
+        return []
+      }
+      async computeObservedFeeLedger() {
+        return null
+      }
+      async checkDealSlMethods() {}
+      checkDealsPriceExtremum() {}
+      carryStopLossLatches() {}
+      countsAsLevelFill() {
+        return true
+      }
+      diffWithTp() {
+        return { new: [], cancel: [] }
+      }
+      async placeOrders() {}
+      updateUsage() {}
+      updateDealLastPrices() {}
+      updateAssets() {}
+      sendDcaOrderFilledAlert() {}
+      async handleOrderErrors() {}
+      getOrdersByStatusAndDealId({ status, dealId }: any) {
+        const wanted = [status].flat()
+        return rows.filter(
+          (r) => r.dealId === dealId && wanted.includes(r.status),
+        )
+      }
+      handleUnknownOrder() {}
+      getPendingReduceFunds() {
+        return { base: 0, quote: 0 }
+      }
+      async processDealClose() {
+        return false
+      }
+      saveProfitToDb() {}
+      shouldProceed() {
+        return true
+      }
+      updateUserProfitStep() {}
+      updateData() {}
+      emit() {}
+      handleLog() {}
+      handleDebug() {}
+      handleWarn() {}
+      handleErrors() {}
+      startMethod() {
+        return '1'
+      }
+      endMethod() {}
+    }
+    const bot = new (TestBot as any)()
+    const close = () => bot.closeDeal(S_BOT, S_DEAL, { ...tp })
+    /** What the rows moved, less fees; coins left over stay at the entry. */
+    const truth = () => {
+      let quote = 0
+      let base = 0
+      let fees = 0
+      for (const r of rows) {
+        const s = r.side === 'SELL' ? 1 : -1
+        quote += s * +r.cummulativeQuoteQty
+        base -= s * +r.executedQty
+        fees += +r.feePaid
+      }
+      return quote + base * ENTRY - fees
+    }
+    return {
+      bot,
+      deal,
+      late,
+      sent,
+      close,
+      truth,
+      exitSide,
+      plannedFrom,
+      averages,
+    }
+  }
+
+  before(function () {
+    this.timeout(240000)
+    Helper ??= createRequire(__filename)('./dcaHelper').default(
+      class {
+        math = new MathHelper()
+        constructor(..._a: any[]) {}
+      } as any,
+    )
+  })
+
+  const KINDS: (Case & { name: string })[] = [
+    { name: 'futures short', futures: true, isLong: false },
+    { name: 'futures long', futures: true, isLong: true },
+    { name: 'spot short', futures: false, isLong: false },
+    { name: 'spot long', futures: false, isLong: true },
+    { name: 'combo futures short', futures: true, isLong: false, combo: true },
+  ]
+  const WAYS: (Partial<Case> & { when: string })[] = [
+    { when: 'the average holds' },
+    { when: 'the average is lost before the mark', zeroed: 'before the mark' },
+    { when: 'the average is lost after the mark', zeroed: 'after the mark' },
+  ]
+
+  for (const { name, ...kind } of KINDS) {
+    for (const { when, ...way } of WAYS) {
+      it(`§1.5 ${name}: ${when}`, async () => {
+        const t = build({ ...kind, ...way })
+        await t.close()
+        expect(t.sent.map((s) => s.side)).to.deep.equal([t.exitSide])
+        // A spot short's sweep is one step less, for the fee.
+        expect(t.sent[0].qty).to.be.closeTo(ALL - TP_QTY, 0.1 + 1e-9)
+        expect(t.deal.status).to.equal('closed')
+        // One step left over is worth 0.2 between its entry and the sweep.
+        const slack = !kind.futures && !kind.isLong ? 0.25 : 1e-6
+        expect(t.deal.profit.total).to.be.closeTo(t.truth(), slack)
+        expect(t.bot.data.profit.total).to.be.closeTo(t.deal.profit.total, 1e-9)
+      })
+    }
+  }
+
+  it('§4.5 a lost ledger: a long and a short book the later sweep once', async () => {
+    for (const isLong of [true, false]) {
+      const t = build({ futures: false, isLong, lostLedger: true })
+      await t.close()
+      expect(t.sent.map((s) => s.side)).to.deep.equal([t.exitSide])
+      expect(t.deal.profit.total).to.be.closeTo(t.truth(), 0.25)
+    }
+  })
+
+  it('§4.6 an entry fill booked once the sweep flattened a futures deal keeps its average', async () => {
+    for (const isLong of [true, false]) {
+      const t = build({ futures: true, isLong, lateEntry: true })
+      await t.close()
+      expect(t.averages).to.deep.equal([ENTRY, ENTRY, ENTRY])
+      // The orders planned by that fill are the ones planned before.
+      expect(t.plannedFrom).to.deep.equal([0])
+    }
+  })
+
+  it('§4.6 an open deal still takes the average its fills fold to', async () => {
+    const t = build({ futures: true, isLong: false, lateEntry: true })
+    t.deal.avgPrice = 1
+    await t.bot.updateDeal(S_BOT, { ...t.late })
+    expect(t.plannedFrom).to.deep.equal([ENTRY])
+    expect(t.deal.avgPrice).to.equal(ENTRY)
+  })
+})

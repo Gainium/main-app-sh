@@ -1129,9 +1129,10 @@ type RemainderSweep = {
   ready: Promise<unknown>
   at: number
   /**
-   * Spec `361` §3.3. Set for the sweep of a late entry fill: the price that
-   * fill was bought at, which its sale is measured against instead of the
-   * closed deal's average (the fill is not in it).
+   * The price the coins are measured against. Spec `361` §3.3: for the sweep
+   * of a late entry fill, the price that fill was bought at (it is not in the
+   * closed deal's average). Spec `260` §4.5: otherwise the price its first
+   * booking used. Unset, a report falls back to the deal's average.
    */
   costPrice?: number
   /**
@@ -6872,10 +6873,10 @@ function createDCABotHelper<
           // is a silent rate of 1.
           const dealPair = findDeal.deal.symbol?.symbol || tpOrder.symbol
           // Spec `260` §4.1/§4.2: a remainder sweep sent above and already
-          // filled is booked by `sellRemainder` below, against
-          // `deal.avgPrice`. So the coins it sold are valued here at that same
-          // price, not at the take-profit's, and its fee is not taken a second
-          // time there when the rows read here already carry it.
+          // filled is booked by `sellRemainder` below, against the price the
+          // coins it traded are valued at here: the deal's average, long and
+          // short, spot and futures. Its fee is not taken a second time there
+          // when the rows read here already carry it.
           const sweptOrder =
             sweep && sweep.result && typeof sweep.result === 'object'
               ? sweep.result
@@ -6883,10 +6884,14 @@ function createDCABotHelper<
           const sweepFeeInClose =
             !!sweptOrder &&
             dealOrders.some((o) => o.clientOrderId === sweptOrder.clientOrderId)
-          const heldBaseMark =
-            sweptOrder && this.isLong
+          // §4.5: read once. An entry fill booked during the awaits below can
+          // move the deal's average, so the bookings after the commit take
+          // `heldBaseMark`, never the average as it is by then.
+          const closeAvg =
+            findDeal.deal.avgPrice > 0
               ? findDeal.deal.avgPrice
               : findDeal.deal.lastPrice
+          const heldBaseMark = sweptOrder ? closeAvg : findDeal.deal.lastPrice
           // A lost ledger was rebuilt above; measure the kept share from it.
           if (preLedger?.base === 0 && preLedger?.quote === 0) {
             splitKept = await this.profitSplitKeptAtClose(
@@ -7065,7 +7070,7 @@ function createDCABotHelper<
                   findDeal.deal.currentBalances.base -
                     findDeal.deal.initialBalances.base,
                   findDeal.deal.lastPrice,
-                  findDeal.deal.avgPrice,
+                  closeAvg,
                 )
               : 0)
           const rate = await this.getUsdRate(dealPair)
@@ -7304,7 +7309,7 @@ function createDCABotHelper<
             await this.sellRemainder(
               dealId,
               remainder,
-              findDeal.deal.avgPrice,
+              heldBaseMark,
               true,
               findDeal,
               undefined,
@@ -7330,7 +7335,7 @@ function createDCABotHelper<
             await this.sellRemainder(
               dealId,
               bookedAfterSweep,
-              findDeal.deal.avgPrice,
+              heldBaseMark,
               true,
               findDeal,
               undefined,
@@ -16242,6 +16247,9 @@ function createDCABotHelper<
             // Spec `361` §3.3: so is the sweep of a late entry fill. Its coins
             // were never in the deal's average, so a later report's profit is
             // measured against the fill's own price.
+            //
+            // Spec `260` §4.5: every sweep hands over the price it was booked
+            // at above, so a later report of it is measured the same way.
             if (tracked) {
               this.trackRemainderSweep(
                 dealId,
@@ -16250,7 +16258,7 @@ function createDCABotHelper<
                 result,
                 written,
                 false,
-                sellNotByOrder ? undefined : orderPrice,
+                orderPrice,
               )
             }
           }
@@ -16580,11 +16588,14 @@ function createDCABotHelper<
         avgPrice: 1,
         closeTime: 1,
       })
-      const avgPrice = +(read.data?.result?.avgPrice ?? NaN)
+      const costPrice =
+        sweep.costPrice && sweep.costPrice > 0
+          ? sweep.costPrice
+          : +(read.data?.result?.avgPrice ?? NaN)
       if (
         read.status === StatusEnum.notok ||
-        !Number.isFinite(avgPrice) ||
-        !(avgPrice > 0)
+        !Number.isFinite(costPrice) ||
+        !(costPrice > 0)
       ) {
         this.handleWarn(
           `Sell remainder | ${order.clientOrderId} sold ${dq} more of deal ${dealId}, cannot book it: deal not readable`,
@@ -16593,7 +16604,7 @@ function createDCABotHelper<
         return true
       }
       const fee = dQuote * ((await this.getUserFee(symbol))?.taker ?? 0)
-      const cost = dq * (sweep.costPrice ?? avgPrice)
+      const cost = dq * costPrice
       // Spec `368` §1.3: a spot SHORT's sweep BUYs the coins back. It gains
       // what it bought below the short's average; its fee is booked in base,
       // as `sellRemainder` books a BUY sweep's.
@@ -16848,6 +16859,16 @@ function createDCABotHelper<
       )
       await this.bookRemainderSweepReport(answer)
       return true
+    }
+
+    /**
+     * Spec `260` §4.6: once a close's sweep has flattened the position, the
+     * fold of an entry fill booked then has no average to give (0). The deal
+     * keeps the one it is being closed at. Only while a close is under way: an
+     * open deal still takes whatever the fold says.
+     */
+    private keepsAvgWhileClosing(dealId: string, foldedAvg: number): boolean {
+      return !(foldedAvg > 0) && !!this.pendingClose?.has(dealId)
     }
 
     /**
@@ -17157,9 +17178,12 @@ function createDCABotHelper<
               : { price, qty, id: order.addFundsId },
           ]
           const avgPrice = await this.getAvgPrice(dealId)
-          findDeal.deal.avgPrice = avgPrice.avg
-          findDeal.deal.displayAvg = avgPrice.display
-          findDeal.deal.settings.avgPrice = avgPrice.avg
+          const keepAvg = this.keepsAvgWhileClosing(dealId, avgPrice.avg)
+          if (!keepAvg) {
+            findDeal.deal.avgPrice = avgPrice.avg
+            findDeal.deal.displayAvg = avgPrice.display
+            findDeal.deal.settings.avgPrice = avgPrice.avg
+          }
           findDeal.previousOrders = findDeal.currentOrders
           findDeal.deal.levels.complete += 1
           findDeal.deal.levels.all = Math.max(
@@ -17189,7 +17213,7 @@ function createDCABotHelper<
             findDeal.deal.symbol.symbol,
             findDeal.deal.lastPrice,
             findDeal.initialOrders,
-            findDeal.deal.settings.avgPrice || findDeal.deal.avgPrice,
+            avgPrice.avg,
             findDeal.deal.initialPrice,
             findDeal.deal._id,
             false,
@@ -17222,7 +17246,9 @@ function createDCABotHelper<
           // `display` reads the deal's balances, which only hold this fill
           // from here on. Taken with `avg` above, it kept the break-even of
           // the fills before the addition.
-          findDeal.deal.displayAvg = (await this.getAvgPrice(dealId)).display
+          if (!keepAvg) {
+            findDeal.deal.displayAvg = (await this.getAvgPrice(dealId)).display
+          }
           findDeal.closeByTp = false
           // Spec 139 §3.4: a single-position entry grows the position.
           const positionEntry = !!order.positionEntry
@@ -17540,9 +17566,11 @@ function createDCABotHelper<
               gridBreakpoints: findDeal.deal.gridBreakpoints,
             })
           }
-          findDeal.deal.avgPrice = avgPrice.avg
-          findDeal.deal.displayAvg = avgPrice.display
-          findDeal.deal.settings.avgPrice = findDeal.deal.avgPrice
+          if (!this.keepsAvgWhileClosing(dealId, avgPrice.avg)) {
+            findDeal.deal.avgPrice = avgPrice.avg
+            findDeal.deal.displayAvg = avgPrice.display
+            findDeal.deal.settings.avgPrice = findDeal.deal.avgPrice
+          }
           findDeal.deal.levels.complete = Math.max(
             findDeal.deal.levels.complete ?? 1,
             this.getOrdersByStatusAndDealId({
@@ -17577,7 +17605,7 @@ function createDCABotHelper<
             findDeal.deal.symbol.symbol,
             price,
             findDeal.initialOrders,
-            findDeal.deal.settings.avgPrice || findDeal.deal.avgPrice,
+            avgPrice.avg,
             findDeal.deal.initialPrice,
             findDeal.deal._id,
             false,
