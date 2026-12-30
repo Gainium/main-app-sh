@@ -92,6 +92,32 @@ export const fillsAnswerIsPartialCancel = (
   )
 }
 
+/**
+ * A PARTIALLY_FILLED answer whose execution covers the whole order we sent.
+ *
+ * `executed` is the answer's fill size in the row's units. A venue that states
+ * a size of its own larger than what executed is describing an order that still
+ * has something to fill, so its word stands. Spec 526 §1.1. Pure.
+ */
+export const venuePartialIsFullFill = (
+  answer: {
+    status?: string
+    executedQty?: string | number
+    origQty?: string | number
+  },
+  executed: number,
+  rowOrigQty?: string | number,
+) => {
+  const orig = +(rowOrigQty ?? 0)
+  return (
+    answer.status === 'PARTIALLY_FILLED' &&
+    orig > 0 &&
+    executed > 0 &&
+    isFullFill(orig, executed) &&
+    isFullFill(+(answer.origQty ?? 0), +(answer.executedQty ?? 0))
+  )
+}
+
 /** How many fill pages the write-off guard reads back, at most. */
 export const writeOffFillPages = 5
 

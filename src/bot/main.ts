@@ -203,6 +203,7 @@ import {
   fillsAnswerIsPartialCancel,
   fillsRefusalIsPermanent,
   settleFromVenueFills,
+  venuePartialIsFullFill,
   writeOffFillPages,
 } from './venueFillsWriteOff'
 import { isSpentStatus, siblingClientOrderIds } from './clientOrderIdReissue'
@@ -524,6 +525,9 @@ const isUncancellableReason = (reason: string | null | undefined) =>
  * (spec `178`), used when the refusal states no hold of its own.
  */
 const CANCEL_RETRY_DELAYS_MS = [30_000, 120_000, 600_000, 1_800_000]
+
+/** No further lookup of a gone order starts after this long. Spec 526 §1.2. */
+const GONE_ORDER_WAIT_MS = 10_000
 
 /**
  * The hold the exchange balancer states for a Kraken key it is keeping off the
@@ -9735,6 +9739,17 @@ class MainBot<T extends IMainBot> {
           )
           request.data.status = 'CANCELED'
         }
+        if (find && request.data.status === 'PARTIALLY_FILLED') {
+          // Part-filled, but for everything we ordered: nothing is left to
+          // fill, and only FILLED settles the deal. Spec 526 §1.1.
+          const executed = +(await this.convertOrderExecutedQty(request.data))
+          if (venuePartialIsFullFill(request.data, executed, find.origQty)) {
+            this.handleLog(
+              `Order ${origId} venue reports PARTIALLY_FILLED with all of ${find.origQty} executed, taking it as FILLED`,
+            )
+            request.data.status = 'FILLED'
+          }
+        }
         if (find && find.status !== request.data.status) {
           // The venue's REST read can lag its own user stream: a grid exit the
           // stream reported FILLED was answered PARTIALLY_FILLED a moment later
@@ -15009,6 +15024,58 @@ class MainBot<T extends IMainBot> {
     return Math.round(2_000 * (1 + Math.random() * 0.5))
   }
 
+  /** Back-off before each repeat lookup of a gone order. Spec 526 §1.2. */
+  protected goneOrderLookupDelays(): number[] {
+    return [1_000, 3_000, 6_000].map((d) =>
+      Math.round(d * (1 + Math.random() * 0.25)),
+    )
+  }
+
+  /** This order as the bot holds it now, if it still reads as live. */
+  private async findRestingOrder(order: Order): Promise<Order | null> {
+    const current = await this.findOwnOrder(order.clientOrderId)
+    return current && ['NEW', 'PARTIALLY_FILLED'].includes(current.status)
+      ? current
+      : null
+  }
+
+  /**
+   * The venue refused a cancel because the order is gone, and the order's deal
+   * is no longer open. A lookup right after a fill can still describe the order
+   * as resting, so ask again over a few seconds. Awaited, not deferred: a stop
+   * drops the order map and the user stream as soon as its deals are closed,
+   * and nothing could settle the fill after that. Spec 526 §1.2.
+   */
+  private async settleGoneOrder(
+    order: Order,
+    reason: string,
+    args: [boolean, boolean, boolean],
+  ): Promise<null | Order> {
+    const startedAt = Date.now()
+    let real = await this._handleUnknownOrder(order.clientOrderId, order.symbol)
+    let resting = real ? null : await this.findRestingOrder(order)
+    for (const delay of this.goneOrderLookupDelays()) {
+      // A lookup that kept failing has already waited this long by itself.
+      if (!resting || Date.now() - startedAt > GONE_ORDER_WAIT_MS) {
+        break
+      }
+      this.handleLog(
+        `Order ${order.clientOrderId} is gone from the exchange but still reported ${resting.status}. Ask again in ${delay}ms`,
+      )
+      await this.sleepBeforeCancelRetry(delay)
+      // The user stream may have settled it meanwhile.
+      if (!(await this.findRestingOrder(order))) {
+        return null
+      }
+      real = await this._handleUnknownOrder(order.clientOrderId, order.symbol)
+      resting = real ? null : await this.findRestingOrder(order)
+    }
+    if (resting) {
+      this.queueCancelRetry(resting, reason, args)
+    }
+    return real
+  }
+
   /**
    * A deferred cancel re-send found the order filled. The base bot has no
    * deal to settle it against; the DCA / Combo helper sells it like any other
@@ -15289,8 +15356,8 @@ class MainBot<T extends IMainBot> {
         )
         // Still resting: keep asking on spec `178`'s deferred ladder until the
         // venue says it is cancelled or filled.
-        const current = real ? null : await this.findOwnOrder(order.clientOrderId)
-        if (current && ['NEW', 'PARTIALLY_FILLED'].includes(current.status)) {
+        const current = real ? null : await this.findRestingOrder(order)
+        if (current) {
           this.queueCancelRetry(current, reason, [
             setErrors,
             removeFromLocal,
@@ -15299,6 +15366,16 @@ class MainBot<T extends IMainBot> {
         }
         return real
       }
+      // The order of a deal that is no longer open, which the venue says is
+      // gone or going: settle it before returning. Spec 526 §1.2.
+      const lookUpOrder = () =>
+        teardown && this.cancelRetryWanted(order)
+          ? this.settleGoneOrder(order, `${request.reason ?? ''}`, [
+              setErrors,
+              removeFromLocal,
+              promotePartialToFilled,
+            ])
+          : this._handleUnknownOrder(order.clientOrderId, order.symbol)
       if (request.status === StatusEnum.notok) {
         for (const m of unknownOrderMessages) {
           if (request.reason.toLowerCase().indexOf(m.toLowerCase()) !== -1) {
@@ -15306,10 +15383,7 @@ class MainBot<T extends IMainBot> {
               `Send cancel request ${order.clientOrderId}. Order not found`,
             )
             this.endMethod(_id)
-            return await this._handleUnknownOrder(
-              order.clientOrderId,
-              order.symbol,
-            )
+            return await lookUpOrder()
           }
         }
         if (isCancelInProgressReason(request.reason)) {
@@ -15318,10 +15392,7 @@ class MainBot<T extends IMainBot> {
           )
           await sleep(5000)
           this.endMethod(_id)
-          return await this._handleUnknownOrder(
-            order.clientOrderId,
-            order.symbol,
-          )
+          return await lookUpOrder()
         }
         if (
           isRateLimitReason(request.reason) ||
