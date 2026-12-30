@@ -281,6 +281,64 @@ const processRestart = async (t: ReturnType<typeof makeBot>) => {
   await boot(t, true)
 }
 
+/**
+ * The user starts a stopped grid. `start()` sweeps the book and notes that no
+ * ladder stands before it reaches `swapAssets`; the note itself is pinned over
+ * the real `start()` in gridBudgetRefusal.spec.ts.
+ */
+const userStart = async (
+  t: ReturnType<typeof makeBot>,
+  buyType: BuyTypeEnum | undefined,
+  swap: 'refused' | 'filled' = 'refused',
+) => {
+  const { bot } = t
+  t.sent.length = 0
+  bot.restart = false
+  bot.serviceRestart = false
+  bot.swapAssetsStarted = false
+  bot.swapLock = false
+  bot.data = { ...bot.data, status: 'closed', symbol: {} }
+  bot.getUserFee = async () => ({ maker: 0.0002, taker: 0.0004 })
+  bot.checkAssets = async () =>
+    new Map([['USDT', { free: swap === 'filled' ? 1e9 : 1, locked: 0 }]])
+  bot.sendEndProcess = () => undefined
+  bot.botEventDb = { createData: () => undefined }
+  bot.calculatePosition = async () => undefined
+  bot.sendOrderToExchange = async (o: Order) => {
+    t.sent.push(`SWAP ${o.side}`)
+    return { ...o, status: 'FILLED', price: `${t.market.price}` }
+  }
+  bot.start = async () => {
+    bot.data.status = 'open'
+    for (const [id, o] of t.rows) if (o.status === 'NEW') t.rows.delete(id)
+    bot.grids = null
+    bot.prevGrids = null
+    bot.orders.clear()
+    bot._lastFilled = null
+    await bot.loadOrders()
+    await bot.generateGrids()
+    await bot.noteLadderUnplaced()
+    const placed = new Promise<void>((r) => {
+      const real = Grid_.prototype.limitOrders
+      bot.limitOrders = async (...a: unknown[]) => {
+        await real.apply(bot, a)
+        r()
+      }
+    })
+    bot.runAfterLoading = async () => undefined
+    await bot.swapAssets()
+    if (buyType !== BuyTypeEnum.all || swap === 'filled') await placed
+    delete bot.limitOrders
+  }
+  await bot.setStatus('open', false, buyType)
+}
+
+/** Stopped, then edited: only the stored settings change. */
+const editStopped = (t: ReturnType<typeof makeBot>, range: Range) => {
+  for (const [id, o] of t.rows) if (o.status === 'NEW') t.rows.delete(id)
+  t.bot.data.settings = { ...t.bot.data.settings, ...range }
+}
+
 const above = (p: number) => LEVELS.filter((l) => l > p)
 const below = (p: number) => LEVELS.filter((l) => l < p)
 
@@ -383,5 +441,84 @@ describe('grid range edit: ladder anchor (spec 620)', () => {
     await edit(t, EDITED)
     expect(t.resting('BUY')).to.deep.equal(below(120))
     expect(t.bot.data.gridLiveAnchor).to.equal(undefined)
+  })
+
+  // Range 66.08-78.08 moved to 64.08-76.08 while stopped, last fill BUY 66.08.
+  const RAN: Range = { lowPrice: 66.08, topPrice: 78.08, levels: 30 }
+  const MOVED: Range = { lowPrice: 64.08, topPrice: 76.08, levels: 30 }
+  const refusedStart = async () => {
+    const t = makeBot(
+      { price: 66.08, side: 'BUY', at: NOW - 4 * HOUR },
+      { range: RAN },
+    )
+    t.market.price = 64.38
+    editStopped(t, MOVED)
+    await userStart(t, BuyTypeEnum.all)
+    expect(t.resting('BUY')).to.deep.equal([])
+    expect(t.resting('SELL')).to.deep.equal([])
+    return t
+  }
+
+  it('§5.1 a restart after a refused start buys nothing above the market', async () => {
+    const t = await refusedStart()
+    await edit(t, {})
+    expect(t.resting('BUY').filter((p) => p >= 64.38)).to.deep.equal([])
+    expect(t.resting('SELL').length).to.be.greaterThan(25)
+  })
+
+  it('§5.1 also when the process restarts instead', async () => {
+    const t = await refusedStart()
+    await processRestart(t)
+    expect(t.resting('BUY').filter((p) => p >= 64.38)).to.deep.equal([])
+    expect(t.resting('SELL').length).to.be.greaterThan(25)
+  })
+
+  it('§5.1 also when the range is edited once more in between', async () => {
+    const t = await refusedStart()
+    await edit(t, { lowPrice: 63.68, topPrice: 75.68 })
+    expect(t.resting('BUY').filter((p) => p >= 64.38)).to.deep.equal([])
+  })
+
+  it('§5.2 the ladder placed by that restart stays in place', async () => {
+    const t = await refusedStart()
+    await edit(t, {})
+    t.market.price = 65.1
+    await processRestart(t)
+    expect(t.sent).to.deep.equal([])
+  })
+
+  it('§5.2 also when a process restart placed it', async () => {
+    const t = await refusedStart()
+    await processRestart(t)
+    t.market.price = 65.1
+    await processRestart(t)
+    expect(t.sent).to.deep.equal([])
+  })
+
+  it('§5.3 a filled start swap leaves no note behind', async function () {
+    this.timeout(20000)
+    const t = makeBot(LAST_BUY, { range: EDITED })
+    t.market.price = 151
+    await userStart(t, BuyTypeEnum.all, 'filled')
+    expect(t.sent[0]).to.equal('SWAP BUY')
+    expect(t.resting('BUY').length).to.be.greaterThan(0)
+    expect(t.bot.data.gridLiveAnchor).to.equal(null)
+  })
+
+  it('§5.4 a futures grid is not noted', async () => {
+    const t = makeBot(LAST_BUY, { futures: true })
+    await t.bot.noteLadderUnplaced()
+    expect(t.bot.data.gridLiveAnchor).to.equal(undefined)
+  })
+
+  it('§6.1 a start that names no funding choice buys nothing up front', async () => {
+    const t = makeBot(LAST_BUY, { range: EDITED })
+    t.market.price = 151
+    // The same instance was started with "buy all" before it was stopped.
+    t.bot.swapType = BuyTypeEnum.all
+    await userStart(t, undefined)
+    expect(t.sent.filter((s) => s.startsWith('SWAP'))).to.deep.equal([])
+    expect(t.resting('BUY')).to.deep.equal(below(150))
+    expect(t.resting('SELL')).to.deep.equal(above(150))
   })
 })

@@ -324,6 +324,35 @@ describe('grid bot refuses a budget below the exchange minimum (spec 068)', () =
     })
   })
 
+  describe('spec 620 §5 a refused start notes that no ladder stands', () => {
+    const refused = async (futures: boolean) => {
+      const bot = makeBot({ budget: 5, futures })
+      const writes: Record<string, unknown>[] = []
+      bot.updateData = async (d: Record<string, unknown>) => {
+        writes.push(d)
+      }
+      bot.swapAssets = async () => {
+        throw new Error('a refused start must not reach the start order')
+      }
+      bot.serviceRestart = false
+      stubStartIo(bot)
+      await bot.start()
+      return { bot, writes }
+    }
+
+    it('start() stores it on a spot grid', async () => {
+      const { bot, writes } = await refused(false)
+      expect(bot.errors).to.have.length(1)
+      expect(bot.data.gridLiveAnchor).to.include({ price: 0, low: LOW })
+      expect(writes.some((w) => 'gridLiveAnchor' in w)).to.equal(true)
+    })
+
+    it('start() leaves a futures grid alone', async () => {
+      const { bot } = await refused(true)
+      expect(bot.data.gridLiveAnchor).to.equal(undefined)
+    })
+  })
+
   describe('§4.7 a service restart is never refused', () => {
     it('start() reaches the start path with the service-restart flag set', async () => {
       const bot = makeBot({ budget: 5 })

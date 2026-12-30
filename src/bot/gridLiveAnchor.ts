@@ -59,3 +59,15 @@ export function gridLiveAnchorPoint(
   }
   return { price: anchor.price, side: OrderSideEnum.buy }
 }
+
+/**
+ * Whether the grid's orders were taken down for a start whose ladder was never
+ * placed: noted as an anchor without a price. The last fill then belongs to a
+ * ladder that is gone, whatever the range is now. A newer fill ends the note.
+ */
+export function gridLadderUnplaced(
+  anchor: GridLiveAnchor | null | undefined,
+  lastEventAt: number,
+): boolean {
+  return !!anchor && anchor.price === 0 && anchor.at > lastEventAt
+}

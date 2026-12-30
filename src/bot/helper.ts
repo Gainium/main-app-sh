@@ -115,6 +115,7 @@ import { DealStats } from './worker/statsService'
 import { botMonitor, CalculateGridLiveStatsParams } from './botMonitor'
 import { priceMovedSince } from './priceStreamGap'
 import {
+  gridLadderUnplaced,
   gridLiveAnchorPoint,
   gridRangeChanged,
   ladderCrossesPrice,
@@ -669,7 +670,13 @@ function createBotHelper<
       if (status === 'closed') {
         await this.stop(cancelPartiallyFilled, closeType)
       } else if (status === 'open') {
-        this.swapType = buyType ?? this.swapType
+        // A start that names no funding choice uses what the account holds. The
+        // choice of an earlier start may still be in memory; it only counts
+        // while that start is waiting for its price (spec 413).
+        const waiting =
+          !this.data?.haveStarted && currentStatus !== BotStatusEnum.closed
+        this.swapType =
+          buyType ?? (waiting ? this.swapType : BuyTypeEnum.proceed)
         this.swapOrderQty = buyAmount ?? this.swapOrderQty
         this.swapSellCount =
           +(buyCount ?? `${this.swapSellCount}`) || this.swapSellCount
@@ -984,6 +991,9 @@ function createBotHelper<
         this.handleLog('Swap order status FILLED, run limitOrders()')
         await this.generateInitialBalances(parseFloat(order.price))
         await this.calculatePosition(order)
+        if (this.data?.gridLiveAnchor) {
+          await this.saveGridLiveAnchor(null)
+        }
         this.limitOrders(this.botId, OrderSideEnum.buy, +order.price)
       }
     }
@@ -1852,16 +1862,20 @@ function createBotHelper<
             }
           }
           const moved = this.ladderAnchorSinceFill()
-          let lastPrice = moved?.price ?? _lastPrice
+          const unplaced = !moved && this.ladderUnplaced()
+          let lastPrice = moved?.price ?? (unplaced ? undefined : _lastPrice)
           if (!lastPrice) {
             lastPrice = await this.getLatestPrice(pair)
+          }
+          if (unplaced && lastPrice) {
+            await this.saveLivePriceAnchor(lastPrice)
           }
           if (lastPrice) {
             await this.generateCurrentGrids(
               lastPrice,
               moved
                 ? moved.side
-                : this.lastFilled?.side
+                : !unplaced && this.lastFilled?.side
                   ? this.lastFilled.side === 'BUY'
                     ? OrderSideEnum.buy
                     : OrderSideEnum.sell
@@ -2230,7 +2244,10 @@ function createBotHelper<
       try {
         const fill = this.lastFilled
         const fillPrice = fill ? parseFloat(fill.origPrice || fill.price) : NaN
-        const anchored = !!fill && this.isPriceOnCurrentGrid(fillPrice)
+        const anchored =
+          !!fill &&
+          !this.ladderUnplaced() &&
+          this.isPriceOnCurrentGrid(fillPrice)
         const moved = this.ladderAnchorSinceFill()
         const price = moved
           ? moved.price
@@ -4157,6 +4174,7 @@ function createBotHelper<
                 lastBalanceChange: null,
               })
             }
+            await this.noteLadderUnplaced()
           }
         }
         // Spec 366: once the book is swept the grid is placed again, and that
@@ -4388,13 +4406,36 @@ function createBotHelper<
           ? gridLiveAnchorPoint(
               d.gridLiveAnchor,
               d.settings,
-              Math.max(
-                this.lastFilled?.updateTime ?? 0,
-                this.currentGridTrailing()?.lastMoveAt ?? 0,
-              ),
+              this.lastLadderEventAt(),
             )
           : null
       return live ?? this.trailingMoveAnchor()
+    }
+
+    /** The last fill or trailing move, whichever is newer. */
+    private lastLadderEventAt() {
+      return Math.max(
+        this.lastFilled?.updateTime ?? 0,
+        this.currentGridTrailing()?.lastMoveAt ?? 0,
+      )
+    }
+
+    /**
+     * Spec 620 §5: a start took the orders down and may still be refused before
+     * it places any. Until a ladder stands, the last fill anchors nothing.
+     */
+    private async noteLadderUnplaced() {
+      if (!this.data || this.data.settings.futures) {
+        return
+      }
+      await this.saveLivePriceAnchor(0)
+    }
+
+    private ladderUnplaced() {
+      return (
+        !this.data?.settings.futures &&
+        gridLadderUnplaced(this.data?.gridLiveAnchor, this.lastLadderEventAt())
+      )
     }
 
     /** Spec 620: the settings the ladder was last placed for, on a reload. */
@@ -4414,10 +4455,11 @@ function createBotHelper<
       if (!d) {
         return { side: OrderSideEnum.buy }
       }
-      const { pair, lowPrice, topPrice, levels, futures } = d.settings
+      const { pair, lowPrice, topPrice, futures } = d.settings
       const rangeEdited =
         !futures && !!before && gridRangeChanged(before, d.settings)
-      if (this.restart) {
+      const keepsLadder = this.restart && !this.ladderUnplaced()
+      if (keepsLadder) {
         const placed = rangeEdited
           ? this.trailingMoveAnchor()
           : this.ladderAnchorSinceFill()
@@ -4428,7 +4470,7 @@ function createBotHelper<
       // A directional futures ladder is reduce-only on one side, so its split
       // has to keep matching the position: it stays on the last fill.
       const live = futures ? 0 : await this.getLatestPrice(pair)
-      if (this.restart && this.lastFilled) {
+      if (keepsLadder && this.lastFilled) {
         const price = parseFloat(this.lastFilled.price)
         const side =
           this.lastFilled.side === 'BUY'
@@ -4469,14 +4511,23 @@ function createBotHelper<
       if (!(live > 0)) {
         return { side: OrderSideEnum.buy }
       }
+      await this.saveLivePriceAnchor(live)
+      return { side: OrderSideEnum.buy, price: live }
+    }
+
+    /** The current range's ladder is placed from this price; 0 when none is. */
+    private async saveLivePriceAnchor(price: number) {
+      if (!this.data) {
+        return
+      }
+      const { lowPrice, topPrice, levels } = this.data.settings
       await this.saveGridLiveAnchor({
-        price: live,
+        price,
         at: Date.now(),
         low: +lowPrice,
         top: +topPrice,
         levels: +levels,
       })
-      return { side: OrderSideEnum.buy, price: live }
     }
 
     private async saveGridLiveAnchor(gridLiveAnchor: GridLiveAnchor | null) {

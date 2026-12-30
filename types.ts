@@ -470,6 +470,7 @@ export interface BotSettings extends BaseSettings {
 
 /** Spec 620: a spot ladder placed from the live price, not from a fill. */
 export type GridLiveAnchor = {
+  /** 0: the orders were taken down and no ladder has replaced them yet. */
   price: number
   at: number
   low: number
