@@ -4871,16 +4871,13 @@ function createDCABotHelper<
     }
 
     /**
-     * Deal writes sent and not answered yet, per futures deal. Optional so a
+     * Deal writes sent and not answered yet, per deal. Optional so a
      * prototype-built instance works.
      */
-    private dealWrites?: Map<string, Promise<unknown>>
+    private unansweredDealWrites?: Map<string, Promise<unknown>>
 
     private trackDealWrite(dealId: string, write: Promise<unknown>) {
-      if (!this.futures) {
-        return
-      }
-      const writes = (this.dealWrites ??= new Map())
+      const writes = (this.unansweredDealWrites ??= new Map())
       const pending: Promise<unknown> = Promise.all([
         writes.get(dealId),
         write.catch(() => undefined),
@@ -4903,7 +4900,7 @@ function createDCABotHelper<
         `${fullDeal.deal._id}@${fullDeal.deal.botId}saveDeal`,
     )
     private async pendingDealWrites(fullDeal: FullDeal<ExcludeDoc<Deal>>) {
-      return { settled: this.dealWrites?.get(`${fullDeal.deal._id}`) }
+      return { settled: this.unansweredDealWrites?.get(`${fullDeal.deal._id}`) }
     }
 
     /**
@@ -16208,18 +16205,27 @@ function createDCABotHelper<
 
             let written: Promise<unknown> = Promise.resolve()
             if (this.shouldProceed()) {
-              written = this.dealsDb
-                .updateData({ _id: dealId } as any, {
-                  $set: {
-                    commission: dealData.commission,
-                    profit: dealData.profit,
-                    updateTime: dealData.updateTime,
-                    lastPrice: dealData.lastPrice,
-                    currentBalances: dealData.currentBalances,
-                    'levels.complete': dealData.levels.complete,
-                    assets: dealData.assets,
-                  },
-                })
+              // Main-app spec 621: the close's own write, sent just before
+              // and not awaited, holds these fields without the sweep. This
+              // write goes out once that one is answered. Read before
+              // `trackDealWrite` below, or it would wait for itself.
+              const { settled } = await this.pendingDealWrites({
+                deal: dealData,
+              } as FullDeal<ExcludeDoc<Deal>>)
+              written = Promise.resolve(settled)
+                .then(() =>
+                  this.dealsDb.updateData({ _id: dealId } as any, {
+                    $set: {
+                      commission: dealData.commission,
+                      profit: dealData.profit,
+                      updateTime: dealData.updateTime,
+                      lastPrice: dealData.lastPrice,
+                      currentBalances: dealData.currentBalances,
+                      'levels.complete': dealData.levels.complete,
+                      assets: dealData.assets,
+                    },
+                  }),
+                )
                 .then((res) => {
                   if (res.status === StatusEnum.notok) {
                     this.handleWarn(
