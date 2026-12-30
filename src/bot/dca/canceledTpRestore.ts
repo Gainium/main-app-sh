@@ -14,6 +14,14 @@ import { BotStatusEnum, DCADealStatusEnum } from '../../../types'
 
 /** How long after the cancel report the deal is looked at again. */
 export const canceledTpRestoreDelayMs = 15_000
+
+/**
+ * How long to wait before looking again at a take-profit the venue refused
+ * for want of reduce-only room: 1 minute, doubling, at most 15. Spec `523`.
+ */
+export const refusedTpRetryDelayMs = (attempt: number): number =>
+  Math.min(60_000 * 2 ** attempt, 15 * 60_000)
+
 /** Re-arms allowed while a reconcile holds the book (spec 095 §4.5). */
 export const canceledTpRestoreMaxDeferrals = 20
 

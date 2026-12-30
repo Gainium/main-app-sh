@@ -15,7 +15,10 @@ import { createRequire } from 'module'
 import RedisClient from '../../db/redis'
 import MainBot from '../main'
 import { getErrorSubType } from '../utils'
-import { takeProfitCanceledPositionGoneMessage } from './positionReconcile'
+import {
+  dcaOrderCanceledPositionGoneMessage,
+  takeProfitCanceledPositionGoneMessage,
+} from './positionReconcile'
 import {
   BotStatusEnum,
   DCADealStatusEnum,
@@ -71,6 +74,9 @@ type Over = {
   /** Orders the venue does not cancel. */
   refusesCancel?: string[]
 }
+
+/** Bybit, when other reduce-only orders already cover the position. */
+const NO_ROOM = 'orderQty will be truncated to zero.'
 
 const flat = { status: StatusEnum.ok, data: [] as any[] }
 const unreadable = { status: StatusEnum.notok, data: null, reason: 'timeout' }
@@ -136,6 +142,10 @@ const build = (over: Over = {}) => {
   })
   class TestBot extends Helper {
     venue: any = flat
+    /** What the venue answers a take-profit with, when it refuses it. */
+    refusesTp?: string
+    /** Runs while the position is being read. */
+    onRead?: () => void
     math = { round: (v: number) => v }
     sent: any[] = []
     canceled: string[] = []
@@ -159,6 +169,7 @@ const build = (over: Over = {}) => {
     exchange: any = {
       futures_getPositions: async () => {
         this.reads += 1
+        this.onRead?.()
         if (this.venue === 'throws') {
           throw new Error('socket hang up')
         }
@@ -238,6 +249,9 @@ const build = (over: Over = {}) => {
     }
     async sendGridToExchange(order: any) {
       this.sent.push(order)
+      if (this.refusesTp && order.type === TypeOrderEnum.dealTP) {
+        return this.refusesTp
+      }
       this.rows.push(row(order))
       return row(order)
     }
@@ -537,4 +551,215 @@ describe('505 DCA orders of a position closed on the exchange', () => {
       expect(tps(bot)).to.equal(1)
     })
   }
+
+  describe('523 a canceled DCA order is put back only onto a live position', () => {
+    const minutes = (n: number) => clock.tickAsync(n * 60 * 1000 + 1000)
+
+    for (const status of [BotStatusEnum.closed, BotStatusEnum.open]) {
+      it(`§3.1 ${status} bot, venue flat, nothing read before: not sent`, async () => {
+        const bot = build({ status })
+        expect(await outsideCancel(bot)).to.equal(false)
+        expect(bot.reads).to.equal(1)
+        expect(bot.sent).to.deep.equal([])
+        expect(bot.canceled).to.deep.equal(['D-RO-5'])
+        expect(bot.events.map((e: any) => e.description)).to.deep.equal([
+          dcaOrderCanceledPositionGoneMessage({
+            dealId: DEAL_ID,
+            symbol: SYMBOL,
+            exchange: ExchangeEnum.bybitUsdm,
+          }),
+        ])
+      })
+    }
+
+    it('§3.1 the position closes after the TP refusal: the canceled entry is not sent', async () => {
+      const bot = build()
+      bot.venue = position(-60)
+      await bot.checkRefusedRestingTpPosition(bot.deal, NO_ROOM)
+      bot.venue = flat
+      expect(await outsideCancel(bot)).to.equal(false)
+      expect(bot.sent).to.deep.equal([])
+      expect(bot.events.length).to.equal(1)
+    })
+
+    it('§3.1 a second canceled entry is held without another read or warning', async () => {
+      const bot = build()
+      await outsideCancel(bot)
+      expect(await bot.replaceVenueCanceled(bot.rows[1])).to.equal(false)
+      expect(bot.reads).to.equal(1)
+      expect(bot.sent).to.deep.equal([])
+      expect(bot.events.length).to.equal(1)
+    })
+
+    it('§3.1 the position comes back: TP and ladder return', async () => {
+      const bot = build()
+      await outsideCancel(bot)
+      bot.venue = position(-60)
+      await minutes(1)
+      expect(tps(bot)).to.equal(1)
+      expect(entries(bot)).to.equal(2)
+    })
+
+    it('§3.1 hedge mode: the other side of the symbol is not this deal', async () => {
+      const bot = build({ hedge: true })
+      bot.venue = position(60, 'LONG')
+      expect(await outsideCancel(bot)).to.equal(false)
+      expect(bot.sent).to.deep.equal([])
+    })
+
+    for (const [name, answer] of [
+      ['held', position(-60)],
+      ['an error', unreadable],
+      ['no answer', undefined],
+      ['a throw', 'throws'],
+    ] as const) {
+      it(`§3.2 position read gives ${name}: the entry is sent`, async () => {
+        const bot = build()
+        bot.venue = answer
+        expect(await outsideCancel(bot)).to.equal(true)
+        expect(bot.reads).to.equal(1)
+        expect(sentTypes(bot)).to.deep.equal([TypeOrderEnum.dealRegular])
+        expect(bot.canceled).to.deep.equal([])
+        expect(bot.events).to.deep.equal([])
+        expect(store.size).to.equal(0)
+      })
+    }
+
+    it('§3.2 one-way, an opposite deal may net it out: left to spec 285, no hold', async () => {
+      const bot = build({ opposing: true })
+      expect(await outsideCancel(bot)).to.equal(true)
+      expect(entries(bot)).to.equal(0)
+      expect(bot.logs.join()).to.contain('holds the opposite direction')
+      expect(bot.canceled).to.deep.equal([])
+      expect(store.size).to.equal(0)
+    })
+
+    it('§3.3 the deal closes, or drops the level, during the read: not sent', async () => {
+      const closing = build()
+      closing.venue = position(-60)
+      closing.onRead = () => (closing.deal.closeByTp = true)
+      const dropped = build()
+      dropped.venue = position(-60)
+      dropped.onRead = () => (dropped.deal.currentOrders = [])
+      for (const bot of [closing, dropped]) {
+        expect(await outsideCancel(bot)).to.equal(false)
+        expect(bot.reads).to.equal(1)
+        expect(bot.sent).to.deep.equal([])
+      }
+    })
+
+    for (const status of [BotStatusEnum.closed, BotStatusEnum.open]) {
+      it(`§3.4 ${status} bot, held at the refusal, then flat: entries canceled`, async () => {
+        const bot = build({ status })
+        bot.venue = position(-60)
+        await bot.checkRefusedRestingTpPosition(bot.deal, NO_ROOM)
+        expect(bot.canceled).to.deep.equal([])
+        bot.venue = flat
+        await minutes(1)
+        expect(bot.canceled).to.deep.equal(['D-RO-4', 'D-RO-5'])
+        expect(bot.sent).to.deep.equal([])
+        expect(bot.settled).to.deep.equal([])
+      })
+    }
+
+    for (const [name, answer] of [
+      ['held', position(-60)],
+      ['no answer', unreadable],
+    ] as const) {
+      it(`§3.4 ${name}: the TP is sent again after a minute, once`, async () => {
+        const bot = build()
+        bot.venue = answer
+        await bot.checkRefusedRestingTpPosition(bot.deal, NO_ROOM)
+        expect(bot.sent).to.deep.equal([])
+        await minutes(1)
+        expect(tps(bot)).to.equal(1)
+        await minutes(120)
+        expect(tps(bot)).to.equal(1)
+        expect(entries(bot)).to.equal(0)
+      })
+    }
+
+    it('§3.4 still refused: 1, 2, 4, 8, then every 15 minutes, never closed', async () => {
+      const bot = build()
+      bot.venue = position(-60)
+      bot.refusesTp = NO_ROOM
+      const at: number[] = []
+      const start = Date.now()
+      const push = bot.sent.push.bind(bot.sent)
+      bot.sent.push = (o: any) => {
+        at.push(Math.round((Date.now() - start) / 60000))
+        return push(o)
+      }
+      await bot.checkRefusedRestingTpPosition(bot.deal, NO_ROOM)
+      await minutes(61)
+      expect(at).to.deep.equal([1, 3, 7, 15, 30, 45, 60])
+      expect(bot.settled).to.deep.equal([])
+      bot.refusesTp = undefined
+      await minutes(15)
+      expect(at.length).to.equal(8)
+      await minutes(120)
+      expect(at.length).to.equal(8)
+    })
+
+    it('§3.4 the wait starts over once a TP was accepted', async () => {
+      const bot = build()
+      bot.venue = position(-60)
+      bot.refusesTp = NO_ROOM
+      await bot.checkRefusedRestingTpPosition(bot.deal, NO_ROOM)
+      await minutes(8)
+      bot.refusesTp = undefined
+      await minutes(8)
+      const accepted = bot.rows.find((o: any) => o.typeOrder === 'dealTP')
+      accepted.status = 'CANCELED'
+      const before = tps(bot)
+      await bot.checkRefusedRestingTpPosition(bot.deal, NO_ROOM)
+      await minutes(1)
+      expect(tps(bot)).to.equal(before + 1)
+    })
+
+    it('§3.4 several refusals in one pass count once', async () => {
+      const bot = build()
+      bot.venue = position(-60)
+      for (let i = 0; i < 4; i += 1) {
+        await bot.checkRefusedRestingTpPosition(bot.deal, NO_ROOM)
+      }
+      await minutes(1)
+      expect(tps(bot)).to.equal(1)
+    })
+
+    it('§3.4 ends when the deal closes', async () => {
+      const bot = build()
+      bot.venue = position(-60)
+      await bot.checkRefusedRestingTpPosition(bot.deal, NO_ROOM)
+      bot.deal.deal.status = DCADealStatusEnum.closed
+      const { reads } = bot
+      await minutes(120)
+      expect(bot.sent).to.deep.equal([])
+      expect(bot.reads).to.equal(reads)
+    })
+
+    it('§3.4 another refusal schedules nothing', async () => {
+      const bot = build()
+      bot.venue = position(-60)
+      await bot.checkRefusedRestingTpPosition(bot.deal, 'position is zero')
+      await minutes(120)
+      expect(bot.sent).to.deep.equal([])
+    })
+
+    it('§3.5 the reading is logged', async () => {
+      const bot = build()
+      bot.venue = position(-60)
+      await bot.checkRefusedRestingTpPosition(bot.deal, NO_ROOM)
+      expect(bot.logs.join()).to.contain('venue still holds -60')
+    })
+
+    for (const over of [{ futures: false }, { botType: 'combo' }]) {
+      it(`§3.7 unchanged for ${JSON.stringify(over)}`, async () => {
+        const bot = build(over)
+        expect(await outsideCancel(bot)).to.equal(true)
+        expect(bot.reads).to.equal(0)
+        expect(entries(bot)).to.equal(1)
+      })
+    }
+  })
 })

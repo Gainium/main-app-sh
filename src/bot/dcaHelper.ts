@@ -324,7 +324,10 @@ import {
   shouldBookCanceledRegularFill,
 } from './dca/canceledRegularFill'
 import { venueCanceledDcaLevel } from './venueCancelReplace'
-import { balanceRefusalGaveUpNotice } from './marketClosedRetry'
+import {
+  balanceRefusalGaveUpNotice,
+  isReduceOnlyRoomRefusal,
+} from './marketClosedRetry'
 import { closeOrderQuoteMinimum, reachesMinimumLot } from './closeOrderMinValue'
 import {
   baseEntryCancelSettleAttempts,
@@ -415,6 +418,7 @@ import {
 } from './dca/baseEntryRemainder'
 import {
   canceledTpRestoreDelayMs,
+  refusedTpRetryDelayMs,
   canceledTpRestoreMaxDeferrals,
   decideCanceledTpRestore,
   isUnattributedUnfilledTpCancel,
@@ -582,8 +586,8 @@ import {
   dealPositionGoneMessage,
   reconcileDealAgainstVenue,
   reconcileSpotDealAgainstVenue,
-  restingTpPositionGoneMessage,
-  takeProfitCanceledPositionGoneMessage,
+  positionGoneTexts,
+  type PositionGoneCause,
   findVenuePosition,
   dealClosedFromVenueFillsMessage,
   dealClosedOutsideProfitUnknownMessage,
@@ -1833,6 +1837,8 @@ function createDCABotHelper<
      * (spec `095`). Cleared by `clearClassProperties`.
      */
     canceledTpRestoreTimers: Map<string, NodeJS.Timeout> = new Map()
+    /** Refused take-profits looked at again so far, per deal. Spec `523`. */
+    private refusedTpRetries?: Map<string, number>
     /**
      * Pending cancels of a `start` deal whose base order was cancelled off the
      * venue unfilled, one per deal. Cleared by `clearClassProperties`.
@@ -38372,22 +38378,33 @@ function createDCABotHelper<
         return this.replaceHeldTakeProfit(order)
       }
       const dealId = `${order.dealId ?? ''}`
-      const findDeal = dealId ? this.getDeal(dealId) : undefined
+      const openDeal = () => {
+        const found = dealId ? this.getDeal(dealId) : undefined
+        return found &&
+          found.deal.status === DCADealStatusEnum.open &&
+          !found.closeBySl &&
+          !found.closeByTp &&
+          !this.dealBookRebuildInFlight(dealId)
+          ? found
+          : undefined
+      }
+      const before = openDeal()
+      if (!before) {
+        return false
+      }
       if (
-        !findDeal ||
-        findDeal.deal.status !== DCADealStatusEnum.open ||
-        findDeal.closeBySl ||
-        findDeal.closeByTp
+        (await this.holdDcaOrderForGonePosition(dealId)) ||
+        // Spec `523` §3.1: nothing may have read the position since it closed.
+        (await this.dealPositionGone(before, 'entryCanceled'))
       ) {
-        return false
-      }
-      if (this.dealBookRebuildInFlight(dealId)) {
-        return false
-      }
-      if (await this.holdDcaOrderForGonePosition(dealId)) {
         this.handleLog(
           `Deal ${dealId}: ${order.clientOrderId} not placed again, the exchange holds no position for the deal`,
         )
+        return false
+      }
+      // Spec `523` §3.3: the deal can have changed while the venue answered.
+      const findDeal = openDeal()
+      if (!findDeal) {
         return false
       }
       const level = venueCanceledDcaLevel({
@@ -38992,7 +39009,28 @@ function createDCABotHelper<
       this.canceledTpRestoreTimers.set(key, timer)
     }
 
-    armCanceledTpRestore(dealId: string, deferrals: number) {
+    /**
+     * Spec `523` §3.4. The venue refused the deal's take-profit for want of
+     * reduce-only room and the position is not known to be gone: look again
+     * later, less often each time. `restoreCanceledTp` reads the position
+     * before it sends. A check already pending serves this refusal too, so a
+     * ladder refused in one pass counts once.
+     */
+    private armRefusedTpRetry(dealId: string) {
+      if (this.canceledTpRestoreTimers.get(dealId)) {
+        return
+      }
+      this.refusedTpRetries ??= new Map()
+      const attempt = this.refusedTpRetries.get(dealId) ?? 0
+      this.refusedTpRetries.set(dealId, attempt + 1)
+      this.armCanceledTpRestore(dealId, 0, refusedTpRetryDelayMs(attempt))
+    }
+
+    armCanceledTpRestore(
+      dealId: string,
+      deferrals: number,
+      delayMs = canceledTpRestoreDelayMs,
+    ) {
       const pending = this.canceledTpRestoreTimers.get(dealId)
       if (pending) {
         clearTimeout(pending)
@@ -39004,7 +39042,7 @@ function createDCABotHelper<
             `Cannot restore canceled TP of deal ${dealId}: ${(e as Error)?.message ?? e}`,
           ),
         )
-      }, canceledTpRestoreDelayMs)
+      }, delayMs)
       this.canceledTpRestoreTimers.set(dealId, timer)
     }
 
@@ -39079,6 +39117,7 @@ function createDCABotHelper<
         return
       }
       if (decision.action === 'skip') {
+        this.refusedTpRetries?.delete(dealId)
         this.handleLog(
           `Deal ${dealId} canceled TP not restored: ${decision.reason}`,
         )
@@ -39087,11 +39126,11 @@ function createDCABotHelper<
       if (!deal) {
         return
       }
-      if (await this.canceledTpPositionGone(deal)) {
+      if (await this.dealPositionGone(deal, 'canceled')) {
         return
       }
       this.handleLog(
-        `Deal ${dealId} lost ${missing.length} of ${planned.length} take-profit order(s) to an external cancel. Placing ${missing.length} TP order(s) again`,
+        `Deal ${dealId} lost ${missing.length} of ${planned.length} take-profit order(s) to an external cancel or a refusal. Placing ${missing.length} TP order(s) again`,
       )
       await this.placeOrdersHoldingDealLock(
         this.botId,
@@ -45549,6 +45588,7 @@ function createDCABotHelper<
         // cancels it seconds later, so clearing here restarted the hour of
         // spec `277` §1.3 on every DCA fill and the deal was never closed.
         // Only a position read that finds the position ends it.
+        this.refusedTpRetries?.delete(dealId)
         return result
       }
       const refused = this.convertGridToOrder(order, sendOptions, ed)
@@ -45601,16 +45641,25 @@ function createDCABotHelper<
       // deal"; here it only decides whether to hold the take-profit back.
       const { answered, verdict } = await this.readDealPosition(symbol)
       if (!verdict.closeDeal) {
+        const entriesHeld = await this.goneEntriesHeld(dealId)
         if (answered) {
           await this.endRestingTpGoneEpisode(dealId)
           // Spec `505` §3.5: a hold on the deal's entries outlives the episode.
-          if (await this.goneEntriesHeld(dealId)) {
+          if (entriesHeld) {
             await this.armRestingTpGoneRecheck(dealId, {}, goneEntriesRecheckMs)
           }
         }
-        this.handleDebug(
-          `Deal ${dealId} TP refused (${reason}); ${verdict.verdict} — the take profit is retried as usual`,
+        this.handleLog(
+          `Deal ${dealId} TP refused (${reason}); ${verdict.verdict} — the take profit is retried`,
         )
+        // Under a hold the re-read above already retries the take-profit.
+        if (
+          !entriesHeld &&
+          this.holdsGoneEntries() &&
+          isReduceOnlyRoomRefusal(reason)
+        ) {
+          this.armRefusedTpRetry(dealId)
+        }
         return
       }
       await this.noteDealPositionGone(deal, reason, verdict.verdict, 'refused')
@@ -45621,14 +45670,14 @@ function createDCABotHelper<
      * orders off the book (spec `505`), keep its take-profit back, and close
      * the deal once that answer has stood for an hour (spec `277` §1.3).
      *
-     * @param cause what showed it: a take-profit refused, or one cancelled on
-     * the exchange.
+     * @param cause what showed it: a take-profit refused, or an order
+     * cancelled on the exchange.
      */
     private async noteDealPositionGone(
       deal: FullDeal<ExcludeDoc<Deal>>,
       reason: string,
       verdict: string,
-      cause: 'refused' | 'canceled',
+      cause: PositionGoneCause,
     ) {
       const dealId = `${deal.deal._id}`
       const symbol = deal.deal.symbol.symbol
@@ -45638,10 +45687,7 @@ function createDCABotHelper<
       )
       await this.cancelGoneEntries(deal, reason)
       const held = await this.goneEntriesHeld(dealId)
-      const what =
-        cause === 'refused'
-          ? `TP refused (${reason})`
-          : 'TP canceled on the exchange'
+      const { what, trigger, message } = positionGoneTexts[cause]
       // Spec `277` §1.3. Once the venue has kept saying "no position" for an
       // hour, the deal is closed as closed outside the bot, through the same
       // two-reading reconciliation a take-profit level uses: booked at the
@@ -45651,7 +45697,7 @@ function createDCABotHelper<
       const goneForMs = +new Date() - (state.firstAt ?? +new Date())
       if (goneForMs >= restingTpPositionGoneCloseAfterMs) {
         this.handleLog(
-          `Deal ${dealId} ${what} and ${verdict} on ${this.data?.exchange} since ${new Date(+new Date() - goneForMs).toISOString()} — reconciling the deal closed`,
+          `Deal ${dealId} ${what(reason)} and ${verdict} on ${this.data?.exchange} since ${new Date(+new Date() - goneForMs).toISOString()} — reconciling the deal closed`,
         )
         const pending = this.restingTpGoneRechecks?.get(dealId)
         if (pending) {
@@ -45661,9 +45707,7 @@ function createDCABotHelper<
         const settled = await this.reconcileDealPosition(
           deal,
           reason,
-          cause === 'refused'
-            ? 'had its take profit refused'
-            : 'had its take profit canceled on the exchange',
+          trigger,
           this.settleFromVenueFills(dealId),
         )
         if (held && !settled && !this.positionReprobes?.get(dealId)) {
@@ -45676,7 +45720,7 @@ function createDCABotHelper<
         return
       }
       this.handleLog(
-        `Deal ${dealId} ${what} and ${verdict} on ${this.data?.exchange} — not re-sending the take profit until ${new Date(state.until).toISOString()} (reading ${state.attempt}); the deal stays open`,
+        `Deal ${dealId} ${what(reason)} and ${verdict} on ${this.data?.exchange} — not re-sending the take profit until ${new Date(state.until).toISOString()} (reading ${state.attempt}); the deal stays open`,
       )
       // Spec `360` §3.2: read the position again when the hour is up, instead
       // of waiting for the next pass to send (and the venue to refuse) a
@@ -45692,19 +45736,12 @@ function createDCABotHelper<
           botId: this.botId,
           event: 'Deal',
           botType: this.botType,
-          description:
-            cause === 'refused'
-              ? restingTpPositionGoneMessage({
-                  dealId,
-                  symbol,
-                  exchange: `${this.data?.exchange ?? ''}`,
-                  reason,
-                })
-              : takeProfitCanceledPositionGoneMessage({
-                  dealId,
-                  symbol,
-                  exchange: `${this.data?.exchange ?? ''}`,
-                }),
+          description: message({
+            dealId,
+            symbol,
+            exchange: `${this.data?.exchange ?? ''}`,
+            reason,
+          }),
           paperContext: !!this.data?.paperContext,
           deal: dealId,
           symbol,
@@ -45866,13 +45903,14 @@ function createDCABotHelper<
     }
 
     /**
-     * Spec `505` §3.3. A take-profit was cancelled on the exchange. When the
-     * venue holds no position for the deal either, the user closed it there:
-     * do not place the take-profit again and take the DCA orders off too. A
-     * read the venue does not answer changes nothing.
+     * Specs `505` §3.3 and `523` §3.1. An order of the deal was cancelled on
+     * the exchange. When the venue holds no position for the deal either, the
+     * user closed it there: do not place the order again and take the DCA
+     * orders off too. A read the venue does not answer changes nothing.
      */
-    private async canceledTpPositionGone(
+    private async dealPositionGone(
       deal: FullDeal<ExcludeDoc<Deal>>,
+      cause: 'canceled' | 'entryCanceled',
     ): Promise<boolean> {
       if (!this.holdsGoneEntries()) {
         return false
@@ -45887,9 +45925,11 @@ function createDCABotHelper<
         }
         await this.noteDealPositionGone(
           deal,
-          'the take profit was canceled on the exchange',
+          cause === 'canceled'
+            ? 'the take profit was canceled on the exchange'
+            : 'a DCA order is no longer on the exchange',
           verdict.verdict,
-          'canceled',
+          cause,
         )
         return true
       }
@@ -47585,6 +47625,7 @@ function createDCABotHelper<
         clearTimeout(timer)
       }
       this.canceledTpRestoreTimers = new Map()
+      this.refusedTpRetries = undefined
       for (const timer of (
         this.canceledBaseEntryTimers ?? new Map()
       ).values()) {

@@ -222,6 +222,12 @@ export const restingTpPositionGoneMessage = ({
   `If ${exchange} still reports no position for it an hour from now, the bot closes the deal itself, ` +
   `at the price of the exchange's own fills that closed the position where the exchange reports them, otherwise with its profit marked unknown.`
 
+/** What the bot does about it when it holds the deal's DCA orders. */
+const entriesHeldPositionGone = (exchange: string): string =>
+  `The bot takes the deal's remaining DCA orders off the exchange and does not send new ones, so the position is not opened again. ` +
+  `If ${exchange} still reports no position for it an hour from now, the bot closes the deal itself, ` +
+  `at the price of the exchange's own fills that closed the position where the exchange reports them, otherwise with its profit marked unknown.`
+
 /**
  * As {@link restingTpPositionGoneMessage}, when the take-profit was cancelled
  * on the exchange instead of refused. Spec `505`.
@@ -236,9 +242,60 @@ export const takeProfitCanceledPositionGoneMessage = ({
   exchange: string
 }): string =>
   `The take-profit order for deal ${dealId} (${symbol}) was canceled on ${exchange}, and ${exchange} reports no open position for this deal. ` +
-  `The bot takes the deal's remaining DCA orders off the exchange and does not send new ones, so the position is not opened again. ` +
-  `If ${exchange} still reports no position for it an hour from now, the bot closes the deal itself, ` +
-  `at the price of the exchange's own fills that closed the position where the exchange reports them, otherwise with its profit marked unknown.`
+  entriesHeldPositionGone(exchange)
+
+/**
+ * As {@link takeProfitCanceledPositionGoneMessage}, when it was a DCA order
+ * that is off the book, cancelled or refused. Spec `523`.
+ */
+export const dcaOrderCanceledPositionGoneMessage = ({
+  dealId,
+  symbol,
+  exchange,
+}: {
+  dealId: string
+  symbol: string
+  exchange: string
+}): string =>
+  `A DCA order for deal ${dealId} (${symbol}) is no longer on ${exchange}, and ${exchange} reports no open position for this deal. ` +
+  entriesHeldPositionGone(exchange)
+
+/**
+ * What showed that a deal's position is gone: its take-profit refused, its
+ * take-profit cancelled on the exchange, or a DCA order no longer there.
+ */
+export type PositionGoneCause = 'refused' | 'canceled' | 'entryCanceled'
+
+/** How each cause reads: in the log, in the reconciler, to the user. */
+export const positionGoneTexts: Record<
+  PositionGoneCause,
+  {
+    what: (reason: string) => string
+    trigger: string
+    message: (p: {
+      dealId: string
+      symbol: string
+      exchange: string
+      reason: string
+    }) => string
+  }
+> = {
+  refused: {
+    what: (reason) => `TP refused (${reason})`,
+    trigger: 'had its take profit refused',
+    message: restingTpPositionGoneMessage,
+  },
+  canceled: {
+    what: () => 'TP canceled on the exchange',
+    trigger: 'had its take profit canceled on the exchange',
+    message: takeProfitCanceledPositionGoneMessage,
+  },
+  entryCanceled: {
+    what: () => 'DCA order no longer on the exchange',
+    trigger: 'had a DCA order canceled on the exchange',
+    message: dcaOrderCanceledPositionGoneMessage,
+  },
+}
 
 /**
  * What the user reads when a deal is closed from the venue's own record of the
