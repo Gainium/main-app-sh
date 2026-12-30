@@ -8221,10 +8221,11 @@ function createDCABotHelper<
       if (!swept) {
         return
       }
+      // Spec `525` §1.2: the deal's own remainder sweep is not a refused cancel.
       const live = this.getOrdersByStatusAndDealId({
         status: this.orderStatuses,
         dealId,
-      })
+      }).filter((o) => !this.isRemainderSweep(o))
       if (live.length) {
         return
       }
@@ -8264,8 +8265,17 @@ function createDCABotHelper<
     }
 
     /**
+     * Spec `525`. Whether `order` is a tracked remainder sweep: the market
+     * order selling (a SHORT: buying back) what a closing deal has left over.
+     */
+    protected isRemainderSweep(order: Order): boolean {
+      return !!this.remainderSweeps?.has(order.clientOrderId)
+    }
+
+    /**
      * Cancel what a closed deal still has open, going by this bot's stored
      * order rows instead of memory. `false` when they could not be read.
+     * Its remainder sweep is left working (spec `525`).
      */
     private async cancelStoredDealOrders(dealId: string): Promise<boolean> {
       const read = await this.ordersDb.readData(
@@ -8287,7 +8297,7 @@ function createDCABotHelper<
         )
         return false
       }
-      const rows = read.data.result
+      const rows = read.data.result.filter((o) => !this.isRemainderSweep(o))
       if (rows.length) {
         this.handleLog(
           `Deal ${dealId} closed while its orders were being cancelled. Cancel the ${rows.length} still open`,
@@ -9422,7 +9432,16 @@ function createDCABotHelper<
           const cleared =
             this.orders !== heldOrders ||
             !this.getOrdersByStatusAndDealId({ dealId }).length
-          await this.cancelAllOrder(deal.deal.lastPrice, dealId, true)
+          await this.cancelAllOrder(
+            deal.deal.lastPrice,
+            dealId,
+            true,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            true,
+          )
           if (cleared) {
             swept = await this.cancelStoredDealOrders(dealId)
           }
@@ -39257,6 +39276,12 @@ function createDCABotHelper<
        * bought.
        */
       beforeClose = false,
+      /**
+       * Spec `525`: the deal has closed, and its remainder sweep is part of
+       * that close. A caller that sells the deal's coins with another order
+       * must not set it: the sweep would hold them.
+       */
+      keepRemainderSweeps = false,
     ): Promise<Order[]> {
       const filled: Order[] = []
       if (this.exchange && this.data && this.orders) {
@@ -39277,6 +39302,9 @@ function createDCABotHelper<
         }
         if (dealId) {
           newOrders = newOrders.filter((o) => o.dealId === dealId)
+        }
+        if (keepRemainderSweeps) {
+          newOrders = newOrders.filter((o) => !this.isRemainderSweep(o))
         }
         const toCancel = newOrders.sort((a) =>
           a.typeOrder === TypeOrderEnum.dealTP ? -1 : 1,
