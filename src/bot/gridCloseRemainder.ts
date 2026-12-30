@@ -7,7 +7,11 @@
  * with each sell of them, and the result of any earlier close.
  */
 import type { ClearBotSchema, TransactionSchema } from '../../types'
-import type { CarriedInventory } from './gridEditContinuity'
+import {
+  valueOf,
+  type Balances,
+  type CarriedInventory,
+} from './gridEditContinuity'
 
 export type LedgerRow = Pick<
   TransactionSchema,
@@ -30,6 +34,14 @@ export type LedgerRow = Pick<
   | 'baseAsset'
 > &
   Partial<Pick<TransactionSchema, 'feeBase' | 'feeQuote'>>
+
+/** Answer of the grid's `correctBookedSinceBaseline` (spec 627 §4.3). */
+export type BookedSinceCorrection = {
+  status: 'applied' | 'dry-run' | 'duplicate' | 'refused'
+  before?: number
+  after?: number
+  reason?: string
+}
 
 export const INITIAL_PRICE_ID = 'initial price'
 export const CARRIED_INVENTORY_ID = 'carried inventory'
@@ -140,6 +152,15 @@ const lessCloseFee = (row: LedgerRow): LedgerRow =>
       }
     : row
 
+/** Spec 627 §4.2 — closing fees on the close rows since the baseline. */
+export const closeFeesSince = (
+  rows: LedgerRow[],
+  since: number,
+  profitBase: boolean,
+): number =>
+  bookedSince(rows, since, profitBase) -
+  bookedSince(rows.map(lessCloseFee), since, profitBase)
+
 /**
  * Spec 625 §4.2 — `bookedSinceBaseline` of a running grid, from its rows.
  * Undefined when no position result was booked before the baseline.
@@ -171,4 +192,37 @@ export function profitOutsideBalances(
   return typeof booked === 'number'
     ? (bot.profit?.total ?? 0) - booked
     : ((bot.profit?.freeTotal || bot.profit?.total) ?? 0)
+}
+
+/**
+ * Spec 627 §4.3 — `bookedSinceBaseline` of a long quote-profit spot grid, from
+ * its coins at cost: grid buys not sold yet at their own price, the rest at the
+ * carried cost. Null when those do not explain every coin held.
+ */
+export function bookedFromHoldings(input: {
+  currentBalances: Balances
+  initialBalances: Balances
+  initialPrice: number
+  carriedInventory?: CarriedInventory | null
+  /** Filled grid buys not sold yet. */
+  entries: { qty: number; price: number }[]
+}): number | null {
+  const { currentBalances, initialBalances, initialPrice, entries } = input
+  const carried = input.carriedInventory
+  if (!carried || !(initialPrice > 0) || !(carried.price > 0)) {
+    return null
+  }
+  const held = currentBalances.base
+  const bought = entries.reduce((sum, e) => sum + e.qty, 0)
+  const fromCarried = held - bought
+  const slack = held * 1e-6
+  if (fromCarried < -slack || fromCarried > carried.qty + slack) {
+    return null
+  }
+  const cost =
+    entries.reduce((sum, e) => sum + e.qty * e.price, 0) +
+    fromCarried * carried.price
+  const booked =
+    cost + currentBalances.quote - valueOf(initialBalances, initialPrice, false)
+  return Number.isFinite(booked) ? booked : null
 }

@@ -134,11 +134,14 @@ import {
   valueOf,
 } from './gridEditContinuity'
 import {
+  bookedFromHoldings,
   bookedSince,
   bookedSinceBaseline,
+  closeFeesSince,
   legacyBaselineAt,
   positionPart,
   positionRowsFilter,
+  type BookedSinceCorrection,
   type LedgerRow,
 } from './gridCloseRemainder'
 import {
@@ -190,6 +193,9 @@ const mutex = new IdMutex()
  * anything a user would notice in a close (spec 064 §4.2).
  */
 const FLUSH_STATS_TIMEOUT_MS = 5000
+
+/** Spec 627: how long after a fill its booking and the ladder may be moving. */
+const FILL_SETTLE_MS = 60 * 1000
 
 const { sleep } = utils
 
@@ -5684,8 +5690,13 @@ function createBotHelper<
       const result =
         valueOf(currentBalances, price, profitBase) -
         valueOf(data.initialBalances, data.initialPrice, profitBase)
+      const since = data.baselineAt
+      // Without a stored baseline time the rows only give a guess at it.
+      const kept =
+        !since && typeof data.bookedSinceBaseline === 'number'
+          ? data.bookedSinceBaseline
+          : undefined
       try {
-        const since = data.baselineAt
         const rows = await this.transactionDb.readData(
           {
             botId: this.botId,
@@ -5700,13 +5711,13 @@ function createBotHelper<
           throw new Error(rows.reason)
         }
         const { result: booked } = rows.data
+        const from = since ?? (await this.findBaselineAt(booked))
+        // Spec 627 §4.2: kept less closing fees, the rows hold them before.
         return (
           result -
-          bookedSince(
-            booked,
-            since ?? (await this.findBaselineAt(booked)),
-            profitBase,
-          )
+          (kept === undefined
+            ? bookedSince(booked, from, profitBase)
+            : kept + closeFeesSince(booked, from, profitBase))
         )
       } catch (e) {
         this.handleWarn(
@@ -5715,7 +5726,7 @@ function createBotHelper<
           }), using the bot's own profit to book the rest`,
         )
         const { total, freeTotal } = data.profit
-        return result - (total - (freeTotal ?? total))
+        return result - (kept ?? total - (freeTotal ?? total))
       }
     }
     /** Spec 624 §4.4 — for a bot last started before `baselineAt` existed. */
@@ -7064,6 +7075,15 @@ function createBotHelper<
       return scale === 1 ? geometry : scaleBalances(geometry, scale)
     }
 
+    /** Filled entry-side grid orders no exit has been matched to yet. */
+    private unpairedEntries(): Order[] {
+      return this.getOrdersByStatusAndDealId({ status: 'FILLED' }).filter(
+        (o) =>
+          o.typeOrder === TypeOrderEnum.regular &&
+          isEntrySide(o.side, this.isShort),
+      )
+    }
+
     /** Spec 421 §2.2 — record what the edited grid carries and its cost. */
     private foldEditInventory(
       pending: NonNullable<BotHelper['editContinuity']>,
@@ -7075,12 +7095,7 @@ function createBotHelper<
         return
       }
       const isShort = this.isShort
-      const entries = this.getOrdersByStatusAndDealId({
-        status: 'FILLED',
-      }).filter(
-        (o) =>
-          o.typeOrder === TypeOrderEnum.regular && isEntrySide(o.side, isShort),
-      )
+      const entries = this.unpairedEntries()
       const pool = foldCarriedInventory({
         isShort,
         heldBefore: isShort
@@ -8668,6 +8683,105 @@ function createBotHelper<
         // Once added in memory the correction stays: the next booking
         // persists it, and a repeat must still be a no-op.
         return added ? `applied, persist failed: ${why}` : `refused: ${why}`
+      }
+    }
+    /**
+     * Correct `bookedSinceBaseline` of this running spot grid from the coins it
+     * holds (spec 627 §4.3). Internal-API method, reached by bot id through
+     * `callBotFunctionFromMeta` on the grid bot host, because the worker's copy
+     * would overwrite a database write. Profit, balances and orders stay.
+     *
+     * `expected` is the value the caller read: another one refuses. `to` sets a
+     * given value instead of computing it (restore). Never throws.
+     */
+    @IdMute(mutex, (botId: string) => `${botId}`)
+    public async correctBookedSinceBaseline(
+      _botId: string,
+      expected: number,
+      correctionId: string,
+      opts: { dryRun?: boolean; to?: number } = {},
+    ): Promise<BookedSinceCorrection> {
+      const refused = (reason: string): BookedSinceCorrection => ({
+        status: 'refused',
+        reason,
+      })
+      let applied: BookedSinceCorrection | null = null
+      try {
+        if (this.botType !== BotType.grid || this.futures) {
+          return refused('only a spot grid is served here')
+        }
+        if (!this.loadingComplete || !this.data?.profit) {
+          return refused('bot data not loaded yet')
+        }
+        if (this.data.profitCorrections?.includes(correctionId)) {
+          return { status: 'duplicate' }
+        }
+        if (this.isShort || this.profitBase) {
+          return refused('only a long grid with profit in quote')
+        }
+        // A fill moves the balances and the booked result at different moments.
+        const fills = await this.ordersDb.countData({
+          botId: this.botId,
+          status: 'FILLED',
+          updateTime: { $gt: Date.now() - FILL_SETTLE_MS },
+        })
+        if (fills.status === StatusEnum.notok) {
+          return refused(`orders not read: ${fills.reason}`)
+        }
+        if (fills.data.result) {
+          return refused('a fill was just booked')
+        }
+        // Read after the await: nothing below yields until the value is set.
+        const data = this.data
+        const before = data.bookedSinceBaseline
+        if (data.baselineAt) {
+          return refused('the grid has a new baseline')
+        }
+        if (
+          typeof before !== 'number' ||
+          !(Math.abs(before - expected) <= 1e-6)
+        ) {
+          return refused(`holds ${before}, not ${expected}`)
+        }
+        const after =
+          opts.to ??
+          bookedFromHoldings({
+            currentBalances: data.currentBalances,
+            initialBalances: data.initialBalances,
+            initialPrice: data.initialPrice,
+            carriedInventory: data.carriedInventory,
+            entries: this.unpairedEntries().map((o) => ({
+              qty: +o.executedQty || +o.origQty,
+              price: +o.price,
+            })),
+          })
+        if (after === null || !Number.isFinite(after)) {
+          return refused('the coins held are not explained')
+        }
+        if (opts.dryRun) {
+          return { status: 'dry-run', before, after }
+        }
+        const update: Partial<ClearBotSchema> = {
+          bookedSinceBaseline: after,
+          profitCorrections: [...(data.profitCorrections ?? []), correctionId],
+        }
+        Object.assign(data, update)
+        applied = { status: 'applied', before, after }
+        this.handleLog(
+          `Booked since baseline correction ${correctionId}: ${before} -> ${after}`,
+        )
+        await this.updateData(update)
+        // A restart inside updateData's snapshot delay would restore the old one.
+        await this.setToRedis('botData', this.data)
+        this.emit('bot settings update', { bookedSinceBaseline: after })
+        return applied
+      } catch (e) {
+        const why = (e as Error)?.message ?? `${e}`
+        this.handleWarn(
+          `Booked since baseline correction ${correctionId} failed: ${why}`,
+        )
+        // Once in memory it stays: the next booking persists the value.
+        return applied ? { ...applied, reason: why } : refused(why)
       }
     }
     private gridLiveStatsParams(
