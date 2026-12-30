@@ -11590,6 +11590,12 @@ function createComboBotHelper<
               await this.startDeal(baseRow)
             }
           } else {
+            if (
+              this.openedDealsCheckHeld &&
+              (await this.cancelUnsentAtOpenedLimit(d.deal._id))
+            ) {
+              continue
+            }
             this.handleLog(
               `${d.deal._id} not started yet. Place base order again`,
             )
@@ -11600,6 +11606,13 @@ function createComboBotHelper<
             )
           }
         }
+      }
+      if (
+        this.openedDealsCheckHeld &&
+        (await this.releaseOpenedDealsCheck())
+      ) {
+        this.endMethod(_id)
+        return
       }
       if (activeDeals.length > 0) {
         this.handleLog(`Found ${activeDeals.length} open deals`)

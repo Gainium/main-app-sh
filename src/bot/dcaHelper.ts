@@ -1558,6 +1558,12 @@ function createDCABotHelper<
     /** Spec `202`. `stop()` calls still running on this bot. */
     stopsInFlight = 0
     /**
+     * Spec `527` §1.2.3. The bot is being restored with deals still in `start`:
+     * the opened-deals limit waits until they are resolved, because a stop would
+     * cancel one whose entry already filled.
+     */
+    openedDealsCheckHeld?: boolean
+    /**
      * Spec `416`. Base-order placements and deal starts still running: a deal
      * being opened that has not finished placing its orders. A reload waits
      * for them, up to `dealStartSettleMs`.
@@ -21524,17 +21530,19 @@ function createDCABotHelper<
       ])
     }
 
-    async checkOpenedDeals() {
-      if (!this.data || !this.allowedMethods.has('checkOpenedDeals')) {
-        return
-      }
+    /**
+     * The opened-deals limit of the bot controller and how many deals the bot
+     * has opened, once that limit is reached. Spec `527` §1.
+     */
+    private async openedDealsAtLimit() {
       const { useCloseAfterXopen, closeAfterXopen, useBotController } =
         await this.getAggregatedSettings()
       if (
         !useBotController ||
         !useCloseAfterXopen ||
         !closeAfterXopen ||
-        !checkNumber(closeAfterXopen)
+        !checkNumber(closeAfterXopen) ||
+        +closeAfterXopen < 1
       ) {
         return
       }
@@ -21553,7 +21561,7 @@ function createDCABotHelper<
         parent: { $ne: true },
       } as any)
       if (deals.status === StatusEnum.notok) {
-        return this.handleErrors(
+        this.handleErrors(
           `Error reading deals ${deals.reason}`,
           'checkOpenedDeals',
           undefined,
@@ -21561,17 +21569,78 @@ function createDCABotHelper<
           false,
           false,
         )
+        return
       }
-      if (
-        deals.data.result >= +closeAfterXopen &&
-        this.data.status !== BotStatusEnum.closed
-      ) {
-        this.handleLog(
-          `Close deal after X opened trigger, opened: ${deals.data.result}, trigger: ${closeAfterXopen}`,
-        )
-        await this.stop(CloseDCATypeEnum.leave)
+      if (deals.data.result >= +closeAfterXopen) {
+        return { opened: deals.data.result, limit: closeAfterXopen }
       }
     }
+
+    async checkOpenedDeals() {
+      if (
+        !this.data ||
+        !this.allowedMethods.has('checkOpenedDeals') ||
+        this.openedDealsCheckHeld
+      ) {
+        return
+      }
+      const reached = await this.openedDealsAtLimit()
+      // Read again after the awaits: another check may have stopped the bot.
+      if (!reached || this.data.status === BotStatusEnum.closed) {
+        return
+      }
+      if (this.stopsInFlight > 0) {
+        this.handleLog('Bot is already stopping')
+        return
+      }
+      this.handleLog(
+        `Close deal after X opened trigger, opened: ${reached.opened}, trigger: ${reached.limit}`,
+      )
+      await this.stop(CloseDCATypeEnum.leave)
+    }
+
+    /**
+     * Spec `527` §1.2.3. Cancel a deal of the restore whose entry was never
+     * sent, when the bot already opened all the deals it may.
+     */
+    protected async cancelUnsentAtOpenedLimit(dealId: string) {
+      if (!(await this.openedDealsAtLimit())) {
+        return false
+      }
+      this.handleLog(
+        `${dealId} not started yet and the opened deals limit is reached. Cancelling it`,
+      )
+      await this.closeDealById(
+        this.botId,
+        dealId,
+        CloseDCATypeEnum.cancel,
+        false,
+      )
+      return true
+    }
+
+    /**
+     * Spec `527` §1.2.3. The deals in `start` are resolved: apply the limit that
+     * waited for them.
+     *
+     * @returns true when the bot is stopped and has nothing left to manage
+     */
+    protected async releaseOpenedDealsCheck() {
+      if (!this.openedDealsCheckHeld) {
+        return false
+      }
+      this.openedDealsCheckHeld = false
+      await this.checkOpenedDeals()
+      return this.isStoppedWithoutDeals()
+    }
+
+    private isStoppedWithoutDeals() {
+      return (
+        this.data?.status === BotStatusEnum.closed &&
+        this.getOpenDeals().length === 0
+      )
+    }
+
     /**
      * Caluculate bot deals
      */
@@ -24327,6 +24396,12 @@ function createDCABotHelper<
                 }
               }
             }
+            if (
+              this.openedDealsCheckHeld &&
+              (await this.cancelUnsentAtOpenedLimit(d.deal._id))
+            ) {
+              continue
+            }
             this.handleLog(
               `${d.deal._id} not started yet. Place base order again`,
             )
@@ -24346,6 +24421,13 @@ function createDCABotHelper<
             )
           }
         }
+      }
+      if (
+        this.openedDealsCheckHeld &&
+        (await this.releaseOpenedDealsCheck())
+      ) {
+        this.endMethod(_id)
+        return
       }
       if (activeDeals.length > 0) {
         this.handleLog(`Found ${activeDeals.length} open deals`)
@@ -41530,7 +41612,7 @@ function createDCABotHelper<
         settingsCommon.useBotController &&
         settingsCommon.useCloseAfterXopen &&
         settingsCommon.closeAfterXopen &&
-        !checkNumber(settingsCommon.closeAfterXopen) &&
+        checkNumber(settingsCommon.closeAfterXopen) &&
         this.data?.status !== BotStatusEnum.closed
       ) {
         this.allowedMethods.add('checkOpenedDeals')
@@ -41910,6 +41992,24 @@ function createDCABotHelper<
         this.loadingComplete = true
         ctx.loadMs = +new Date() - ctx.startedAt
         this.onStartLoaded(ctx)
+        // Spec 527 §1.2: a bot loaded at its opened-deals limit stops before
+        // the drain below can open a deal from a queued signal. With a deal
+        // still in `start` the check waits for restoreWork to resolve it.
+        const openedDealsLimited =
+          !!this.allowedMethods?.has('checkOpenedDeals')
+        this.openedDealsCheckHeld =
+          openedDealsLimited &&
+          this.getOpenDeals().some(
+            (d) => d.deal.status === DCADealStatusEnum.start,
+          )
+        if (openedDealsLimited) {
+          await this.checkOpenedDeals()
+          if (this.isStoppedWithoutDeals()) {
+            await notRunning('notStarted')
+            this.loadingComplete = false
+            return
+          }
+        }
         // Arm the user-stream reconciliation sweep before the drain, not only
         // inside `runAfterLoading()`: that arms after every deferred item, and
         // one rejecting item would leave the bot without fill recovery.
@@ -41950,6 +42050,14 @@ function createDCABotHelper<
           this.emit('bot settings update', data)
         }
         await this.restoreWork()
+        // A restore that ended early did not release the check.
+        await this.releaseOpenedDealsCheck()
+        if (openedDealsLimited && this.isStoppedWithoutDeals()) {
+          this.stopConsumerHeartbeat()
+          await notRunning('notStarted')
+          this.loadingComplete = false
+          return
+        }
         // Spec 463 — a deal's stored held orders are re-checked against what
         // this run actually holds.
         this.republishStoredHeldOrders()
@@ -41961,6 +42069,7 @@ function createDCABotHelper<
         await end('started')
       } catch (e) {
         this.serviceRestart = false
+        this.openedDealsCheckHeld = false
         await end('failed')
         this.handleErrors(
           `Get error during bot start ${(e as Error)?.message}`,
