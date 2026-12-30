@@ -87,8 +87,8 @@ const AMBIGUOUS_ORDER_FAILURE_MARKERS = [
   // 06:13:32 into a position no bot was tracking.
   //
   // Note the deliberate asymmetry with `isDefinitiveOrderNotFound`, which also
-  // matches this token. There it describes an order nobody has touched for a
-  // day (the quarantine age floor is what makes that safe); here it describes
+  // matches this token. There it describes an old order, and the open orders are
+  // read before it is believed (spec 528); here it describes
   // one the venue was handed seconds ago. Same word, opposite meaning, and the
   // caller's context is the only thing that can tell them apart.
   'unknownoid',

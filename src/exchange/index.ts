@@ -75,7 +75,7 @@ export interface Exchange {
     returnOrders?: false,
   ): Promise<BaseReturn<number>>
   getAllOpenOrders(
-    symbol: string,
+    symbol: string | undefined,
     returnOrders: true,
   ): Promise<BaseReturn<CommonOrder[]>>
   getUserFees(symbol: string): Promise<BaseReturn<UserFee>>
@@ -519,7 +519,7 @@ abstract class AbsctractExchange implements Exchange {
     return this.returnBad()(new Error('Method not supported'))
   }
   /** Get all open orders for given pair
-   * @param {string} symbol symbol to look for
+   * @param {string} symbol symbol to look for; every pair when omitted
    * @param {boolean} returnOrders return orders or orders count
    * @return {Promise<BaseReturn<number>> | Promise<BaseReturn<Order>>} Promise\<BaseReturn> array of opened orders
    */
@@ -528,7 +528,7 @@ abstract class AbsctractExchange implements Exchange {
     returnOrders?: false,
   ): Promise<BaseReturn<number>>
   abstract getAllOpenOrders(
-    symbol: string,
+    symbol: string | undefined,
     returnOrders: true,
   ): Promise<BaseReturn<CommonOrder[]>>
   /** Get user fees for given pair

@@ -202,6 +202,13 @@ import {
 } from './orderSnapshotMerge'
 import { venueAnswerRegressesRow } from './venueAnswerRegression'
 import {
+  hyperliquidConfirmedAbsent,
+  hyperliquidInconclusive,
+  hyperliquidUnknownOid,
+  judgeUnknownOid,
+  type OpenOrdersRead,
+} from './hyperliquidUnknownOid'
+import {
   fillsAnswerIsPartialCancel,
   fillsRefusalIsPermanent,
   settleFromVenueFills,
@@ -720,13 +727,16 @@ const orderQuarantineStrikes = Number(
  * retry, so without an age floor a freshly-placed, entirely real order could
  * take a strike.
  *
- * An order that has been sitting untouched for a day and is *still* unknown to
- * the venue is a different claim entirely. That asymmetry is what makes the
- * ambiguous venue answers safe to act on.
+ * Age alone does not make every answer safe. Hyperliquid also says `unknownOid`
+ * about old orders that still rest, so there the open orders are read before the
+ * answer counts. Spec 528.
  */
 const orderQuarantineMinAgeMs = Number(
   process.env.BOT_ORDER_QUARANTINE_MIN_AGE_MS ?? 24 * 60 * 60 * 1000,
 )
+
+/** How long a bulk pass reuses one read of the open orders. Spec 528 §1.1.6. */
+const openOrdersReadReuseMs = 10_000
 
 /**
  * The age floor for {@link MainBot.retireUnsentOrder}. It does not need the day
@@ -869,11 +879,11 @@ export function isDefinitiveOrderNotFound(
   // Binance passes through -2013 "Order does not exist".
   // Hyperliquid: the raw `unknownOid` status, via `HyperliquidError`.
   //
-  // `unknownOid` is the ambiguous one, and it is only safe to act on because of
-  // the age floor: Hyperliquid returns it both for an order that never existed
-  // and for one placed moments ago that has not propagated yet. Its own client
-  // retries `unknownOid` four times when it knows an order was just placed; the
-  // reconcile path gets no such retry, so age is what separates the two cases.
+  // `unknownOid` is the ambiguous one: Hyperliquid returns it for an order that
+  // never existed, for one placed moments ago that has not propagated yet, and
+  // for old orders that are still resting. The age floor covers the second case
+  // only. For the third, `getOrderForReconcile` reads the account's open orders
+  // before it hands this answer to a caller. Spec 528.
   // Matched exactly rather than as a substring — it is a bare status token.
   //
   // Kraken spot's "Order not found in open orders" is ambiguous, and it is the
@@ -1476,6 +1486,8 @@ class MainBot<T extends IMainBot> {
    * when the pass ends — see that method for why single-use matters.
    */
   protected reconcileBatch: Map<string, CommonOrder> | null = null
+  /** The open orders last read by a bulk pass. Spec 528 §1.1.6. */
+  private openOrdersRead?: { readAt: number; read: Promise<OpenOrdersRead> }
   /**
    * Venue-side CANCEL confirmations prefetched for the bulk cancel loop
    * currently running, keyed by the exchange order id `cancelOrderOnExchange`
@@ -1751,8 +1763,20 @@ class MainBot<T extends IMainBot> {
     // older than the retire, so orders it marked first sat skipped for good,
     // counted as resting though the venue never had them. Spec 306.
     if (`${order.orderId ?? ''}` === noExchangeOrderId) return false
+    if (this.hasUnconfirmedStrikes(order)) return false
     this.quarantineSkipped += 1
     return true
+  }
+
+  /**
+   * Strikes counted on a bare Hyperliquid `unknownOid`, before the open orders
+   * were read to confirm it. They prove nothing, so the order is polled again.
+   * Spec 528 §1.1.7.
+   */
+  private hasUnconfirmedStrikes(order: Order) {
+    return (
+      this.hyperliquid && order.quarantine?.reason === hyperliquidUnknownOid
+    )
   }
 
   /**
@@ -1919,7 +1943,9 @@ class MainBot<T extends IMainBot> {
     if (!lastKnownAt || now - lastKnownAt < orderQuarantineMinAgeMs) {
       return false
     }
-    const current = order.quarantine
+    const current = this.hasUnconfirmedStrikes(order)
+      ? undefined
+      : order.quarantine
     // Already quarantined, or already struck in this run: nothing new was learned.
     if (current?.since || (current && current.runId === runId)) return false
     const next: OrderQuarantine = {
@@ -4030,7 +4056,7 @@ class MainBot<T extends IMainBot> {
         ? this.restartProbeStartedAt + restartProbeBudgetMs
         : Date.now() + reconcileSweepPaceMaxWaitMs
       : undefined
-    const res = await reconcileLookup(
+    let res = await reconcileLookup(
       () => this.getOrder(o.clientOrderId, symbol, fromCache, paceUntil),
       {
         attempts: reconcileLookupAttempts,
@@ -4040,11 +4066,94 @@ class MainBot<T extends IMainBot> {
         onAttempts: opts.onAttempts,
       },
     )
+    if (
+      this.hyperliquid &&
+      res?.status === StatusEnum.notok &&
+      res.reason === hyperliquidUnknownOid
+    ) {
+      res = await this.confirmUnknownOid(o, symbol, res, paceUntil)
+    }
     // Counted with the probe's other skipped orders, in its one summary line.
     if (isReconcileDeferred(res) && this.restartProbeStartedAt) {
       this.restartProbeSkipped += 1
     }
     return res
+  }
+
+  /**
+   * Hyperliquid answered `unknownOid`, which it also does for old orders that
+   * still rest: settle it from the account's open orders. An order found there
+   * is answered through {@link MainBot.getOrder}, so it gets the conversions
+   * every looked-up order gets. Spec 528.
+   */
+  private async confirmUnknownOid(
+    o: Order,
+    symbol: string,
+    answer: Awaited<ReturnType<MainBot<T>['getOrder']>>,
+    paceUntil?: number,
+  ): Promise<Awaited<ReturnType<MainBot<T>['getOrder']>>> {
+    const bad = (reason: string) =>
+      this.exchange!.returnBad()(new Error(reason))
+    const read = await this.readOpenOrdersForReconcile(paceUntil)
+    if (!read) return bad(reconcileDeferredReason)
+    // A reused read is older than this question: the order may have filled or
+    // been cancelled since, and the list would bring it back as open.
+    if (paceUntil) {
+      const held = this.getOrderFromMap(o.clientOrderId)
+      if (!held || (held.updateTime ?? 0) > read.readAt) {
+        return bad(hyperliquidInconclusive('it changed during the check'))
+      }
+    }
+    const verdict = judgeUnknownOid(o, symbol, read)
+    if (verdict.kind === 'keep') return answer
+    if (verdict.kind === 'absent') return bad(hyperliquidConfirmedAbsent)
+    if (verdict.kind === 'unknown') {
+      return bad(hyperliquidInconclusive(verdict.why))
+    }
+    this.reconcileBatch ??= new Map()
+    this.reconcileBatch.set(o.clientOrderId, {
+      ...verdict.order,
+      clientOrderId: o.clientOrderId,
+    })
+    return await this.getOrder(o.clientOrderId, symbol, false)
+  }
+
+  /**
+   * The account's open orders, every pair: Hyperliquid charges the same for one
+   * pair as for all. A bulk pass (`paceUntil`) reuses one read, failed or not,
+   * for a few seconds; a single question always reads. `null` when the
+   * account's lookup budget is spent. Spec 528 §1.1.6.
+   */
+  private async readOpenOrdersForReconcile(
+    paceUntil?: number,
+  ): Promise<OpenOrdersRead | null> {
+    if (paceUntil) {
+      const last = this.openOrdersRead
+      if (last && Date.now() - last.readAt < openOrdersReadReuseMs) {
+        return await last.read
+      }
+      if (!(await this.paceReconcileLookup(paceUntil))) return null
+    }
+    const readAt = Date.now()
+    const request = async (): Promise<OpenOrdersRead> => {
+      try {
+        const res = await this.exchange!.getAllOpenOrders(undefined, true)
+        return {
+          orders:
+            res?.status === StatusEnum.ok && Array.isArray(res.data)
+              ? res.data
+              : null,
+          // Set by the connector when it could not read every builder dex.
+          incomplete: !!(res as { incomplete?: boolean })?.incomplete,
+          readAt,
+        }
+      } catch {
+        return { orders: null, incomplete: false, readAt }
+      }
+    }
+    const read = request()
+    if (paceUntil) this.openOrdersRead = { readAt, read }
+    return await read
   }
 
   /**
