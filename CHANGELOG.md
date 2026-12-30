@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.160.32] - 2026-12-30
+
+### Fixed
+
+- A short deal that closes with a take profit and buys a leftover back no longer counts that leftover's profit twice, and a late entry fill during a close no longer resets the deal's average price to 0
+
 ## [1.160.31] - 2026-12-30
 
 ### Fixed
