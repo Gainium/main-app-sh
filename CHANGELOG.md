@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.162.2] - 2026-12-31
+
+### Fixed
+
+- A grid order that fills while its bot restarts is no longer placed a second time; the grid continues from that fill
+
 ## [1.162.1] - 2026-12-31
 
 ### Fixed
