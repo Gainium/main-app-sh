@@ -77,6 +77,7 @@ export interface Exchange {
   getAllOpenOrders(
     symbol: string | undefined,
     returnOrders: true,
+    full?: boolean,
   ): Promise<BaseReturn<CommonOrder[]>>
   getUserFees(symbol: string): Promise<BaseReturn<UserFee>>
   getAllUserFees(): Promise<BaseReturn<(UserFee & { pair: string })[]>>
@@ -118,7 +119,10 @@ export interface Exchange {
 
   futures_leverageBracket(): Promise<BaseReturn<LeverageBracket[]>>
 
-  futures_getPositions(symbol?: string): Promise<BaseReturn<PositionInfo[]>>
+  futures_getPositions(
+    symbol?: string,
+    full?: boolean,
+  ): Promise<BaseReturn<PositionInfo[]>>
 
   getUid(): Promise<BaseReturn<string | number>>
 
@@ -521,6 +525,7 @@ abstract class AbsctractExchange implements Exchange {
   /** Get all open orders for given pair
    * @param {string} symbol symbol to look for; every pair when omitted
    * @param {boolean} returnOrders return orders or orders count
+   * @param {boolean} full read every part of the account, at a higher request cost
    * @return {Promise<BaseReturn<number>> | Promise<BaseReturn<Order>>} Promise\<BaseReturn> array of opened orders
    */
   abstract getAllOpenOrders(
@@ -530,6 +535,7 @@ abstract class AbsctractExchange implements Exchange {
   abstract getAllOpenOrders(
     symbol: string | undefined,
     returnOrders: true,
+    full?: boolean,
   ): Promise<BaseReturn<CommonOrder[]>>
   /** Get user fees for given pair
    * @param {string} symbol symbol to look for
@@ -586,7 +592,9 @@ abstract class AbsctractExchange implements Exchange {
    * Price table no older than `maxAgeMs` (the shared cache is otherwise
    * trusted for a minute). Without a shared cache it is plain `getAllPrices()`.
    */
-  getAllPricesFresh(_maxAgeMs: number): Promise<BaseReturn<AllPricesResponse[]>> {
+  getAllPricesFresh(
+    _maxAgeMs: number,
+  ): Promise<BaseReturn<AllPricesResponse[]>> {
     return this.getAllPrices()
   }
   abstract changeMargin(data: {
@@ -608,6 +616,7 @@ abstract class AbsctractExchange implements Exchange {
 
   abstract futures_getPositions(
     symbol?: string,
+    full?: boolean,
   ): Promise<BaseReturn<PositionInfo[]>>
   abstract cancelOrderByOrderIdAndSymbol(order: {
     symbol: string

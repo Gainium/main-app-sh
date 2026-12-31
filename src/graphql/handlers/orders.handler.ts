@@ -27,6 +27,7 @@ import {
 } from '../../db/dbInit'
 import { carriesBuilderCode } from '../../exchange/builderFeeVenues'
 import { getFuturePositionId } from '../../exchange/helpers'
+import { partialAnswer } from '../../exchange/partialAnswer'
 import { isFutures, isPaper } from '../../utils'
 import { MathHelper } from '../../utils/math'
 import logger from '../../utils/logger'
@@ -74,9 +75,21 @@ export type OpenListReturn<T> =
 /**
  * One account's answer in an open-orders / open-positions list: its rows, or
  * why it could not be read. A failed read is never an empty list — the caller
- * would take it as "this account has nothing open".
+ * would take it as "this account has nothing open". `partial` says what the
+ * rows do not cover (spec 529).
  */
-type VenueRead<T> = { rows: T[] } | { failed: string }
+type VenueRead<T> = { rows: T[]; partial?: string } | { failed: string }
+
+const venuePartial = (
+  what: string,
+  exchange: ExchangeInUser,
+  answer: Parameters<typeof partialAnswer>[0],
+): string | undefined => {
+  const missing = partialAnswer(answer)
+  if (!missing) return undefined
+  logger.warn(`${what} | ${exchange.provider} ${exchange.uuid} ${missing}`)
+  return `${exchange.provider} ${exchange.uuid}: ${missing}`
+}
 
 const venueFailed = (
   what: string,
@@ -104,25 +117,32 @@ const lateVenue = (what: string, exchange: ExchangeInUser, ms: number) => () =>
 
 /**
  * Merge the per-account reads: the rows of every account that answered, and
- * a `reason` naming each account that did not (null when all answered).
+ * a `reason` naming each account that did not, or only in part (null when all
+ * answered completely).
  * `allFailed` is true only when there was at least one account and none
  * answered — that request has no list to give.
  */
 const collectVenueReads = <T>(reads: VenueRead<T>[]) => {
   const rows: T[] = []
   const failed: string[] = []
+  const partial: string[] = []
   for (const r of reads) {
     if ('failed' in r) {
       failed.push(r.failed)
     } else {
       rows.push(...r.rows)
+      if (r.partial) partial.push(r.partial)
     }
   }
+  const problems = [
+    failed.length &&
+      `Could not read ${failed.length} of ${reads.length} exchange accounts: ${failed.join('; ')}`,
+    partial.length &&
+      `Read ${partial.length} of ${reads.length} exchange accounts only in part: ${partial.join('; ')}`,
+  ].filter(Boolean)
   return {
     rows,
-    reason: failed.length
-      ? `Could not read ${failed.length} of ${reads.length} exchange accounts: ${failed.join('; ')}`
-      : null,
+    reason: problems.length ? problems.join('. ') : null,
     allFailed: failed.length > 0 && failed.length === reads.length,
   }
 }
@@ -147,10 +167,11 @@ export const getAllOpenOrders = async (
     queries.push(
       settleWithin(
         exchangeInstance
-          .getAllOpenOrders(undefined, true)
+          .getAllOpenOrders(undefined, true, true)
           .then((orders) => {
             if (orders.status === StatusEnum.ok) {
               return {
+                partial: venuePartial('getAllOpenOrders', exchange, orders),
                 rows: orders.data.map((order) => ({
                   exchange: exchange.provider,
                   exchangeUUID: exchange.uuid,
@@ -348,7 +369,7 @@ export const getAllOpenPositions = async (
     queries.push(
       settleWithin(
         exchangeInstance
-          .futures_getPositions()
+          .futures_getPositions(undefined, true)
           .then(async (positions) => {
             if (positions.status === StatusEnum.ok) {
               let pairs: ClearPairsSchema[] = []
@@ -401,7 +422,14 @@ export const getAllOpenPositions = async (
                   }
                   return position
                 })
-              return { rows }
+              return {
+                rows,
+                partial: venuePartial(
+                  'getAllOpenPositions',
+                  exchange,
+                  positions,
+                ),
+              }
             }
             return venueNotOk('getAllOpenPositions', exchange, positions.reason)
           })

@@ -3821,6 +3821,10 @@ export type ReturnGood<T> = {
   data: T
   reason?: null
   timeProfile?: BalancerTimeProfile
+  /** a part of the account that was asked for did not answer */
+  incomplete?: boolean
+  /** Hyperliquid builder dexes this answer does not cover; `*` = all of them */
+  skippedDexes?: string[]
 }
 /**
  * Return bad result

@@ -301,16 +301,19 @@ class Exchange extends AbstractExchange {
   async getAllOpenOrders(
     symbol?: string,
     returnOrders?: false,
+    full?: boolean,
     timeProfile?: ExchangeRequestTimeProfile,
   ): Promise<BaseReturn<number>>
   async getAllOpenOrders(
     symbol?: string,
     returnOrders?: true,
+    full?: boolean,
     timeProfile?: ExchangeRequestTimeProfile,
   ): Promise<BaseReturn<CommonOrder[]>>
   async getAllOpenOrders(
     symbol?: string,
     returnOrders?: boolean,
+    full?: boolean,
     timeProfile = this.getEmptyTimeProfile('getAllOpenOrders'),
   ): Promise<BaseReturn<CommonOrder[] | number>> {
     const result = await this.apiCall<CommonOrder[] | number>(
@@ -320,6 +323,7 @@ class Exchange extends AbstractExchange {
         params: {
           symbol,
           returnOrders,
+          full: full || undefined,
         },
         isPrivate: true,
       },
@@ -329,6 +333,7 @@ class Exchange extends AbstractExchange {
         this.getAllOpenOrders,
         symbol,
         returnOrders,
+        full,
         timeProfile,
       ),
     )
@@ -1546,6 +1551,7 @@ class Exchange extends AbstractExchange {
 
   async futures_getPositions(
     symbol?: string,
+    full?: boolean,
     timeProfile = this.getEmptyTimeProfile('futures_getPositions'),
   ): Promise<BaseReturn<PositionInfo[]>> {
     const result = await this.apiCall<PositionInfo[]>(
@@ -1553,10 +1559,12 @@ class Exchange extends AbstractExchange {
         endpoint: 'positions',
         method: 'get',
         isPrivate: true,
-        body: { symbol },
+        body: { symbol, full: full || undefined },
       },
       timeProfile,
-    ).catch(this.handleError(this.futures_getPositions, symbol, timeProfile))
+    ).catch(
+      this.handleError(this.futures_getPositions, symbol, full, timeProfile),
+    )
     this.saveTimeProfile(result.timeProfile)
     return result.data
   }
