@@ -16,7 +16,10 @@ import {
   UserSchema,
 } from '../../types'
 import BotInstance from '../bot'
-import { parseSignalFundsPrice } from '../bot/signalFundsPrice'
+import {
+  parseSignalFundsPrice,
+  unpricedLimitReason,
+} from '../bot/signalFundsPrice'
 import crypto from 'crypto'
 import { resolveApiSecret } from '../utils/credentials'
 import logger from '../utils/logger'
@@ -1294,6 +1297,14 @@ const allAPI = <R extends UserSchema = UserSchema>(
       res.status(400).send({ status: StatusEnum.notok, reason: funds.error })
       return
     }
+    // Spec 536: a limit request with no price must not fill at market.
+    const unpriced = funds.price
+      ? null
+      : unpricedLimitReason(req.body, req.query)
+    if (unpriced) {
+      res.status(400).send({ status: StatusEnum.notok, reason: unpriced })
+      return
+    }
 
     Bot.addDealFundsFromPublicApi(
       user.id,
@@ -1361,6 +1372,14 @@ const allAPI = <R extends UserSchema = UserSchema>(
     const funds = parseSignalFundsPrice({ price: b_price ?? q_price })
     if (funds.error) {
       res.status(400).send({ status: StatusEnum.notok, reason: funds.error })
+      return
+    }
+    // Spec 536: a limit request with no price must not fill at market.
+    const unpriced = funds.price
+      ? null
+      : unpricedLimitReason(req.body, req.query)
+    if (unpriced) {
+      res.status(400).send({ status: StatusEnum.notok, reason: unpriced })
       return
     }
 

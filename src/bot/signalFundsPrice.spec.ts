@@ -9,8 +9,10 @@ process.env.NODE_ENV = 'testing'
 import { describe, it } from 'mocha'
 import { expect } from 'chai'
 import {
+  misspelledFundsField,
   parseFundsOrderType,
   parseSignalFundsPrice,
+  unpricedLimitReason,
   unsupportedFundsOrderField,
 } from './signalFundsPrice'
 
@@ -198,5 +200,67 @@ describe('parseFundsOrderType', () => {
       expect(reduce({ orderType }).error, orderType).to.match(/^Reduce funds is placed at market or as a limit order/)
     }
     expect(reduce({ orderType: 'market' })).to.deep.equal({})
+  })
+})
+
+describe('limit intent without a price (spec 536)', () => {
+  const reason = (key: string, value: unknown = '1') =>
+    misspelledFundsField({ [key]: value })
+
+  it('§1.1 refuses a key one edit away, naming what it resembles', () => {
+    for (const key of [
+      'prcie', // swap
+      'pric', // delete
+      'pricee', // insert
+      'prixe', // replace
+      'rpice',
+      'Price',
+      'PRICE',
+      'pr_ice',
+    ]) {
+      expect(reason(key), key).to.contain(`"${key}", did you mean "price"`)
+    }
+    for (const key of ['orderTyp', 'order_type', 'ordertype', 'oderType']) {
+      expect(reason(key), key).to.contain('did you mean "orderType"')
+    }
+  })
+
+  it('§2.3 leaves other keys alone', () => {
+    for (const key of [
+      'price',
+      'orderType',
+      'note',
+      'tpye',
+      'symbl',
+      'qty',
+      'type',
+      'asset',
+      'symbol',
+      'dealId',
+      'botId',
+      'paperContext',
+      'tpPrice',
+      'slPrice',
+      'repriceSec',
+      'pace',
+      '',
+    ]) {
+      expect(reason(key), key).to.equal(null)
+    }
+    expect(misspelledFundsField(undefined)).to.equal(null)
+  })
+
+  it('§1.2 ignores a null value, refuses an empty one', () => {
+    expect(reason('prcie', null)).to.equal(null)
+    expect(reason('prcie', '')).to.be.a('string')
+  })
+
+  it('§1.5 checks every source on its own', () => {
+    expect(unpricedLimitReason(undefined, {})).to.equal(null)
+    expect(
+      unpricedLimitReason({ limitPrice: null }, { limitPrice: '1' }),
+    ).to.contain('"limitPrice"')
+    expect(unpricedLimitReason({ orderType: ' Market ' })).to.equal(null)
+    expect(unpricedLimitReason({ orderType: 'LIMIT' })).to.contain('"price"')
   })
 })

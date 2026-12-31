@@ -81,6 +81,8 @@ const UNSUPPORTED_FUNDS_ORDER_FIELDS = new Set([
   'priceto',
 ])
 
+const normaliseKey = (key: string) => key.toLowerCase().replace(/[_-]/g, '')
+
 /**
  * The refusal reason for the first order-intent field in an add / reduce
  * funds body, or `null` when there is none.
@@ -93,7 +95,7 @@ export function unsupportedFundsOrderField(
     // Spec 456: read by `parseFundsOrderType`, spelled exactly like this.
     // Any other spelling (`order_type`, `split_count`) is still refused.
     if (SUPPORTED_FUNDS_ORDER_KEYS.has(key)) continue
-    if (UNSUPPORTED_FUNDS_ORDER_FIELDS.has(key.toLowerCase().replace(/[_-]/g, ''))) {
+    if (UNSUPPORTED_FUNDS_ORDER_FIELDS.has(normaliseKey(key))) {
       return `"${key}" is not supported on add / reduce funds, so nothing was placed. Send "price" for a limit order, or leave it out for a market order.`
     }
   }
@@ -243,3 +245,87 @@ export function parseFundsOrderType(
 
 export const fundsOrderTypeComboReason =
   'Chasing limit and split orders are not supported for Combo deals. Send it without "orderType" to use a market order'
+
+/** Equal, or one insert, delete, replace or swap of neighbours apart. */
+function withinOneEdit(a: string, b: string): boolean {
+  if (a === b) return true
+  let i = 0
+  while (i < a.length && a[i] === b[i]) i++
+  const restA = a.slice(i)
+  const restB = b.slice(i)
+  return (
+    restA.slice(1) === restB ||
+    restA === restB.slice(1) ||
+    restA.slice(1) === restB.slice(1) ||
+    (restA.length > 1 &&
+      restA[0] === restB[1] &&
+      restA[1] === restB[0] &&
+      restA.slice(2) === restB.slice(2))
+  )
+}
+
+type Fields = Record<string, unknown> | undefined
+
+/**
+ * Spec 536 §1.1: the refusal reason for the first key that looks like a
+ * misspelled `price` or `orderType`, or `null`. Ignored, such a key fills at
+ * MARKET a call that asked for a limit. Call it only when no valid `price` was
+ * supplied: with one, the order is already the limit the caller meant.
+ */
+export function misspelledFundsField(fields: Fields): string | null {
+  for (const [key, value] of Object.entries(fields ?? {})) {
+    if (!present(value) || key === 'price' || key === 'orderType') continue
+    const meant = ['price', 'orderType'].find((name) =>
+      withinOneEdit(normaliseKey(key), name.toLowerCase()),
+    )
+    if (meant) {
+      return `Unknown field "${key}", did you mean "${meant}"? As sent this would be a market order, so nothing was placed.`
+    }
+  }
+  return null
+}
+
+/**
+ * Spec 536 §1.5: the refusal reason when a caller that reads only `price` (v1
+ * and webhooks) got no price but was asked for something other than a market
+ * order. Each source is checked on its own, so a null in the body cannot hide
+ * a value in the query string.
+ */
+export function unpricedLimitReason(...sources: Fields[]): string | null {
+  for (const source of sources) {
+    const fields = Object.fromEntries(
+      Object.entries(source ?? {}).filter(([, value]) => present(value)),
+    )
+    const reason =
+      misspelledFundsField(fields) ?? unsupportedFundsOrderField(fields)
+    if (reason) return reason
+    const { orderType, splitCount } = fields
+    if (
+      present(orderType) &&
+      `${orderType}`.trim().toLowerCase() !== 'market'
+    ) {
+      return `"orderType": ${JSON.stringify(orderType)} without a "price" is not supported here, so nothing was placed. Send "price" for a limit order, or leave both out for a market order.`
+    }
+    if (present(splitCount)) {
+      return '"splitCount" is not supported here, so nothing was placed.'
+    }
+  }
+  return null
+}
+
+/**
+ * Spec 536 §1.1, §1.4: the same for the v2 endpoints. They read `price` and
+ * `orderType` from the body only (`parseFundsOrderType` checks the latter), so
+ * either one in the query string would be ignored.
+ */
+export function v2UnpricedLimitReason(
+  body: Fields,
+  query: Fields,
+): string | null {
+  const misspelled = misspelledFundsField(body)
+  if (misspelled) return misspelled
+  if (present(query?.price)) {
+    return '"price" must be sent in the request body, not in the query string, so nothing was placed.'
+  }
+  return unpricedLimitReason(query)
+}

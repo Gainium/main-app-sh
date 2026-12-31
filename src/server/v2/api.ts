@@ -19,6 +19,7 @@ import {
   parseSignalFundsPrice,
   unsupportedFundsOrderField,
   parseFundsOrderType,
+  v2UnpricedLimitReason,
 } from '../../bot/signalFundsPrice'
 import { Types, isValidObjectId } from 'mongoose'
 import {
@@ -2872,6 +2873,17 @@ const v2API = <R extends UserSchema = UserSchema>(
         })
       }
 
+      // Spec 536: a limit request with no price must not fill at market.
+      const unpriced = funds.price
+        ? null
+        : v2UnpricedLimitReason(req.body, req.query)
+      if (unpriced) {
+        return res.status(400).json({
+          status: StatusEnum.notok,
+          reason: unpriced,
+        })
+      }
+
       // Spec 456: chasing limit / split, as in the add / reduce funds dialog.
       const orderType = parseFundsOrderType(req.body, 'add')
       if (orderType.error) {
@@ -3009,6 +3021,17 @@ const v2API = <R extends UserSchema = UserSchema>(
         return res.status(400).json({
           status: StatusEnum.notok,
           reason: funds.error,
+        })
+      }
+
+      // Spec 536: a limit request with no price must not fill at market.
+      const unpriced = funds.price
+        ? null
+        : v2UnpricedLimitReason(req.body, req.query)
+      if (unpriced) {
+        return res.status(400).json({
+          status: StatusEnum.notok,
+          reason: unpriced,
         })
       }
 
@@ -4350,6 +4373,17 @@ const v2API = <R extends UserSchema = UserSchema>(
         })
       }
 
+      // Spec 536: a limit request with no price must not fill at market.
+      const unpriced = funds.price
+        ? null
+        : v2UnpricedLimitReason(req.body, req.query)
+      if (unpriced) {
+        return res.status(400).json({
+          status: StatusEnum.notok,
+          reason: unpriced,
+        })
+      }
+
       // Spec 456: chasing limit / split, as in the add / reduce funds dialog.
       const orderType = parseFundsOrderType(req.body, 'add')
       if (orderType.error) {
@@ -4527,6 +4561,17 @@ const v2API = <R extends UserSchema = UserSchema>(
         return res.status(400).json({
           status: StatusEnum.notok,
           reason: funds.error,
+        })
+      }
+
+      // Spec 536: a limit request with no price must not fill at market.
+      const unpriced = funds.price
+        ? null
+        : v2UnpricedLimitReason(req.body, req.query)
+      if (unpriced) {
+        return res.status(400).json({
+          status: StatusEnum.notok,
+          reason: unpriced,
         })
       }
 

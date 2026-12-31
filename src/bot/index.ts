@@ -343,6 +343,7 @@ import {
   parseSignalFundsPrice,
   signalFundsPriceNeedsSymbolReason,
   fundsOrderTypeComboReason,
+  unpricedLimitReason,
 } from './signalFundsPrice'
 
 const PER_PAGE = 20
@@ -13192,8 +13193,12 @@ class Bot<T extends UserSchema = UserSchema> {
           // Refused rather than downgraded to market when it is malformed, or
           // when it cannot say which pair of a multi-pair bot it is for.
           const funds = parseSignalFundsPrice(data)
+          // Spec 536: a limit request with no price must not fill at market.
+          const unpriced = funds.price ? null : unpricedLimitReason(data)
           if (funds.error) {
             failReason = funds.error
+          } else if (unpriced) {
+            failReason = unpriced
           } else if (
             funds.needsSymbol &&
             (await this.webhookBotPairCount(findBot)) !== 1
