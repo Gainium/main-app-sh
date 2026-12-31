@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.160.47] - 2026-12-31
+
+### Fixed
+
+- Combo bot: a deal whose exit orders nearest the price had been cut by an earlier version gets them back when the bot restarts, and its farthest exits wait instead
+
 ## [1.160.46] - 2026-12-31
 
 ### Fixed
