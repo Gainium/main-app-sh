@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.162.1] - 2026-12-31
+
+### Fixed
+
+- A DCA deal with several take profit targets no longer places closing orders for more than it holds when a target had partly filled and a DCA order filled just before a restart
+
 ## [1.162.0] - 2026-12-31
 
 ### Added
