@@ -459,6 +459,11 @@ import {
   notionalReasons,
 } from './priceBandReprice'
 import {
+  closeBelowMinimumMessage,
+  isSpotMinimumValueRefusal,
+  shouldHoldCloseBelowMinimum,
+} from './closeBelowMinimum'
+import {
   MARKET_MIN_NOTIONAL_BUFFER,
   MARKET_MIN_NOTIONAL_RETRY_BUFFER,
   checksMinNotionalOnAveragePrice,
@@ -985,9 +990,10 @@ const slCloseBackoff = new RetryBackoff({
 })
 
 /**
- * Spec 380. A close Hyperliquid refused for being under its $10 minimum is
- * asked again once a minute, flat: the refusal turns on the price and on the
- * other deals sharing the position, both of which can change at any time, and
+ * Spec 380. A close Hyperliquid refused for being under its $10 minimum, and
+ * (spec 529) a spot close worth less than the exchange minimum, is asked
+ * again once a minute, flat: the refusal turns on the price and on the other
+ * deals sharing the position, both of which can change at any time, and
  * a stop loss must not wait a growing ladder out. The hour of memory is the
  * run the user is told about once.
  */
@@ -2001,6 +2007,13 @@ function createDCABotHelper<
      */
     private shortCloseBelowMinimum: Map<string, number> = new Map()
     /**
+     * Spec `529`. Deal id -> what a spot LONG market close would have sold,
+     * written when `getTPOrder` skipped it as worth less than the venue
+     * minimum. `closeDealById` reads it to keep the deal open with its orders
+     * instead of closing it with the coins unsold.
+     */
+    private longCloseBelowMinimum?: Map<string, { qty: number; price: number }>
+    /**
      * Spec `222` §1.3. Deal id -> carried base added to the close order
      * `getTPOrder` last sized for it on the close path. `closeDeal` repays the
      * carry by this amount when that order fills.
@@ -2968,9 +2981,15 @@ function createDCABotHelper<
       return state
     }
 
-    /** Spec 470. Is this deal's refused stop loss still waiting its turn? */
+    /**
+     * Spec 470. Is this deal's refused stop loss still waiting its turn? Spec
+     * 529: nor may a close under the exchange minimum be asked every tick.
+     */
     protected async stopLossRetryWaiting(dealId: string): Promise<boolean> {
-      return (await slCloseBackoff.check([this.botId, dealId])).suppressed
+      return (
+        (await slCloseBackoff.check([this.botId, dealId])).suppressed ||
+        (await minValueCloseBackoff.check([this.botId, dealId])).suppressed
+      )
     }
 
     /**
@@ -3116,7 +3135,8 @@ function createDCABotHelper<
 
     /**
      * Spec 380. Release a deal whose close Hyperliquid refused under its $10
-     * minimum, so it keeps being managed: record the refusal in
+     * minimum (or, spec 529, a spot close under the minimum), so it keeps being
+     * managed: record the refusal in
      * `minValueCloseBackoff`, which `checkDealsStopLoss` asks before it fires
      * again, and release the in-memory `closeBySl` / `notCheckSl` latch that
      * otherwise kept the stop loss off until a worker restart. A trailing level
@@ -3156,10 +3176,224 @@ function createDCABotHelper<
       live.deal.slRefusedAt = slRefusedAt
       this.saveDeal(live, { slRefusedAt }, false)
       this.handleLog(
-        `Deal ${dealId} close refused under Hyperliquid's $10 minimum (${reason}) — released closeBySl; stop loss stays armed, next attempt after ${new Date(
+        `Deal ${dealId} close is under the exchange minimum (${reason}) — released closeBySl; stop loss stays armed, next attempt after ${new Date(
           state.until,
         ).toISOString()} (attempt ${state.attempt})`,
       )
+    }
+
+    /**
+     * Spec 529. Should this market close of `qty` at `price` be held because
+     * the exchange would refuse it as too small? Spot LONG only.
+     */
+    private holdsCloseBelowMinimum(
+      deal: ExcludeDoc<Deal>,
+      symbol: ClearPairsSchema,
+      qty: number,
+      price: number,
+    ) {
+      return (
+        !this.futures &&
+        this.isLong &&
+        shouldHoldCloseBelowMinimum({
+          qty,
+          price,
+          baseMin: symbol.baseAsset.minAmount,
+          quoteMin: symbol.quoteAsset.minAmount,
+          maxPriceDeviation: MAX_CLOSE_PRICE_DEVIATION,
+          comboEntryPrice: this.combo ? +(deal.avgPrice ?? 0) || 0 : undefined,
+        })
+      )
+    }
+
+    /**
+     * Spec 529 §1.1.1. Asked before a close cancels anything: is what the deal
+     * holds worth less, at a fresh market price, than the exchange accepts?
+     * Any unknown (no price, no pair, no holding, a failed read) lets the close
+     * go ahead.
+     */
+    private async closeBelowMinimumNow(findDeal: FullDeal<ExcludeDoc<Deal>>) {
+      const { deal } = findDeal
+      const pair = deal.symbol.symbol
+      try {
+        const held = Math.max(
+          this.dealOwnBasePosition(findDeal) || 0,
+          +(deal.currentBalances?.base ?? 0) || 0,
+        )
+        const symbol = held > 0 ? await this.getExchangeInfo(pair) : undefined
+        if (!symbol) {
+          return null
+        }
+        const qty = this.math.round(
+          held,
+          await this.baseAssetPrecision(pair),
+          true,
+        )
+        const price = await this.getFreshPrice(pair)
+        return this.holdsCloseBelowMinimum(deal, symbol, qty, price)
+          ? { qty, price }
+          : null
+      } catch (e) {
+        // A stop loss must not be lost to a failed read.
+        this.handleWarn(
+          `Deal ${deal._id} could not be valued before its close, closing anyway: ${
+            (e as Error)?.message ?? e
+          }`,
+        )
+        return null
+      }
+    }
+
+    /**
+     * Spec 529. End a market close the exchange will not take because the deal
+     * is worth less than its minimum: the deal stays open and managed. Clears
+     * what the close latched, records the wait an automatic close keeps before
+     * it asks again, tells the user, and puts the orders back if the close (or
+     * its caller) had already cancelled them.
+     */
+    private async keepDealBelowMinimum(
+      dealId: string,
+      close: { qty: number; price: number },
+      closeTrigger: DCACloseTriggerEnum | undefined,
+      ordersCancelled: boolean,
+      reason = 'worth less than the exchange minimum',
+    ) {
+      const live = this.getDeal(dealId)
+      if (!live) {
+        return
+      }
+      // A limit close in progress has already taken the deal's orders down.
+      const wasClosing =
+        !!this.closeReplacements?.has(dealId) ||
+        !!this.closeExecutionContext?.has(dealId)
+      this.endCloseExecution(dealId)
+      this.requestedCloseExecution?.delete(dealId)
+      if (this.trailingCloseStage(live.deal, closeTrigger) === 'tp') {
+        await this.releaseHeldTrailingTp(live)
+      }
+      const asked =
+        closeTrigger === DCACloseTriggerEnum.manual ||
+        closeTrigger === DCACloseTriggerEnum.api ||
+        closeTrigger === DCACloseTriggerEnum.webhook ||
+        closeTrigger === DCACloseTriggerEnum.bot
+      const reported = !!(await minValueCloseBackoff.peek([
+        this.botId,
+        dealId,
+      ]))
+      await this.releaseMinValueRefusedClose(dealId, reason, false)
+      await this.releaseRefusedTpLevelClose(dealId, reason, closeTrigger)
+      const restoring =
+        ordersCancelled ||
+        wasClosing ||
+        // A take-profit timeout cancels the take profit before it closes. An
+        // automatic close repeats, so it rebuilds a missing one only once.
+        ((asked || !reported || closeTrigger === DCACloseTriggerEnum.tp) &&
+          !this.restingTakeProfits(dealId).length &&
+          !!(await this.getAggregatedSettings(live.deal)).useTp &&
+          !(await this.isDealForTPLevelCheck(live)))
+      if (asked || !reported) {
+        await this.reportCloseBelowMinimum(live.deal, close, restoring, asked)
+      } else {
+        this.handleLog(
+          `Deal ${dealId} close still not sent (${reason}), already reported`,
+        )
+      }
+      if (restoring) {
+        // Not awaited: it queues behind this close on the per-deal mutex.
+        void this.restoreOrdersAfterHeldClose(this.botId, dealId)
+      }
+    }
+
+    /** Spec 529 §1.1.2. A visible warning; it never stops the bot. */
+    private async reportCloseBelowMinimum(
+      deal: ExcludeDoc<Deal>,
+      { qty, price }: { qty: number; price: number },
+      restoring: boolean,
+      asked: boolean,
+    ) {
+      const pair = deal.symbol.symbol
+      try {
+        const symbol = await this.getExchangeInfo(pair)
+        const message = closeBelowMinimumMessage({
+          dealId: `${deal._id}`,
+          symbol: pair,
+          qty,
+          baseAsset: deal.symbol.baseAsset,
+          quoteAsset: deal.symbol.quoteAsset,
+          quoteMin: symbol?.quoteAsset.minAmount ?? 0,
+          value: qty * price,
+          restoring,
+        })
+        this.handleWarn(message)
+        this.botEventDb.createData({
+          userId: this.userId,
+          botId: this.botId,
+          event: 'Deal',
+          botType: this.botType,
+          description: message,
+          paperContext: !!this.data?.paperContext,
+          deal: `${deal._id}`,
+          symbol: pair,
+          type: MessageTypeEnum.warning,
+        })
+        await this.processError(
+          this.botId,
+          positionLeftOpen,
+          // @ts-ignore
+          this.data?.settings.type === DCATypeEnum.terminal,
+          false,
+          true,
+          message,
+          +new Date(),
+          message,
+          // A close somebody asked for is always answered.
+          asked,
+          pair,
+        )
+      } catch (e) {
+        this.handleWarn(
+          `reportCloseBelowMinimum failed for deal ${deal._id}: ${
+            (e as Error)?.message ?? e
+          }`,
+        )
+      }
+    }
+
+    /**
+     * Spec 529 §1.1.3. Put the take profit and the DCA orders back after a close
+     * that cancelled them was not accepted. Queued behind the deal lock, same
+     * key as `restartDeal`, like `resumeAfterTrailingTpAbandoned`.
+     */
+    @IdMute(
+      mutex,
+      (botId: string, dealId: string) => `restartDeal${botId}${dealId}`,
+    )
+    protected async restoreOrdersAfterHeldClose(
+      _botId: string,
+      dealId: string,
+    ) {
+      try {
+        const dealKey = `${this.botId}${dealId}`
+        await mutex.lock(dealKey)
+        mutex.release(dealKey)
+        const live = this.getDeal(dealId)
+        if (
+          !live ||
+          live.deal.status !== DCADealStatusEnum.open ||
+          this.pendingClose.has(dealId) ||
+          !this.shouldProceed()
+        ) {
+          return
+        }
+        this.handleLog(
+          `Deal ${dealId} was not closed; placing its orders again`,
+        )
+        await this.rebuildDealOrders(live, dealId)
+      } catch (e) {
+        this.handleWarn(
+          `Deal ${dealId} orders could not be placed again after a close under the exchange minimum: ${(e as Error)?.message ?? e}`,
+        )
+      }
     }
 
     /** The deal's own resting take profit(s), reduce-funds orders excluded. */
@@ -14002,6 +14236,30 @@ function createDCABotHelper<
         this.orders &&
         this.exchange
       ) {
+        // Spec 529: a spot market close the exchange would refuse as too small
+        // is not started, so the deal's orders stay on the book. Not a combo's
+        // `base` close, whose position is already sold, nor a refused remainder
+        // (spec 470), which is sold by limit.
+        const canHoldBelowMinimum =
+          !this.futures &&
+          this.isLong &&
+          !liquidationPrice &&
+          !findDeal.refusedRemainder &&
+          closeTrigger !== DCACloseTriggerEnum.base &&
+          (forceMarket || closeType === CloseDCATypeEnum.closeByMarket)
+        const belowMinimum = canHoldBelowMinimum
+          ? await this.closeBelowMinimumNow(findDeal)
+          : null
+        if (belowMinimum) {
+          await this.keepDealBelowMinimum(
+            dealId,
+            belowMinimum,
+            closeTrigger,
+            count > 0,
+          )
+          this.endMethod(_id)
+          return
+        }
         // Spec 242 §4.5 — a close whose stage executes as a split order
         // becomes a sequence of partial closes.
         if (
@@ -14111,6 +14369,7 @@ function createDCABotHelper<
           }
           this.shortCloseBelowMinimum.delete(dealId)
           this.shortCloseCarryInOrder.delete(dealId)
+          this.longCloseBelowMinimum?.delete(dealId)
           // Spec `363`. The same order-type rule as `sendOptions.type`
           // below: only a close by limit (not forced to market) rests at a
           // price. Every other close is a market order and is priced at the
@@ -14564,6 +14823,21 @@ function createDCABotHelper<
                         dealId,
                         closeTrigger,
                       )
+                    } else if (
+                      canHoldBelowMinimum &&
+                      !realFeeFateUnconfirmed &&
+                      isSpotMinimumValueRefusal(result)
+                    ) {
+                      // Spec 529 §1.1.3: the price fell between the check and
+                      // the order. Both the take profit and the DCA orders
+                      // are gone, so both are placed again.
+                      await this.keepDealBelowMinimum(
+                        dealId,
+                        { qty: tpOrder.qty, price: tpOrder.price },
+                        closeTrigger,
+                        true,
+                        `${result}`,
+                      )
                     } else {
                       const heldAgainstMessage = heldAgainstSide
                         ? closeHeldAgainstMessage({
@@ -14948,6 +15222,20 @@ function createDCABotHelper<
               await closeBuy()
             }
             if (this.closeRefusedRemainder(findDeal)) {
+              this.endMethod(_id)
+              return
+            }
+            // Spec 529: sized as too small to sell, with the coins still held.
+            const unsold = canHoldBelowMinimum
+              ? this.longCloseBelowMinimum?.get(dealId)
+              : undefined
+            if (unsold) {
+              await this.keepDealBelowMinimum(
+                dealId,
+                unsold,
+                closeTrigger,
+                true,
+              )
               this.endMethod(_id)
               return
             }
@@ -31321,6 +31609,16 @@ function createDCABotHelper<
           if (belowMinimum && carryShortfall && dealId) {
             this.shortCloseBelowMinimum.set(dealId, ownQty)
           }
+          if (
+            belowMinimum &&
+            marketClose &&
+            dealId &&
+            _deal &&
+            this.holdsCloseBelowMinimum(_deal, symbol, qty, tpPrice)
+          ) {
+            this.longCloseBelowMinimum ??= new Map()
+            this.longCloseBelowMinimum.set(dealId, { qty, price: tpPrice })
+          }
           if (qty < symbol.baseAsset.minAmount && !this.futures) {
             this.handleDebug(
               `Order amount less than base min amount. ${qty} qty, ${symbol.baseAsset.minAmount} base min`,
@@ -31805,6 +32103,26 @@ function createDCABotHelper<
             if (carryDcaShortfall && heldQty > 0) {
               this.shortCloseBelowMinimum.set(dealId, heldQty)
             }
+            // Spec `529`. `closeDealById` keeps the deal open and tells the
+            // user, so this line would be a second message about one close.
+            if (
+              marketClose &&
+              heldDeal &&
+              this.holdsCloseBelowMinimum(
+                heldDeal,
+                symbol,
+                heldQty,
+                tpOrder.price,
+              )
+            ) {
+              this.longCloseBelowMinimum ??= new Map()
+              this.longCloseBelowMinimum.set(dealId, {
+                qty: heldQty,
+                price: tpOrder.price,
+              })
+              this.handleDebug(line)
+              return [] as Grid[]
+            }
             // A zero holding right after the deal's own orders moved is a
             // transition, not a standing condition: a base order cancelled
             // part-filled before its remainder rests, an entry fill the size
@@ -31891,7 +32209,9 @@ function createDCABotHelper<
             // bad price.
             //
             // Stop losses are excluded: a long stop loss resting above the
-            // market is a take-profit wearing a stop-loss's name.
+            // market is a take-profit wearing a stop-loss's name. So are
+            // market closes (spec `529`): a market order sells at the market,
+            // and a raised price only hides that the venue will refuse it.
             const floorPrice = this.math.round(
               symbol.quoteAsset.minAmount / heldQty,
               symbol.priceAssetPrecision,
@@ -31904,6 +32224,7 @@ function createDCABotHelper<
                 : true
             if (
               sl ||
+              marketClose ||
               heldQty <= 0 ||
               !Number.isFinite(floorPrice) ||
               floorPrice <= tpOrder.price ||
