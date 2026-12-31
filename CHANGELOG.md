@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.160.46] - 2026-12-31
+
+### Fixed
+
+- A bot whose exchange connection was removed from the account can be stopped again, so it can be archived or deleted. The stop used to answer "Bot not found"
+- Starting a bot whose exchange connection was removed is refused with the reason, and no longer leaves the bot in error
+
 ## [1.160.45] - 2026-12-31
 
 ### Fixed
