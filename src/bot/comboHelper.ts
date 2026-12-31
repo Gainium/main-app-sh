@@ -7069,8 +7069,8 @@ function createComboBotHelper<
 
     /**
      * Spec 047: the resting exits of a deal never sell (or buy back) more than
-     * the deal's position. Lots come off the largest lines; a line taken to
-     * zero is dropped.
+     * the deal's position. Lots come off the lines farthest from the price
+     * (spec 628); a line taken to zero is dropped.
      */
     private async capComboExitLines(
       dealId: string,
@@ -7086,11 +7086,21 @@ function createComboBotHelper<
       }
       const exits = minigrids.map((m) => this.comboExitLines(m))
       const before = exits.flat().reduce((a, g) => a + g.qty, 0)
+      const ed = await this.getExchangeInfo(d!.deal.symbol.symbol)
+      const min = {
+        minQty: +(ed?.baseAsset.minAmount ?? 0) || 0,
+        minNotional: +(ed?.quoteAsset.minAmount ?? 0) || 0,
+        step,
+      }
       const capped = capExitLines(
         exits.map((e) => e.map((g) => g.qty)),
         position,
         step,
-        { prices: exits.map((e) => e.map((g) => +g.price)), isLong: this.isLong },
+        {
+          prices: exits.map((e) => e.map((g) => +g.price)),
+          isLong: this.isLong,
+          floors: exits.map((e) => e.map((g) => venueMinimumQty(+g.price, min))),
+        },
       )
       exits.forEach((e, i) => e.forEach((g, j) => (g.qty = capped[i][j])))
       for (const m of minigrids) {

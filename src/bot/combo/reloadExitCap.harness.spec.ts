@@ -15,6 +15,9 @@ process.env.NODE_ENV = 'testing'
  * 36.26 sell to 0.17 before the reload). Fixture ids are synthetic — this
  * file is public.
  *
+ * Spec 628 §4: the farthest exit gives up the lots, not the largest. §3.6.1,
+ * §3.6.3 and §3.6.7 expected the largest until then.
+ *
  * Run: `npm test` (mocha) from core/.
  */
 import { describe, it, before } from 'mocha'
@@ -48,6 +51,7 @@ const buildBot = (opts: {
   lines: any[]
   resting?: any[]
   restart?: boolean
+  minNotional?: number
 }) => {
   const isLong = opts.isLong ?? true
   const futures = opts.futures ?? true
@@ -155,7 +159,7 @@ const buildBot = (opts: {
     async getExchangeInfo() {
       return {
         baseAsset: { step: 0.01, minAmount: 0.01 },
-        quoteAsset: { minAmount: 0 },
+        quoteAsset: { minAmount: opts.minNotional ?? 0 },
       }
     }
     async getAggregatedSettings() {
@@ -327,14 +331,14 @@ describe('a Combo reload places no more exit base than the position (spec 048 §
     expect(restingExitsAfter(bot, 'SELL')).to.be.at.most(0.34)
     expect(
       bot.cancelled.map((g: any) => [g.price, g.qty, g.newClientOrderId]),
-    ).to.deep.equal([[36.26, 0.18, 'CMB-GR-00000000002']])
+    ).to.deep.equal([[41.7, 0.17, 'CMB-GR-00000000003']])
     expect(
       bot.placed.map((g: any) => [g.side, g.price, g.qty]),
-    ).to.deep.equal([[OrderSideEnum.sell, 36.26, 0.17]])
+    ).to.deep.equal([[OrderSideEnum.sell, 41.7, 0.16]])
     // The cancelled order's id is spent; the replacement takes a fresh one.
     expect(bot.placed[0].newClientOrderId).to.match(/^CMB-GR-fresh-/)
-    // The 41.7 sell, already the size of its line, is not touched.
-    expect(bot.cancelled.map((g: any) => g.price)).to.not.include(41.7)
+    // The 36.26 sell, nearest the price, is not touched.
+    expect(bot.cancelled.map((g: any) => g.price)).to.not.include(36.26)
   })
 
   it('§3.6.2 a restart leaves a resting book within the position exactly as it is', async () => {
@@ -365,7 +369,7 @@ describe('a Combo reload places no more exit base than the position (spec 048 §
     })
     await bot.checkOrders(BOT_ID)
     expect(restingExitsAfter(bot, 'BUY')).to.be.at.most(0.34)
-    expect(bot.cancelled.map((g: any) => g.price)).to.deep.equal([34.12])
+    expect(bot.cancelled.map((g: any) => g.price)).to.deep.equal([33.01])
   })
 
   it('§3.6.4 a spot short is not trimmed (its buy-backs are its profit)', async () => {
@@ -431,12 +435,10 @@ describe('a Combo reload places no more exit base than the position (spec 048 §
     const missing = bot.getMinigridByDealId({ dealId: DEAL_ID })[0]
       .currentOrders.filter((g: any) => g.price === 41.7)
     await bot.trimRestingExitsOverPosition(DEAL_ID, missing)
-    expect(bot.cancelled.map((g: any) => [g.price, g.qty])).to.deep.equal([
-      [36.26, 0.18],
-    ])
-    expect(bot.placed.map((g: any) => [g.price, g.qty])).to.deep.equal([
-      [36.26, 0.17],
-    ])
+    // The line about to be placed is the farthest: it gives the lot, so the
+    // resting order stays.
+    expect(missing.map((g: any) => g.qty)).to.deep.equal([0.16])
+    expect(bot.cancelled).to.deep.equal([])
   })
 
   it('§3.6.8 the start check leaves a book within the position alone', async () => {
@@ -450,5 +452,68 @@ describe('a Combo reload places no more exit base than the position (spec 048 §
     await bot.trimRestingExitsOverPosition(DEAL_ID, missing)
     expect(bot.cancelled).to.deep.equal([])
     expect(bot.placed).to.deep.equal([])
+  })
+
+  // Spec 628 §4.6: a book the largest-first rule had stripped near the price.
+  for (const isLong of [true, false]) {
+    it(`628 §4.6 a restart gives a ${isLong ? 'long' : 'futures short'} its nearest exits back and pulls the farthest`, async () => {
+      const side = isLong ? OrderSideEnum.sell : OrderSideEnum.buy
+      const at = (p: number) => (isLong ? p : 80 - p)
+      const { bot } = buildBot({
+        isLong,
+        position: 0.4,
+        lines: [
+          line(side, at(36), 0.2, 1),
+          line(side, at(37), 0.2, 2),
+          line(side, at(41), 0.15, 3),
+          line(side, at(42), 0.15, 4),
+        ],
+        resting: [
+          restingOrder(isLong ? 'SELL' : 'BUY', `${at(41)}`, '0.15', 3),
+          restingOrder(isLong ? 'SELL' : 'BUY', `${at(42)}`, '0.15', 4),
+        ],
+        restart: true,
+      })
+      await bot.checkOrders(BOT_ID)
+      expect(
+        bot.placed.map((g: any) => [g.price, g.qty]).sort(),
+      ).to.deep.equal([[at(36), 0.2], [at(37), 0.2]].sort())
+      expect(
+        bot.cancelled.map((g: any) => g.price).sort(),
+      ).to.deep.equal([at(41), at(42)].sort())
+      expect(restingExitsAfter(bot, isLong ? 'SELL' : 'BUY')).to.equal(0.4)
+    })
+  }
+
+  it('628 §4.2 a trimmed line is not left under the venue minimum', async () => {
+    const { bot, deal } = buildBot({
+      position: 0.34,
+      minNotional: 5,
+      lines: [
+        line(OrderSideEnum.sell, 36.26, 0.18, 2),
+        line(OrderSideEnum.sell, 41.7, 0.18, 3),
+        line(OrderSideEnum.sell, 42.5, 0.18, 4),
+      ],
+    })
+    const diff = await bot.getDiffForCheckOrders(deal, [])
+    // 5 USDT is 0.12 at 41.7: 42.5 goes, 41.7 gives the other 0.02.
+    expect(diff.new.map((g: any) => [g.price, g.qty])).to.deep.equal([
+      [36.26, 0.18],
+      [41.7, 0.16],
+    ])
+    const tight = buildBot({
+      position: 0.27,
+      minNotional: 5,
+      lines: [
+        line(OrderSideEnum.sell, 36.26, 0.18, 2),
+        line(OrderSideEnum.sell, 41.7, 0.18, 3),
+      ],
+    })
+    const d2 = await tight.bot.getDiffForCheckOrders(tight.deal, [])
+    // Leaving 0.09 at 41.7 would be refused: it keeps 0.12, 36.26 gives 0.03.
+    expect(d2.new.map((g: any) => [g.price, g.qty])).to.deep.equal([
+      [36.26, 0.15],
+      [41.7, 0.12],
+    ])
   })
 })

@@ -378,32 +378,27 @@ export function fitExitLines(
 }
 
 /**
- * Take lots off the largest exit lines until all of them together are at most
+ * Take lots off the exit lines until all of them together are at most
  * `position` floored to the step — the deal-level bound: the resting exits of
  * a Combo deal never sell (or buy back) more than the deal holds. A minigrid
- * always keeps at least one lot of exit: one left with none had no ladder at
- * all until the next restart rebuilt it (§2.3.9). Lines taken to zero come
- * back as 0; the caller drops them.
+ * always keeps an exit: one left with none had no ladder at all until the next
+ * restart rebuilt it (§2.3.9). Lines taken to zero come back as 0; the caller
+ * drops them.
  *
- * With `prices` (each line's price, same shape) and `isLong`, lines of equal
- * size give their lots farthest from the price first (a long's highest sell,
- * a short's lowest buy-back). On a whole-lot pair every line is one lot, and
- * without this the trim took the lines nearest the price.
+ * With `order` (each line's price, same shape, and `isLong`) the line farthest
+ * from the price gives first (a long's highest sell, a short's lowest
+ * buy-back), so the exits the price reaches next stay (spec 628). A line is
+ * dropped whole or kept at its venue minimum (`floors`) or more: a smaller one
+ * would be refused. Only when the position cannot cover that for every
+ * minigrid do lines go down to one lot. Without `order` the largest line gives
+ * first (rounding inside one minigrid).
  */
 export function capExitLines(
   minigrids: number[][],
   position: number,
   step: number,
-  order?: { prices: number[][]; isLong: boolean },
+  order?: { prices: number[][]; isLong: boolean; floors?: number[][] },
 ): number[][] {
-  const farther = (i: number, j: number, mi: number, li: number) => {
-    const a = order?.prices[i]?.[j]
-    const b = order?.prices[mi]?.[li]
-    if (!(a! > 0) || !(b! > 0)) {
-      return false
-    }
-    return order!.isLong ? a! > b! : a! < b!
-  }
   if (!finitePositive(step)) {
     return minigrids
   }
@@ -414,24 +409,50 @@ export function capExitLines(
     step,
     'round',
   )
+  const isLast = (i: number, j: number) =>
+    out[i].reduce((a, l) => a + l, 0) - out[i][j] <= step / 2
+  const give = (i: number, j: number, qty: number) => {
+    out[i][j] = toStep(out[i][j] - qty, step, 'round')
+    excess = toStep(excess - qty, step, 'round')
+  }
+  if (order) {
+    // How far out a line is; one with no usable price gives last.
+    const distance = (i: number, j: number) => {
+      const price = order.prices[i]?.[j]
+      return price > 0 ? (order.isLong ? price : -price) : -Infinity
+    }
+    const farthestFirst = out
+      .flatMap((m, i) => m.map((_, j) => ({ i, j, far: distance(i, j) })))
+      .sort((a, b) => (a.far === b.far ? 0 : b.far - a.far))
+    for (const floors of [order.floors, undefined]) {
+      for (const { i, j } of farthestFirst) {
+        if (!(excess > 0)) {
+          return out
+        }
+        const line = out[i][j]
+        if (excess >= line && !isLast(i, j)) {
+          give(i, j, line)
+          continue
+        }
+        const floor = Math.max(floors?.[i]?.[j] || 0, step)
+        const room = toStep(line - floor, step, 'round')
+        if (room > 0) {
+          give(i, j, Math.min(room, excess))
+        }
+      }
+    }
+    return out
+  }
   while (excess > 0) {
     let mi = -1
     let li = -1
     let room = 0
     for (let i = 0; i < out.length; i++) {
-      const total = out[i].reduce((a, l) => a + l, 0)
       for (let j = 0; j < out[i].length; j++) {
         const line = out[i][j]
         // What this line can give without emptying its minigrid.
-        const can = toStep(
-          total - line > step / 2 ? line : line - step,
-          step,
-          'round',
-        )
-        if (
-          can > room + step / 2 ||
-          (can > 0 && Math.abs(can - room) <= step / 2 && farther(i, j, mi, li))
-        ) {
+        const can = toStep(isLast(i, j) ? line - step : line, step, 'round')
+        if (can > room + step / 2) {
           room = can
           mi = i
           li = j
@@ -441,9 +462,7 @@ export function capExitLines(
     if (mi < 0) {
       break
     }
-    const take = Math.min(room, excess)
-    out[mi][li] = toStep(out[mi][li] - take, step, 'round')
-    excess = toStep(excess - take, step, 'round')
+    give(mi, li, Math.min(room, excess))
   }
   return out
 }

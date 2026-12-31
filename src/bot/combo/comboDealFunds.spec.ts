@@ -412,3 +412,75 @@ describe('combo funds scale: the position cap keeps every minigrid', () => {
     ])
   })
 })
+
+describe('combo position cap: the exits nearest the price stay (spec 628)', () => {
+  const total = (m: number[][]) =>
+    +m
+      .flat()
+      .reduce((x, y) => x + y, 0)
+      .toFixed(8)
+  // The minigrid nearest the price has the largest lines: the same budget
+  // buys more base there. 12 rest over a position of 9.
+  const lines = [[1.5, 1.5], [1.4, 1.4], [1.2, 1.2, 1.2, 1.2], [1.4]]
+  const long = {
+    prices: [[51, 52], [61, 62], [71, 72, 73, 74], [81]],
+    isLong: true,
+    floors: [[0.2, 0.2], [0.2, 0.2], [0.2, 0.2, 0.2, 0.2], [0.2]],
+  }
+  const short = {
+    ...long,
+    isLong: false,
+    prices: long.prices.map((m) => m.map((p) => 200 - p)),
+  }
+
+  for (const order of [long, short]) {
+    const name = order.isLong ? 'long' : 'short'
+    it(`§4.1 a ${name} gives up its farthest exits, not its largest`, () => {
+      const out = capExitLines(lines, 9, 0.1, order)
+      expect(out).to.deep.equal([
+        [1.5, 1.5],
+        [1.4, 1.4],
+        [1.2, 1.2, 0.6, 0],
+        [0.2],
+      ])
+      expect(total(out)).to.equal(9)
+    })
+  }
+
+  it('§4.2 a kept line is never under the venue minimum: the next line gives the rest', () => {
+    // 1.1 over: the far line cannot give it all and keep 0.2.
+    const out = capExitLines([[1.2, 1.2]], 1.3, 0.1, {
+      prices: [[71, 72]],
+      isLong: true,
+      floors: [[0.2, 0.2]],
+    })
+    expect(out).to.deep.equal([[1.1, 0.2]])
+  })
+
+  it('§4.3 with no minimum for every minigrid, lines go down to one lot, none is emptied', () => {
+    const out = capExitLines([[0.5], [0.5], [0.5]], 0.7, 0.1, {
+      prices: [[51], [61], [71]],
+      isLong: true,
+      floors: [[0.3], [0.3], [0.3]],
+    })
+    expect(out).to.deep.equal([[0.3], [0.3], [0.1]])
+  })
+
+  it('§4.4 the total is the position for every position the minigrids can cover', () => {
+    for (let lots = 4; lots <= 120; lots++) {
+      const position = +(lots * 0.1).toFixed(1)
+      for (const order of [long, short]) {
+        const out = capExitLines(lines, position, 0.1, order)
+        expect(total(out), `${position}`).to.equal(Math.min(position, 12))
+        expect(out.every((m) => m.some((q) => q > 0))).to.equal(true)
+      }
+    }
+  })
+
+  it('§4.5 without prices the largest line still gives first', () => {
+    expect(capExitLines([[1.5], [1.2, 1.2]], 3.7, 0.1)).to.deep.equal([
+      [1.3],
+      [1.2, 1.2],
+    ])
+  })
+})
