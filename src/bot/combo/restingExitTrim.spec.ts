@@ -85,3 +85,67 @@ describe('planRestingExitTrim (spec 048 §3.6)', () => {
     expect(p.cancel).to.deep.equal([])
   })
 })
+
+describe('planRestingExitTrim with holdings by the fills (spec 632 §4.7)', () => {
+  const own = (held?: number, isLong = true) => ({
+    holdings: new Map(held === undefined ? [] : [['mg', held]]),
+    step: 0.01,
+    isLong,
+  })
+  const plan = (
+    resting: RestingExit[],
+    lines: ReturnType<typeof l>[],
+    o: Partial<Parameters<typeof planRestingExitTrim>[0]>,
+  ) =>
+    planRestingExitTrim({
+      resting,
+      lines,
+      pendingQty: 0,
+      position: 10,
+      tolerance: tol,
+      ...o,
+    }).cancel
+
+  it('an exit resting short of its line is replaced at the line size', () => {
+    expect(
+      plan([r('a', 1, 0.1)], [l(1, 0.2)], { own: own(0.2) }),
+    ).to.deep.equal([{ id: 'a', line: l(1, 0.2) }])
+  })
+  it('not without a holding, nor when part-filled, nor for one lot or 1%', () => {
+    expect(plan([r('a', 1, 0.1)], [l(1, 0.2)], { own: own() })).to.deep.equal(
+      [],
+    )
+    expect(
+      plan([r('a', 1, 0.1, false)], [l(1, 0.2)], { own: own(0.2) }),
+    ).to.deep.equal([])
+    expect(
+      plan([r('a', 1, 0.19)], [l(1, 0.2)], { own: own(0.2) }),
+    ).to.deep.equal([])
+    expect(
+      plan([r('a', 1, 4.96)], [l(1, 5)], { own: own(5) }),
+    ).to.deep.equal([])
+  })
+  it('nearest the price first, as far as the position allows', () => {
+    const resting = [r('a', 1, 0.1), r('b', 2, 0.1)]
+    const lines = [l(1, 0.2), l(2, 0.2)]
+    const ids = (isLong: boolean) =>
+      plan(resting, lines, { position: 0.3, own: own(0.4, isLong) }).map(
+        (c) => c.id,
+      )
+    expect(ids(true)).to.deep.equal(['a'])
+    expect(ids(false)).to.deep.equal(['b'])
+  })
+  it('exits over the holding are pulled with the deal within its position', () => {
+    const resting = [r('a', 1, 0.2), r('b', 2, 0.2)]
+    const lines = [l(1, 0.2)]
+    expect(plan(resting, lines, { own: own(0.2) })).to.deep.equal([
+      { id: 'b', line: undefined },
+    ])
+    expect(plan(resting, lines, { own: own() })).to.deep.equal([])
+  })
+  it('a part-filled exit over the holding is never pulled', () => {
+    expect(
+      plan([r('a', 1, 0.2, false)], [], { own: own(0.1) }),
+    ).to.deep.equal([])
+  })
+})
