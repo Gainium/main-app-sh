@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.161.0] - 2026-12-31
+
+### Changed
+
+- Merging deals cancels and places orders for the merged deals only; the bot's other deals keep their orders on the exchange
+- Cancelling a pending reduce-funds order re-sizes that deal only, without reloading the bot
+
 ## [1.160.55] - 2026-12-31
 
 ### Fixed
