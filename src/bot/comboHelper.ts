@@ -1060,6 +1060,7 @@ function createComboBotHelper<
     private async loadMinigrids() {
       this.handleLog('Start finding minigrids')
       const _id = this.startMethod('loadMinigrids')
+      const uncutDeals = new Set<string>()
       if (this.serviceRestart && !this.secondRestart) {
         const fromRedis = await this.getFromRedis<FullMinigrid[]>('minigrids')
         if (fromRedis?.length) {
@@ -1104,10 +1105,14 @@ function createComboBotHelper<
                   continue
                 }
               }
+              const uncut = await this.uncutComboLadder(m, currentOrders)
+              if (uncut) {
+                uncutDeals.add(`${m.schema.dealId}`)
+              }
               this.setMinigrid(
                 {
                   ...m,
-                  currentOrders,
+                  currentOrders: uncut ?? currentOrders,
                 },
                 false,
               )
@@ -1198,7 +1203,105 @@ function createComboBotHelper<
       }
       await this.retireDuplicateMinigrids()
       await this.reconcileMinigridFundsScale()
+      // Main-app spec 629: the restored lines sum to more than the position
+      // again. Cut them before a fill or the reconcile reads them.
+      for (const dealId of uncutDeals) {
+        await this.capComboExitLines(
+          dealId,
+          this.comboLiveMinigrids(dealId),
+          this.comboDealPosition(dealId) ?? NaN,
+        )
+      }
       this.endMethod(_id)
+    }
+
+    /** The deal's position by its balances, `undefined` without one. */
+    private comboDealPosition(dealId: string) {
+      const d = this.getDeal(dealId)?.deal
+      if (!d?.initialBalances || !d.currentBalances) {
+        return undefined
+      }
+      const position = comboPositionBase({
+        isLong: this.isLong,
+        initialBalances: d.initialBalances,
+        currentBalances: d.currentBalances,
+      })
+      return Number.isFinite(position) && position > 0 ? position : undefined
+    }
+
+    /**
+     * Main-app spec 629: the cap on a deal's exits (`capComboExitLines`)
+     * shortens the lines in memory only, so the snapshot carries a cut ladder
+     * into the next start while the minigrid's own balances still say what it
+     * holds. The cap can only take lots off, never give them back: a ladder cut
+     * by an older rule keeps its gaps. Return the ladder with its exits as the
+     * minigrid's balances have them, or `undefined` when nothing was cut. The
+     * entry lines stay as the snapshot has them, no cap touches those.
+     */
+    private async uncutComboLadder(m: FullMinigrid, ladder: Grid[]) {
+      const { schema } = m
+      try {
+        if (
+          !this.comboExitsHeldInBase() ||
+          ![
+            ComboMinigridStatusEnum.active,
+            ComboMinigridStatusEnum.range,
+          ].includes(schema.status) ||
+          this.comboDealPosition(`${schema.dealId}`) === undefined
+        ) {
+          return undefined
+        }
+        const step = await this.comboExitLotStep(schema.symbol.symbol)
+        if (!step) {
+          return undefined
+        }
+        // A long's balances hold its exits in base, a short's in quote.
+        const held = (grids: Grid[]) => {
+          const balances = this.calculateMinigridBalances(grids)
+          return this.isLong ? balances.base : balances.quote
+        }
+        const exit = this.isLong ? OrderSideEnum.sell : OrderSideEnum.buy
+        const own = this.isLong
+          ? schema.currentBalances?.base
+          : schema.currentBalances?.quote
+        // Rounding moves a line by less than one lot.
+        const tolerance = (grids: Grid[]) =>
+          grids
+            .filter((g) => g.side === exit)
+            .reduce((a, g) => a + step * (this.isLong ? 1 : g.price), 0)
+        const now = held(ladder)
+        if (!(own > now + tolerance(ladder))) {
+          return undefined
+        }
+        const [rebuilt] = await this.prepareMinigrids([schema])
+        const exits = (rebuilt?.currentOrders ?? []).filter(
+          (g) => g.side === exit,
+        )
+        const full = held(exits)
+        // The last fill can have left the minigrid less than its budget makes.
+        if (full > own + tolerance(exits)) {
+          const base = exits.reduce((a, g) => a + g.qty, 0)
+          const fitted = fitExitLines(
+            exits.map((g) => g.qty),
+            (base * own) / full,
+            step,
+          )
+          exits.forEach((g, i) => (g.qty = fitted[i]))
+        }
+        const lines = exits.filter((g) => g.qty > 0)
+        if (!(held(lines) > now + tolerance(ladder))) {
+          return undefined
+        }
+        this.handleLog(
+          `Minigrid ${schema._id} of deal ${schema.dealId}: exit lines were cut to ${now} of ${own}, rebuilt ${lines.length} at ${schema.lastPrice}`,
+        )
+        return [...ladder.filter((g) => g.side !== exit), ...lines]
+      } catch (e) {
+        this.handleWarn(
+          `Minigrid ${schema._id}: cut exit lines not rebuilt: ${(e as Error)?.message ?? e}`,
+        )
+        return undefined
+      }
     }
 
     /**
