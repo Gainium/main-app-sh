@@ -97,6 +97,12 @@ import {
 } from './webhookAddress'
 import { buyDialogEventsFor } from './buyDialogEvent'
 import {
+  canCloseWithoutWorker,
+  exchangeRemovedStartMessage,
+  isExchangeRemoved,
+  type ExchangeBoundBot,
+} from './exchangeRemovedBot'
+import {
   isStoppedForNewDeals,
   stoppedBotNewDealMessage,
 } from './stoppedBotNewDeal'
@@ -163,6 +169,7 @@ import {
   BybitHost,
   LogLevel,
   CreateDCABotInput,
+  liveupdate,
 } from '../../types'
 import {
   BaseReturn,
@@ -1773,6 +1780,108 @@ class Bot<T extends UserSchema = UserSchema> {
       data: null,
     }
   }
+
+  /** The user's exchange connections; undefined when they could not be read. */
+  private async userExchanges(userId: string) {
+    const user = await this.userDb.readData({ _id: userId })
+    return user.data?.result?.exchanges as { uuid: string }[] | undefined
+  }
+
+  /** The answer to a start whose exchange connection is gone, else null. */
+  private async refuseStartWithoutExchange(
+    userId: string,
+    bot: ExchangeBoundBot,
+  ) {
+    if (!isExchangeRemoved(bot, await this.userExchanges(userId))) {
+      return null
+    }
+    return {
+      status: StatusEnum.notok as const,
+      reason: exchangeRemovedStartMessage,
+      data: null,
+    }
+  }
+
+  /**
+   * Stop a bot no worker holds because its exchange connection was removed.
+   * The loaders skip such a bot, so there is no engine to stop: the status is
+   * all that is left. Its deals are not touched.
+   *
+   * @returns false when the bot is not in that state (see
+   * {@link canCloseWithoutWorker}) or changed while this ran.
+   */
+  private async closeExchangeRemovedBot(
+    type: BotType.dca | BotType.combo | BotType.grid,
+    userId: string,
+    id: string,
+  ): Promise<boolean> {
+    const db = (
+      type === BotType.grid
+        ? this.botDb
+        : type === BotType.combo
+          ? this.comboBotDb
+          : this.dcaBotDb
+    ) as typeof this.dcaBotDb
+    const bot = (
+      await db.readData({ _id: id, userId, isDeleted: { $ne: true } })
+    ).data?.result
+    if (!bot || !canCloseWithoutWorker(bot, await this.userExchanges(userId))) {
+      return false
+    }
+    const update = {
+      status: BotStatusEnum.closed,
+      previousStatus: BotStatusEnum.closed,
+    }
+    const saved = await db.updateData(
+      {
+        _id: id,
+        userId,
+        isDeleted: { $ne: true },
+        status: bot.status,
+        exchangeUUID: bot.exchangeUUID,
+      },
+      { $set: update },
+      true,
+    )
+    if (saved.status === StatusEnum.notok || !saved.data) {
+      return false
+    }
+    this.botEventDb.createData({
+      userId,
+      botId: id,
+      botType: type,
+      event: BOT_STATUS_EVENT,
+      description: `${bot.status} -> ${BotStatusEnum.closed}`,
+      paperContext: !!bot.paperContext,
+    })
+    await this.publishBotSettings(userId, {
+      botId: id,
+      parentBotId: bot.parentBotId,
+      botType: type,
+      paperContext: !!bot.paperContext,
+      data: update,
+    })
+    return true
+  }
+
+  /** What a worker's `bot settings update` sends the open dashboards. */
+  private async publishBotSettings(
+    userId: string,
+    data: {
+      botId: string
+      parentBotId?: string
+      botType: BotType
+      paperContext: boolean
+      data: Record<string, unknown>
+    },
+  ) {
+    const redis = await RedisClient.getInstance().catch(() => undefined)
+    await redis?.publish(
+      `${liveupdate}${userId}`,
+      JSON.stringify({ data, event: 'bot sends settings' }),
+    )
+  }
+
   /**
    * Answer to a close request whose deal is not open.
    *
@@ -7707,6 +7816,13 @@ class Bot<T extends UserSchema = UserSchema> {
           })
 
           if (botData.data?.result) {
+            const refused = await this.refuseStartWithoutExchange(
+              userId,
+              botData.data.result,
+            )
+            if (refused) {
+              return refused
+            }
             await this.createNewBot(
               id,
               type,
@@ -7755,6 +7871,13 @@ class Bot<T extends UserSchema = UserSchema> {
             isDeleted: { $ne: true },
           })
           if (botData.data?.result) {
+            const refused = await this.refuseStartWithoutExchange(
+              userId,
+              botData.data.result,
+            )
+            if (refused) {
+              return refused
+            }
             await this.createNewBot(
               id,
               type,
@@ -7922,6 +8045,13 @@ class Bot<T extends UserSchema = UserSchema> {
             isDeleted: { $ne: true },
           })
           if (botData.data?.result) {
+            const refused = await this.refuseStartWithoutExchange(
+              userId,
+              botData.data.result,
+            )
+            if (refused) {
+              return refused
+            }
             await this.createNewBot(
               id,
               type,
@@ -7967,7 +8097,14 @@ class Bot<T extends UserSchema = UserSchema> {
             ],
           })
         } else {
-          return this.entityNotFound('Bot')
+          const closed = await this.closeExchangeRemovedBot(
+            BotType.grid,
+            userId,
+            id,
+          )
+          if (!closed) {
+            return this.entityNotFound('Bot')
+          }
         }
       } else if (type === BotType.combo) {
         const bot = this.comboBots.find(
@@ -7982,7 +8119,14 @@ class Bot<T extends UserSchema = UserSchema> {
             args: [id, status, closeType],
           })
         } else {
-          return this.entityNotFound('Bot')
+          const closed = await this.closeExchangeRemovedBot(
+            BotType.combo,
+            userId,
+            id,
+          )
+          if (!closed) {
+            return this.entityNotFound('Bot')
+          }
         }
       } else if (type === BotType.hedgeCombo) {
         const bot = this.hedgeComboBots.find(
@@ -8041,7 +8185,14 @@ class Bot<T extends UserSchema = UserSchema> {
             args: [id, status, closeType],
           })
         } else {
-          return this.entityNotFound('Bot')
+          const closed = await this.closeExchangeRemovedBot(
+            BotType.dca,
+            userId,
+            id,
+          )
+          if (!closed) {
+            return this.entityNotFound('Bot')
+          }
         }
       }
     }
