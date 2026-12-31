@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.160.53] - 2026-12-31
+
+### Fixed
+
+- Reapply "fix(main-app): A Combo grid's ladder is rebuilt from its last price, last s"
+
 ## [1.160.52] - 2026-12-31
 
 ### Fixed
