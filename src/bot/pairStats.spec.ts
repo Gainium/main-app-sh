@@ -6,6 +6,7 @@ import {
   buildPairCapitalPipeline,
   buildPairGrossPipeline,
   buildPairStatsPipeline,
+  clipDealsToRange,
   peakCapitalBySymbol,
   shapePairGross,
   shapePairStats,
@@ -204,5 +205,58 @@ describe('pairStats — peak concurrent capital', () => {
       new Map([['BTC-USDC', 120]]),
     )
     expect(row?.peakCapitalUsd).to.equal(120)
+  })
+})
+
+// Spec 531: periods with an end.
+describe('pairStats — a period (531)', () => {
+  it('places a closed deal without a close time by its last update (§2.2)', () => {
+    const [stage] = buildPairStatsPipeline(['a'], { from: 10, to: 20 })
+    const match = (stage as { $match: any }).$match
+    const fallback = match.$or[2]
+    expect(fallback.closeTime).to.equal(null)
+    expect(fallback.updateTime).to.deep.equal({ $gte: 10, $lte: 20 })
+    expect(fallback.initialPrice).to.deep.equal({ $gt: 0 })
+    expect(fallback.status).to.deep.equal(match.$or[0].status)
+  })
+
+  it('reads every deal for capital when the period has an end (§3.5)', () => {
+    const [bounded] = buildPairCapitalPipeline(['a'], { from: 10, to: 20 })
+    expect(bounded).to.deep.equal(buildPairStatsPipeline(['a'])[0])
+  })
+
+  it('keeps the part of each deal inside the period (§3.4)', () => {
+    const rows = [
+      { symbol: 'A', start: 1, end: 9, capital: 1 },
+      { symbol: 'A', start: 1, end: 15, capital: 2 },
+      { symbol: 'A', start: 12, end: null, capital: 3 },
+      { symbol: 'A', start: 21, end: null, capital: 4 },
+    ]
+    expect(
+      clipDealsToRange(rows, { from: 10, to: 20 }, 100).map((d) => [
+        d.capital,
+        d.start,
+        d.end,
+      ]),
+    ).to.deep.equal([
+      [2, 10, 15],
+      [3, 12, 20],
+    ])
+  })
+
+  it('without an end the deals keep their whole life (§3.5)', () => {
+    const rows = [{ symbol: 'A', start: 1, end: 15, capital: 2 }]
+    expect(clipDealsToRange(rows, { from: 10 }, 100)).to.deep.equal(rows)
+  })
+
+  it('drops the drawdown of open deals once the period is over (§3.6)', () => {
+    const drawdown = (range: object) =>
+      JSON.stringify(
+        (buildPairStatsPipeline(['a'], range, 100)[1] as { $group: any }).$group
+          .maxDrawdownPerc,
+      )
+    expect(drawdown({ to: 99 })).to.include('$status')
+    expect(drawdown({ to: 100 })).to.equal(drawdown({}))
+    expect(drawdown({})).to.not.include('$status')
   })
 })

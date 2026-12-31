@@ -422,8 +422,10 @@ const dealCostFields = {
 const hiddenWebhookAddress = { uuid: () => '' }
 
 const botCostFields = {
-  tradingCosts: (bot: { _id?: unknown; bots?: unknown[] }) =>
-    tradingCosts().botTradingCosts(bot),
+  tradingCosts: (
+    bot: { _id?: unknown; bots?: unknown[] },
+    range?: { from?: number; to?: number },
+  ) => tradingCosts().botTradingCosts(bot, range),
 }
 
 /**
@@ -2527,7 +2529,13 @@ const resolvers = <
       {
         input,
       }: {
-        input: { id: string; type: BotType; shareId?: string }
+        input: {
+          id: string
+          type: BotType
+          shareId?: string
+          from?: number
+          to?: number
+        }
       },
       { token, req, paperContext }: InputRequest,
     ) => {
@@ -2546,6 +2554,7 @@ const resolvers = <
         input.shareId,
         token === 'demo',
         paperContext,
+        { from: input.from, to: input.to },
       )
     },
     getComboBotDealsStats: async (

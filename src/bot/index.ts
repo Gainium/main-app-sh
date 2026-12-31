@@ -233,6 +233,7 @@ import {
 import {
   buildPairCapitalPipeline,
   buildPairStatsPipeline,
+  clipDealsToRange,
   peakCapitalBySymbol,
   shapePairStats,
   type BotPairStatsRow,
@@ -243,6 +244,7 @@ import {
 import {
   buildBotWindowPipeline,
   dealsClosedSince,
+  foldBotRangeStats,
   foldBotWindowStats,
   type BotWindowDeal,
 } from './botWindowStats'
@@ -15042,7 +15044,7 @@ class Bot<T extends UserSchema = UserSchema> {
     const data: BotPairStatsRow[] = shapePairStats(
       groups.data?.result ?? [],
       configuredPairs,
-      peakCapitalBySymbol(capital.data?.result ?? []),
+      peakCapitalBySymbol(clipDealsToRange(capital.data?.result ?? [], range)),
     )
     return { status: StatusEnum.ok as const, reason: null, data }
   }
@@ -15057,7 +15059,8 @@ class Bot<T extends UserSchema = UserSchema> {
   /**
    * Lifetime and since-last-change performance of a DCA / Combo / hedge bot,
    * folded from its deals — see `botWindowStats.ts`. `sinceChange` is null for
-   * a bot whose stats were never reset. Access is exactly `getBot`'s, as in
+   * a bot whose stats were never reset; `range` is the asked-for period (spec
+   * 531), null without one. Access is exactly `getBot`'s, as in
    * `getBotPairStats`.
    */
   public async getBotWindowStats(
@@ -15067,6 +15070,7 @@ class Bot<T extends UserSchema = UserSchema> {
     shareId?: string,
     publicBot = false,
     paperContext?: boolean,
+    range: PairStatsRange = {},
   ) {
     if (type === BotType.grid) {
       return {
@@ -15113,6 +15117,7 @@ class Bot<T extends UserSchema = UserSchema> {
             now,
           )
         : null,
+      range: foldBotRangeStats(deals, range, now),
     }
     return { status: StatusEnum.ok as const, reason: null, data }
   }

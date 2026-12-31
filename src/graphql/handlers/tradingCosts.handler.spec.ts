@@ -368,6 +368,23 @@ describe('TradingCostsService', () => {
     expect(row?.netQuote).to.equal(1)
   })
 
+  it('a bot over a period filters by close time, cached per period (531 §3.7)', async () => {
+    const svc = fresh()
+    await svc.botTradingCosts({ _id: BOT })
+    expect(calls.dcaDealsDb[0]).to.not.have.property('$or')
+    await svc.botTradingCosts({ _id: BOT }, { from: 10, to: 20 })
+    await svc.botTradingCosts({ _id: BOT }, { from: 10, to: 20 })
+    expect(calls.dcaDealsDb).to.have.length(2)
+    const window = { $gte: 10, $lte: 20 }
+    for (const q of [calls.dcaDealsDb[1], calls.comboDealsDb[1]]) {
+      expect(q.botId.$in).to.deep.equal([BOT])
+      expect(q.$or).to.deep.equal([
+        { closeTime: window },
+        { closeTime: null, updateTime: window },
+      ])
+    }
+  })
+
   it('account summary filters by closeTime and bot type', async () => {
     const svc = fresh()
     const rows = await svc.accountTradingCosts('u1', false, {

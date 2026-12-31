@@ -77,29 +77,46 @@ export type PairStatsGroup = Omit<
   totalDuration: number
 }
 
+/** Mongo bounds for the period; null when it has no usable one. */
+export const rangeBounds = (range: PairStatsRange) => {
+  const bounds: { $gte?: number; $lte?: number } = {}
+  if (typeof range.from === 'number' && Number.isFinite(range.from)) {
+    bounds.$gte = range.from
+  }
+  if (typeof range.to === 'number' && Number.isFinite(range.to)) {
+    bounds.$lte = range.to
+  }
+  return Object.keys(bounds).length ? bounds : null
+}
+
+/**
+ * Closed in the period, by close time. A closed deal without one is placed by
+ * its last update, as every fold here dates it (spec 531 §2.2).
+ */
+export const closedInRange = (
+  range: PairStatsRange,
+): Record<string, unknown>[] => {
+  const bounds = rangeBounds(range)
+  return bounds
+    ? [{ closeTime: bounds }, { closeTime: null, updateTime: bounds }]
+    : []
+}
+
 /** The deals both pair-stats aggregations fold: closed in the window, plus open. */
 export const pairStatsMatch = (
   botIds: string[],
   range: PairStatsRange,
 ): PipelineStage.Match => {
-  const closeTime: Record<string, number> = {}
-  if (typeof range.from === 'number' && Number.isFinite(range.from)) {
-    closeTime.$gte = range.from
-  }
-  if (typeof range.to === 'number' && Number.isFinite(range.to)) {
-    closeTime.$lte = range.to
-  }
-  const closedMatch: Record<string, unknown> = {
-    status: { $in: CLOSED },
-    initialPrice: { $gt: 0 },
-  }
-  if (Object.keys(closeTime).length) {
-    closedMatch.closeTime = closeTime
-  }
+  const closed = { status: { $in: CLOSED }, initialPrice: { $gt: 0 } }
+  const [dated = {}, undated] = closedInRange(range)
   return {
     $match: {
       botId: { $in: botIds },
-      $or: [closedMatch, { status: { $in: OPEN } }],
+      $or: [
+        { ...closed, ...dated },
+        { status: { $in: OPEN } },
+        ...(undated ? [{ ...closed, ...undated }] : []),
+      ],
     },
   }
 }
@@ -107,7 +124,10 @@ export const pairStatsMatch = (
 export const buildPairStatsPipeline = (
   botIds: string[],
   range: PairStatsRange = {},
+  now: number = Date.now(),
 ): PipelineStage[] => {
+  // A deal still open after the period says nothing about it (spec 531 §3.6).
+  const periodOver = (rangeBounds(range)?.$lte ?? now) < now
   const isOpen = { $in: ['$status', OPEN] }
   const whenClosed = (expr: unknown) => ({ $cond: [isOpen, 0, expr] })
   const whenOpen = (expr: unknown) => ({ $cond: [isOpen, expr, 0] })
@@ -178,7 +198,13 @@ export const buildPairStatsPipeline = (
         },
         // `$max` skips null: a merged-away deal's drawdown is not a deal's.
         maxDrawdownPerc: {
-          $max: { $cond: [isMergedAway, null, num('$stats.drawdownPercent')] },
+          $max: {
+            $cond: [
+              periodOver ? { $or: [isMergedAway, isOpen] } : isMergedAway,
+              null,
+              num('$stats.drawdownPercent'),
+            ],
+          },
         },
         openDeals: { $sum: whenOpen(1) },
         // The deal monitor's last flush of each open deal's P&L, in USD.
@@ -210,7 +236,9 @@ export const buildPairCapitalPipeline = (
   botIds: string[],
   range: PairStatsRange = {},
 ): PipelineStage[] => [
-  pairStatsMatch(botIds, range),
+  // With an end, the capital held during the period includes deals that closed
+  // after it; `clipDealsToRange` cuts them (spec 531 §3.4).
+  pairStatsMatch(botIds, rangeBounds(range)?.$lte === undefined ? range : {}),
   {
     $project: {
       _id: 0,
@@ -230,6 +258,62 @@ export const buildPairCapitalPipeline = (
   },
 ]
 
+/** Where a deal stops holding capital: a merged-away one hands over to its parent. */
+const heldUntil = (
+  deal: Pick<PairCapitalDeal, 'end' | 'parentId'>,
+  startById: Map<string, number>,
+  now: number,
+) => {
+  const end =
+    deal.end === null || deal.end === undefined ? now : finite(deal.end)
+  const handedOver = deal.parentId ? startById.get(deal.parentId) : undefined
+  return handedOver ? Math.min(end, handedOver) : end
+}
+
+const startsById = (deals: Pick<PairCapitalDeal, 'id' | 'start'>[]) => {
+  const startById = new Map<string, number>()
+  for (const d of deals) {
+    if (d.id) {
+      startById.set(d.id, finite(d.start))
+    }
+  }
+  return startById
+}
+
+/**
+ * The part of each deal's life inside a period with an end, for the capital the
+ * period had committed (spec 531 §3.4). Without an end (the "since" view) the
+ * deals are returned whole (§3.5).
+ */
+export const clipDealsToRange = <T extends Omit<PairCapitalDeal, 'symbol'>>(
+  deals: T[],
+  range: PairStatsRange,
+  now: number = Date.now(),
+): T[] => {
+  const bounds = rangeBounds(range)
+  if (bounds?.$lte === undefined) {
+    return deals
+  }
+  const from = bounds.$gte ?? 0
+  const to = Math.min(bounds.$lte, now)
+  const startById = startsById(deals)
+  return deals.flatMap((d) => {
+    const start = finite(d.start)
+    const end = Math.max(start, heldUntil(d, startById, now))
+    if (!start || start > to || end < from) {
+      return []
+    }
+    return [
+      {
+        ...d,
+        start: Math.max(start, from),
+        end: Math.min(end, to),
+        parentId: null,
+      },
+    ]
+  })
+}
+
 /**
  * Peak concurrent capital per pair. Each deal holds its capital from start to
  * end (open deals: to now); the peak is the largest running sum. A deal that
@@ -244,12 +328,7 @@ export const peakCapitalBySymbol = (
   deals: PairCapitalDeal[],
   now: number = Date.now(),
 ): Map<string, number> => {
-  const startById = new Map<string, number>()
-  for (const d of deals) {
-    if (d.id) {
-      startById.set(d.id, finite(d.start))
-    }
-  }
+  const startById = startsById(deals)
   const events = new Map<string, [number, number][]>()
   for (const d of deals) {
     const capital = finite(d.capital)
@@ -257,11 +336,7 @@ export const peakCapitalBySymbol = (
     if (!d.symbol || capital <= 0 || !start) {
       continue
     }
-    let end = d.end === null || d.end === undefined ? now : finite(d.end)
-    const handedOver = d.parentId ? startById.get(d.parentId) : undefined
-    if (handedOver) {
-      end = Math.min(end, handedOver)
-    }
+    const end = heldUntil(d, startById, now)
     const list = events.get(d.symbol) ?? []
     list.push([start, capital], [Math.max(start, end), -capital])
     events.set(d.symbol, list)

@@ -45,6 +45,7 @@ import {
   orderDb,
   userDb,
 } from '../../db/dbInit'
+import { closedInRange, type PairStatsRange } from '../../bot/pairStats'
 import { zeroFeeApplies } from '../../bot/zeroFee'
 import logger from '../../utils/logger'
 import {
@@ -674,9 +675,13 @@ export class TradingCostsService {
 
   // ── aggregates ─────────────────────────────────────────────────────────
 
-  /** The bot's closed-deal costs, in its main quote asset; null when none. */
+  /**
+   * The bot's closed-deal costs, in its main quote asset; null when none.
+   * `range` keeps the deals closed in a period (spec 531 §3.7).
+   */
   async botTradingCosts(
     bot: { _id?: unknown; bots?: unknown[] } | null | undefined,
+    range: PairStatsRange = {},
   ) {
     const ids = (
       bot?.bots?.length
@@ -690,10 +695,18 @@ export class TradingCostsService {
     if (!ids.length) {
       return null
     }
-    const rows = await this.aggregate(`bot:${[...ids].sort().join(',')}`, [
-      { collection: 'dca', filter: { botId: { $in: ids } } },
-      { collection: 'combo', filter: { botId: { $in: ids } } },
-    ])
+    const closed = closedInRange(range)
+    const filter = {
+      botId: { $in: ids },
+      ...(closed.length ? { $or: closed } : {}),
+    }
+    const rows = await this.aggregate(
+      `bot:${[...ids].sort().join(',')}:${range.from ?? ''}:${range.to ?? ''}`,
+      [
+        { collection: 'dca', filter },
+        { collection: 'combo', filter },
+      ],
+    )
     return rows[0] ?? null
   }
 

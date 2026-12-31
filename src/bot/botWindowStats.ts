@@ -1,7 +1,13 @@
 import type { PipelineStage } from 'mongoose'
 
 import { DCADealStatusEnum } from '../../types'
-import { pairStatsMatch, peakCapitalBySymbol } from './pairStats'
+import {
+  clipDealsToRange,
+  pairStatsMatch,
+  peakCapitalBySymbol,
+  rangeBounds,
+  type PairStatsRange,
+} from './pairStats'
 import { profitFactorOf } from './profitFactor'
 
 /**
@@ -133,6 +139,8 @@ export const foldBotWindowStats = (
   deals: BotWindowDeal[],
   from: number | null = null,
   now: number = Date.now(),
+  /** Deals the capital is measured over, when not the window's own. */
+  capitalDeals: BotWindowDeal[] = deals,
 ): BotWindowStats => {
   const closed = deals
     .filter((d) => d.end !== null && d.end !== undefined)
@@ -202,7 +210,7 @@ export const foldBotWindowStats = (
   }
   const peakCapital =
     peakCapitalBySymbol(
-      deals.map((d) => ({ ...d, symbol: '*' })),
+      capitalDeals.map((d) => ({ ...d, symbol: '*' })),
       now,
     ).get('*') ?? 0
   // Realized equity: the peak capital plus the running realized P&L, stepped
@@ -248,4 +256,36 @@ export const foldBotWindowStats = (
     maxLosingDealDuration: maxLossDuration,
     firstCloseTime,
   }
+}
+
+/**
+ * The same figures over a period: the deals closed in it, both ends included,
+ * against the capital committed during it (spec 531). Null without a usable
+ * bound.
+ */
+export const foldBotRangeStats = (
+  deals: BotWindowDeal[],
+  range: PairStatsRange,
+  now: number = Date.now(),
+): BotWindowStats | null => {
+  const bounds = rangeBounds(range)
+  if (!bounds) {
+    return null
+  }
+  const from = bounds.$gte ?? null
+  const closed = deals.filter(
+    (d) =>
+      d.end !== null &&
+      d.end !== undefined &&
+      d.end >= (from ?? -Infinity) &&
+      d.end <= (bounds.$lte ?? Infinity),
+  )
+  return foldBotWindowStats(
+    closed,
+    from,
+    now,
+    bounds.$lte === undefined
+      ? dealsClosedSince(deals, from ?? 0)
+      : clipDealsToRange(deals, range, now),
+  )
 }

@@ -1970,6 +1970,9 @@ export const BotSchema = /* GraphQL */ `
     id: String!
     type: botTypeEnum!
     shareId: String
+    "Period of the range window: deals by close time (ms), both ends included."
+    from: Float
+    to: Float
   }
   """
   A bot's performance over a window of closed deals (by close time), derived
@@ -2012,6 +2015,8 @@ export const BotSchema = /* GraphQL */ `
     lifetime: botWindowStats
     "Deals closed since resetStatsAfter; null if never reset."
     sinceChange: botWindowStats
+    "The asked-for period; null without from / to."
+    range: botWindowStats
   }
   type botWindowStatsResponse implements BasicResponse {
     status: Status
@@ -4675,7 +4680,8 @@ export const BotSchema = /* GraphQL */ `
   }
   type fullDCABot {
     # Closed-deal fees + slippage in the bot's main quote asset (spec 050 §5.1).
-    tradingCosts: TradingCosts
+    "Of the closed deals, by close time (ms) when a period is given."
+    tradingCosts(from: Float, to: Float): TradingCosts
     "Spec 408 §4.1: base orders trailing before their deal starts."
     trailEntries: [trailEntry]
     _id: String
@@ -4790,7 +4796,8 @@ export const BotSchema = /* GraphQL */ `
   }
   type fullHedgeComboBot {
     # Closed-deal fees + slippage in the bot's main quote asset (spec 050 §5.1).
-    tradingCosts: TradingCosts
+    "Of the closed deals, by close time (ms) when a period is given."
+    tradingCosts(from: Float, to: Float): TradingCosts
     _id: String
     created: Date
     updated: Date
@@ -4832,7 +4839,8 @@ export const BotSchema = /* GraphQL */ `
   }
   type fullComboBot {
     # Closed-deal fees + slippage in the bot's main quote asset (spec 050 §5.1).
-    tradingCosts: TradingCosts
+    "Of the closed deals, by close time (ms) when a period is given."
+    tradingCosts(from: Float, to: Float): TradingCosts
     _id: String
     userId: String
     status: BotStatus
