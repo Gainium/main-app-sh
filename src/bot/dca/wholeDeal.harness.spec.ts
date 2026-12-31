@@ -915,6 +915,93 @@ describe('DCA whole deals: faults found', () => {
   }
 })
 
+// Spec 533: a target sold a part and a DCA order filled while the process was
+// down. The DCA fill plans the targets before the restart check has counted
+// the part, and places them after it.
+describe('DCA whole deals: targets planned before a sale was counted (spec 533)', () => {
+  const kinds: [string, Partial<DealCase>][] = [
+    ['futures long', { futures: true }],
+    ['futures short', { futures: true, long: false }],
+    ['spot long', {}],
+    ['spot short', { long: false }],
+  ]
+  /** The part sold, a quiet spell, then the DCA fill `after` ms before a stop. */
+  const sold = (
+    over: Partial<DealCase>,
+    after: number,
+    between: Event = { do: 'wait', sec: 117 },
+  ): DealCase => ({
+    ...base,
+    market: { ...base.market, step: 0.001, minQty: 0.001 },
+    fee: 0,
+    count: 1,
+    tp: 1.5,
+    targets: [50, 50],
+    ...over,
+    events: [
+      {
+        do: 'restart',
+        after: 500,
+        move: 'profit',
+        share: 0.6,
+        down: 67,
+        redis: true,
+      },
+      between,
+      { do: 'restart', after, move: 'entry', share: 1, down: 116, redis: true },
+    ],
+  })
+  const gaps = [0, 50, 500, 3000]
+  for (const [kind, over] of kinds) {
+    for (const after of gaps) {
+      it(`§2.1 ${kind}: the targets close what is held, DCA fill ${after} ms before the stop`, async function () {
+        this.timeout(0)
+        await expectFine(sold(over, after), false)
+      })
+    }
+  }
+  for (const after of gaps) {
+    it(`§2.1 hedge pair, stopped and started in between, DCA fill ${after} ms before the stop`, async function () {
+      this.timeout(0)
+      await expectFine(
+        sold({ futures: true }, after, { do: 'stopStart', down: 105 }),
+        true,
+      )
+    })
+  }
+  for (const [kind, over] of kinds) {
+    it(`§2.1 ${kind}: three targets, two sales`, async function () {
+      this.timeout(0)
+      const c = sold({ ...over, targets: [30, 30, 40] }, 500)
+      await expectFine({ ...c, events: [...c.events, ...c.events] }, false)
+    })
+  }
+  for (const hedge of [false, true]) {
+    it(`§2.2 a target sold in full and a part filled DCA order${hedge ? ' (hedge)' : ''}`, async function () {
+      this.timeout(0)
+      await expectFine(
+        {
+          ...sold({ long: false }, 500),
+          step: 4,
+          targets: [30, 30, 40],
+          events: [
+            { do: 'entry', share: 0.3 },
+            {
+              do: 'restart',
+              after: 500,
+              move: 'profit',
+              share: 1,
+              down: 47,
+              redis: true,
+            },
+          ],
+        },
+        hedge,
+      )
+    })
+  }
+})
+
 // Spec 482: the process stops after an order filled and before the order copy
 // in Redis learned of it. The deal is restored from a copy of its own, which
 // either counts that fill already or does not.

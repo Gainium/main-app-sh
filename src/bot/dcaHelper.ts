@@ -17981,6 +17981,7 @@ function createDCABotHelper<
             findDeal.deal.levels.all = findDeal.deal.levels.complete
           }
           findDeal.previousOrders = findDeal.currentOrders
+          const soldAtPlan = this.soldInTpHistory(findDeal.deal)
           findDeal.currentOrders = await this.createCurrentDealOrders(
             findDeal.deal.symbol.symbol,
             price,
@@ -18029,12 +18030,10 @@ function createDCABotHelper<
           })
 
           if (!this.bookedByCaller?.has(clientOrderId)) {
-            await this.placeOrders(
-              this.botId,
-              order.symbol,
-              dealId,
-              this.diffWithTp(findDeal),
-            )
+            await this.placeOrders(this.botId, order.symbol, dealId, {
+              ...this.diffWithTp(findDeal),
+              soldAtPlan,
+            })
           }
         }
       } else if (
@@ -30004,7 +30003,8 @@ function createDCABotHelper<
      * Place orders queue
      *
      * @param {string} dealId Id of the deal
-     * @param {{new: Grid[], cancel: Grid[]}} orders Orders to cancel and place
+     * @param {{new: Grid[], cancel: Grid[]}} orders Orders to cancel and place.
+     * `soldAtPlan` (spec 533): what `tpHistory` held when they were planned
      */
 
     @IdMute(
@@ -30015,7 +30015,7 @@ function createDCABotHelper<
       _botId: string,
       symbol: string,
       dealId: string,
-      orders: { new: Grid[]; cancel: Grid[] },
+      orders: { new: Grid[]; cancel: Grid[]; soldAtPlan?: number },
     ): Promise<void | Order> {
       const placed = await this.placeOrdersHoldingDealLock(
         _botId,
@@ -30057,7 +30057,7 @@ function createDCABotHelper<
       _botId: string,
       symbol: string,
       dealId: string,
-      orders: { new: Grid[]; cancel: Grid[] },
+      orders: { new: Grid[]; cancel: Grid[]; soldAtPlan?: number },
       opts?: { afterTerminalCloseRefusal?: boolean },
     ): Promise<void | Order> {
       const _id = this.startMethod('placeOrders')
@@ -30332,6 +30332,17 @@ function createDCABotHelper<
               return o
             }
           }
+        }
+        // Spec 533: or a restart check booked such a part since the plan.
+        const booked = this.getDeal(dealId) ?? deal
+        if (
+          booked &&
+          orders.soldAtPlan !== undefined &&
+          this.botType === BotType.dca &&
+          orders.new.some((o) => o.type === TypeOrderEnum.dealTP) &&
+          this.soldInTpHistory(booked.deal) > orders.soldAtPlan
+        ) {
+          soldMore = true
         }
         if (soldMore && !filledTarget && deal) {
           // The new ones were sized as if that part were still held.
