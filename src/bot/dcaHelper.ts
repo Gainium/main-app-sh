@@ -566,10 +566,20 @@ import {
   tpCloseBlockedMessage,
 } from './dca/tpCloseOutcome'
 import {
+  toolFillsAfterClose,
   venueCloseEvidence,
   withoutClaimedFills,
   type VenueCloseEvidence,
 } from './dca/venueCloseEvidence'
+import {
+  LATE_CLOSE_HISTORY_MS,
+  olderFillWindows,
+  olderWindowsEnd,
+  readOfWindow,
+  walkFillWindows,
+  WEEK_MS,
+  windowsLabel,
+} from './dca/fillWindows'
 import {
   contractEntry,
   decideSettlement,
@@ -1556,6 +1566,8 @@ function createDCABotHelper<
     settlementSeen?: Map<string, number>
     /** Spec `501`: deals a settlement is being read for right now. */
     settlingDeals?: Set<string>
+    /** Spec `534` §2.9: deals whose Binance close is being looked up. */
+    pricingLateClose?: Set<string>
     /** Spec `501` §8: deals being closed without a message or a new deal. */
     silentCloses?: Set<string>
     /**
@@ -38146,7 +38158,7 @@ function createDCABotHelper<
       )
       for (const a of plan.allocations) {
         if (a.closes) {
-          await this.settleExternallyClosedDeal(a.dealId)
+          await this.settleExternallyClosedDeal(a.dealId, undefined, true)
           continue
         }
         const clientOrderId = partialLiquidationRowId(a.dealId, plan.chunkIds)
@@ -46999,6 +47011,55 @@ function createDCABotHelper<
     }
 
     /**
+     * The account's other deals on this side of `symbol` that match `closed`
+     * and were priced from the venue's fills: when they lived and how much those
+     * fills closed of them. `undefined` when they could not be read.
+     */
+    protected async dealsClosedByFills(
+      dealId: string,
+      symbol: string,
+      closed: Record<string, unknown>,
+    ) {
+      const filter = {
+        userId: this.userId,
+        status: { $in: [DCADealStatusEnum.open, DCADealStatusEnum.closed] },
+        exchangeUUID: this.data?.exchangeUUID,
+        'symbol.symbol': symbol,
+        strategy: this.isLong ? StrategyEnum.long : StrategyEnum.short,
+        ...closed,
+        _id: { $ne: dealId },
+      } as any
+      const fields = {
+        size: 1,
+        avgPrice: 1,
+        createTime: 1,
+        closeTime: 1,
+        flags: 1,
+      }
+      const [dca, combo] = await Promise.all([
+        dcaDealsDb.readData(filter, { ...fields, tpHistory: 1 }, {}, true),
+        comboDealsDb.readData(filter, fields, {}, true),
+      ])
+      if (dca.status !== StatusEnum.ok || combo.status !== StatusEnum.ok) {
+        return undefined
+      }
+      return [
+        ...dca.data.result.map((d) => ({
+          ...d,
+          sold: (d.tpHistory ?? []).reduce((n, t) => n + +t.qty, 0),
+        })),
+        ...combo.data.result.map((d) => ({ ...d, sold: 0 })),
+      ]
+        .filter((d) => !d.flags?.includes(DCADealFlags.profitUnknown))
+        .map((d) => ({
+          sinceMs: +d.createTime || 0,
+          untilMs: +(d.closeTime ?? 0) || Date.now(),
+          qty: Math.abs(Number(d.size)) - d.sold,
+          avgPrice: d.avgPrice,
+        }))
+    }
+
+    /**
      * Spec `501` §3. The settlement fills of the deal's own quantity, claimed
      * for it. Several deals, of any bot on the account, can share one settled
      * position, so the claim is taken under a lock per account and contract and
@@ -47029,43 +47090,16 @@ function createDCABotHelper<
         async (
           lease,
         ): Promise<VenueCloseEvidence | 'unreadable' | undefined> => {
-          const filter = {
-            userId: this.userId,
-            status: { $in: [DCADealStatusEnum.open, DCADealStatusEnum.closed] },
-            exchangeUUID,
-            'symbol.symbol': symbol,
-            strategy: this.isLong ? StrategyEnum.long : StrategyEnum.short,
+          const closed = await this.dealsClosedByFills(dealId, symbol, {
             closeTrigger: DCACloseTriggerEnum.settlement,
-            _id: { $ne: dealId },
-          } as any
-          const fields = {
-            size: 1,
-            avgPrice: 1,
-            createTime: 1,
-            closeTime: 1,
-            flags: 1,
-          }
-          const [dca, combo] = await Promise.all([
-            dcaDealsDb.readData(filter, { ...fields, tpHistory: 1 }, {}, true),
-            comboDealsDb.readData(filter, fields, {}, true),
-          ])
-          if (dca.status !== StatusEnum.ok || combo.status !== StatusEnum.ok) {
+          })
+          if (!closed) {
             return 'unreadable'
           }
-          const claims = [
-            ...dca.data.result.map((d) => ({
-              ...d,
-              sold: (d.tpHistory ?? []).reduce((n, t) => n + +t.qty, 0),
-            })),
-            ...combo.data.result.map((d) => ({ ...d, sold: 0 })),
-          ]
-            .filter((d) => !d.flags?.includes(DCADealFlags.profitUnknown))
-            .map((d) => ({
-              sinceMs: +d.createTime || 0,
-              untilMs: +(d.closeTime ?? 0) || Date.now(),
-              qty: Math.abs(Number(d.size)) - d.sold,
-              entry: contractEntry(this.data?.exchange, d.avgPrice),
-            }))
+          const claims = closed.map(({ avgPrice, ...c }) => ({
+            ...c,
+            entry: contractEntry(this.data?.exchange, avgPrice),
+          }))
           const evidence = settlementEvidence(fills, own, claims)
           if (!evidence) {
             return undefined
@@ -47314,10 +47348,14 @@ function createDCABotHelper<
      * `profitUnknown`, with a message saying so — never at a made-up price.
      * Places no order; `closeDeal` cancels what the deal still rests, as for
      * any close.
+     *
+     * @param liquidating a liquidation that is happening now: one read of the
+     *   latest fills, as for a whole liquidation
      */
     protected async settleExternallyClosedDeal(
       dealId: string,
       given?: VenueCloseEvidence,
+      liquidating = false,
     ) {
       const live = this.getDeal(dealId)
       if (!live || live.deal.status !== DCADealStatusEnum.open) {
@@ -47327,11 +47365,266 @@ function createDCABotHelper<
       if (!given && (await this.settleContractDeal(dealId)) !== 'no') {
         return
       }
+      if (
+        !given &&
+        !liquidating &&
+        this.settlesContracts() &&
+        (this.data?.exchange === ExchangeEnum.binanceUsdm ||
+          this.data?.exchange === ExchangeEnum.binanceCoinm)
+      ) {
+        return await this.settleBinanceClose(dealId)
+      }
       // Spec 298 passes the spot fills it has already read.
       return await this.bookOutsideClose(
         live,
         given ?? (await this.venueCloseEvidenceFor(live)),
       )
+    }
+
+    /**
+     * Spec `534`. Book a Binance futures deal closed outside the bot. Finding
+     * the close can take minutes, so a second request meanwhile does nothing.
+     */
+    protected async settleBinanceClose(dealId: string) {
+      this.pricingLateClose ??= new Set()
+      if (this.pricingLateClose.has(dealId)) {
+        return
+      }
+      this.pricingLateClose.add(dealId)
+      try {
+        const evidence = await this.claimBinanceClose(this.getDeal(dealId)!)
+        const live = this.getDeal(dealId)
+        if (!live || live.deal.status !== DCADealStatusEnum.open) {
+          return
+        }
+        return await this.bookOutsideClose(live, evidence)
+      } finally {
+        this.pricingLateClose.delete(dealId)
+      }
+    }
+
+    /**
+     * Spec `534`. The Binance trades that closed `live`, claimed for it. When
+     * the last 7 days do not cover the deal, older weeks are read until they do.
+     * The claim is taken under a lock per account and symbol and saved on the
+     * deal before the lock is released, so one trade never prices more than its
+     * own size.
+     *
+     * @returns `undefined` when the close cannot be priced; the log says why
+     */
+    protected async claimBinanceClose(
+      live: FullDeal<ExcludeDoc<Deal>>,
+    ): Promise<VenueCloseEvidence | undefined> {
+      const dealId = `${live.deal._id}`
+      const symbol = live.deal.symbol.symbol
+      const exchangeUUID = this.data?.exchangeUUID
+      const sinceMs = +live.deal.createTime || 0
+      const held =
+        this.settledQuantity(live) || Math.abs(+(live.deal.size ?? 0))
+      const claim = await FundingLock.getInstance()
+        .run(
+          `${exchangeUUID}:binanceClose:${symbol}`,
+          async (
+            lease,
+          ): Promise<{ evidence?: VenueCloseEvidence; why?: string }> => {
+            const closed = await this.dealsClosedByFills(dealId, symbol, {
+              $or: [
+                { flags: DCADealFlags.closedExternally },
+                { closeTrigger: DCACloseTriggerEnum.liquidation },
+              ],
+            })
+            if (!closed) {
+              return { why: 'the other deals on it could not be read' }
+            }
+            // COIN-M fills count contracts of a fixed USD size; the deal, coins.
+            const contractUsd = this.coinm
+              ? Number(
+                  (await this.getExchangeInfo(symbol))?.quoteAsset.minAmount,
+                )
+              : undefined
+            if (contractUsd !== undefined && !(contractUsd > 0)) {
+              return { why: 'its contract size is not known' }
+            }
+            const inFillUnits = (qty: number, avgPrice: unknown) =>
+              contractUsd === undefined
+                ? qty
+                : (qty * Number(avgPrice)) / contractUsd
+            const closeSide = this.isLong ? 'SELL' : 'BUY'
+            const want = {
+              symbol,
+              closeSide,
+              sinceMs,
+              dealQty: inFillUnits(held, live.deal.avgPrice),
+            } as const
+            const claims = closed.map(({ avgPrice, ...c }) => ({
+              ...c,
+              // A size that cannot be told leaves nothing for this deal.
+              qty: inFillUnits(c.qty, avgPrice) || Infinity,
+            }))
+            const book = async (evidence: VenueCloseEvidence) => {
+              if (!(await lease.owned())) {
+                return { why: 'the lock was lost' }
+              }
+              const saved = await this.dealsDb.updateData({ _id: dealId }, {
+                $set: {
+                  flags: [
+                    ...new Set([
+                      ...(live.deal.flags ?? []),
+                      DCADealFlags.closedExternally,
+                    ]),
+                  ],
+                },
+              } as any)
+              return saved.status === StatusEnum.ok
+                ? {
+                    evidence: {
+                      ...evidence,
+                      qty: (held * evidence.qty) / want.dealQty,
+                    },
+                  }
+                : { why: 'the claim could not be saved' }
+            }
+
+            const now = Date.now()
+            const latest = readOfWindow(
+              await this.exchange
+                ?.getAccountFills(undefined, symbol)
+                .catch(() => undefined),
+            )
+            const lastWeek = { start: now - WEEK_MS, end: now }
+            const searched = (why: string, windows = [lastWeek]) => ({
+              why: `${why}; searched ${windowsLabel(windows)}`,
+            })
+            if (!latest.fills) {
+              return { why: latest.reason }
+            }
+            const left = (fills: AccountFill[]) =>
+              withoutClaimedFills(fills, { symbol, closeSide }, claims)
+            const recent = venueCloseEvidence(left(latest.fills), want)
+            if (recent) {
+              return await book(recent)
+            }
+            if (latest.cut) {
+              return searched(latest.cut)
+            }
+            const ownOrders = new Set<string>()
+            const tool = await this.closedByTool(
+              toolFillsAfterClose(left(latest.fills), want),
+              ownOrders,
+            )
+            if (tool) {
+              return searched(tool)
+            }
+            if (sinceMs >= lastWeek.start) {
+              return searched('no trades cover the deal since it opened')
+            }
+            const walk = await walkFillWindows({
+              anchorMs: olderWindowsEnd(now),
+              createTimeMs: sinceMs,
+              nowMs: now,
+              symbol,
+              closeSide,
+              dealQty: want.dealQty,
+              historyMs: LATE_CLOSE_HISTORY_MS,
+              seed: { fills: latest.fills, window: lastWeek },
+              readWindow: (end) =>
+                olderFillWindows.read(
+                  `${exchangeUUID}:${symbol}:${end}`,
+                  async () => {
+                    const read = readOfWindow(
+                      await this.exchange
+                        ?.getAccountFills(end, symbol)
+                        .catch(() => undefined),
+                    )
+                    return read.cut ? { reason: read.cut } : read
+                  },
+                ),
+              price: async (fills) => {
+                const mine = left(fills)
+                const stop = await this.closedByTool(
+                  toolFillsAfterClose(mine, want),
+                  ownOrders,
+                )
+                return stop
+                  ? { stop }
+                  : { evidence: venueCloseEvidence(mine, want) }
+              },
+            })
+            if (!walk.evidence) {
+              return walk.notok
+                ? { why: walk.reason }
+                : searched(
+                    walk.reason ?? 'no trades cover the deal',
+                    walk.windows,
+                  )
+            }
+            this.handleLog(
+              `Deal ${dealId}: close of ${symbol} found in older trades; searched ${windowsLabel(walk.windows)}`,
+            )
+            return await book(walk.evidence)
+          },
+          this.botId,
+        )
+        .catch((e: unknown) => ({
+          acquired: false as const,
+          reason: `${(e as Error)?.message ?? e}`,
+        }))
+      const why = claim.acquired ? claim.value.why : claim.reason
+      if (why) {
+        this.handleWarn(
+          `Deal ${dealId}: close of ${symbol} on ${this.data?.exchange} not priced: ${why}`,
+        )
+      }
+      return claim.acquired ? claim.value.evidence : undefined
+    }
+
+    /**
+     * Spec `534` §2.2. Whether one of `fills`, closing trades sent over the API,
+     * is not the bot's own close. An opening order of an opposite bot counts:
+     * on a one-way account it takes the position away. `own` keeps the order ids
+     * already found to be the bot's.
+     *
+     * @returns why the close cannot be priced, or `undefined`
+     */
+    protected async closedByTool(
+      fills: AccountFill[],
+      own: Set<string>,
+    ): Promise<string | undefined> {
+      const ids = [...new Set(fills.map((f) => `${f.clientOrderId ?? ''}`))]
+      const ask = ids.filter((id) => id && !own.has(id))
+      if (ask.length) {
+        const orders = await this.ordersDb.readData<{
+          clientOrderId: string
+          typeOrder?: TypeOrderEnum
+          reduceOnly?: boolean
+        }>(
+          {
+            userId: this.userId,
+            exchangeUUID: this.data?.exchangeUUID,
+            clientOrderId: { $in: ask },
+          } as any,
+          { clientOrderId: 1, typeOrder: 1, reduceOnly: 1 },
+          {},
+          true,
+        )
+        if (orders.status !== StatusEnum.ok) {
+          return 'the orders behind newer closing trades could not be read'
+        }
+        for (const o of orders.data.result) {
+          // With a position per side, an opening order of the other side does
+          // not touch this one.
+          if (
+            this.hedge ||
+            o.reduceOnly ||
+            o.typeOrder === TypeOrderEnum.dealTP
+          ) {
+            own.add(o.clientOrderId)
+          }
+        }
+      }
+      return ids.every((id) => own.has(id))
+        ? undefined
+        : 'an order that is not a close by the bot closed on the same side after it'
     }
 
     /**

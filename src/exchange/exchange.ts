@@ -503,12 +503,15 @@ class Exchange extends AbstractExchange {
    * `symbol` narrows the read to one pair. Venues whose trade history is per
    * symbol (Binance futures) answer fills only when it is named; the others
    * ignore it.
+   *
+   * `cut` (Binance futures): whether trades are missing from the list. Not set
+   * when the venue, or an older connector, does not say.
    */
   async getAccountFills(
     sinceMs?: number,
     symbol?: string,
     timeProfile = this.getEmptyTimeProfile('getAccountFills'),
-  ): Promise<BaseReturn<AccountFill[]>> {
+  ): Promise<BaseReturn<AccountFill[]> & { cut?: boolean }> {
     const params = {
       ...(sinceMs ? { since: `${sinceMs}` } : {}),
       ...(symbol ? { symbol } : {}),

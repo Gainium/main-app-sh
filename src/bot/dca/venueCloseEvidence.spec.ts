@@ -24,6 +24,7 @@ import { createRequire } from 'module'
 import RedisClient from '../../db/redis'
 import {
   isForcedCloseFillType,
+  toolFillsAfterClose,
   venueCloseEvidence,
   withoutClaimedFills,
 } from './venueCloseEvidence'
@@ -635,5 +636,49 @@ describe('spec 298 §3.2 — withoutClaimedFills', () => {
     expect(
       withoutClaimedFills(fills, of, [{ sinceMs: 0, untilMs: 5, qty: 30 }]),
     ).to.deep.equal(fills)
+  })
+})
+
+describe('spec 534 §2.2: closing trades of the API newer than the hand close', () => {
+  const trade = (timestamp: number, quantity: number, clientOrderId = '') =>
+    ({
+      symbol: 'DOTUSDT',
+      side: 'SELL',
+      price: 1,
+      quantity,
+      timestamp,
+      clientOrderId,
+    }) as unknown as AccountFill
+  const times = (fills: AccountFill[], dealQty = 10, sinceMs = 1) =>
+    toolFillsAfterClose(fills, {
+      symbol: 'DOTUSDT',
+      closeSide: 'SELL',
+      sinceMs,
+      dealQty,
+    }).map((f) => +f.timestamp)
+
+  it('only those at or after the oldest trade that prices the deal', () => {
+    const fills = [
+      trade(9, 1, 'a'),
+      trade(8, 5),
+      trade(6, 1, 'b'),
+      trade(5, 5),
+      trade(4, 1, 'c'),
+    ]
+    expect(times(fills)).to.deep.equal([9, 6])
+  })
+
+  it('all since the deal opened while no hand trades cover it', () => {
+    const fills = [trade(8, 5), trade(4, 1, 'c'), trade(2, 1, 'd')]
+    expect(times(fills, 10, 3)).to.deep.equal([4])
+  })
+
+  it('not the other side, another symbol, or a hand trade', () => {
+    const fills = [
+      { ...trade(9, 1, 'a'), side: 'BUY' },
+      { ...trade(9, 1, 'a'), symbol: 'ETHUSDT' },
+      trade(8, 10),
+    ] as AccountFill[]
+    expect(times(fills)).to.deep.equal([])
   })
 })

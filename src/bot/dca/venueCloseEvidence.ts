@@ -192,3 +192,50 @@ export const withoutClaimedFills = (
     ]
   })
 }
+
+/**
+ * Spec `534` §2.2. Closing trades sent over the API that are at least as new as
+ * the outside trades that price the deal, or as the deal itself while those do
+ * not cover it. Unless they are the bot's own closing orders, another tool took
+ * the position, and an older hand trade did not close this deal.
+ */
+export const toolFillsAfterClose = (
+  fills: AccountFill[],
+  {
+    symbol,
+    closeSide,
+    sinceMs,
+    dealQty,
+  }: {
+    symbol: string
+    closeSide: 'BUY' | 'SELL'
+    sinceMs: number
+    dealQty: number
+  },
+): AccountFill[] => {
+  const closing = fills.filter(
+    (f) =>
+      f.symbol === symbol &&
+      f.side === closeSide &&
+      +f.quantity > 0 &&
+      +f.timestamp >= sinceMs,
+  )
+  const outside = closing
+    .filter((f) => isOutsideClosingFill(f, symbol, closeSide))
+    .sort((a, b) => +b.timestamp - +a.timestamp)
+  let qty = 0
+  let from = sinceMs
+  for (const f of outside) {
+    if (qty >= dealQty * 0.999) {
+      break
+    }
+    qty += +f.quantity
+    from = +f.timestamp
+  }
+  if (qty < dealQty * 0.99) {
+    from = sinceMs
+  }
+  return closing.filter(
+    (f) => !isOutsideClosingFill(f, symbol, closeSide) && +f.timestamp >= from,
+  )
+}
