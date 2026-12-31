@@ -313,6 +313,14 @@ import {
   sizeStillHoldsReduceFunds,
 } from './dca/baseOrderQty'
 import { bookReduceFundsFill, mergedReduceFunds } from './dca/reduceFundsFill'
+import {
+  mergedPendingFunds,
+  mergedTpHistory,
+  mergeTotals,
+  newerOrderRow,
+  tradedMergeRows,
+  withSettledOrders,
+} from './dca/mergeTotals'
 import { matchAddedFunds } from './dca/addedFunds'
 import { sweepBaseFeesPaid } from './dca/sweepBaseFee'
 import { executedFillQty } from './dca/executedFill'
@@ -1060,6 +1068,8 @@ const LIQUIDATION_SETTLE_DELAY_MS = 15 * 1000
 const LIQUIDATION_SETTLE_MAX_CHECKS = 8
 /** Spec `279`: pages of account fills read back for a liquidation. */
 const LIQUIDATION_FILL_PAGES = 5
+/** How long a merge waits for another bot to take its source orders down. */
+const MERGE_SOURCE_WAIT_SECONDS = 30
 /** Spec `279` §3: first sweep after a start, then every 30 minutes. */
 const LIQUIDATION_SWEEP_FIRST_MS = 90 * 1000
 const LIQUIDATION_SWEEP_EVERY_MS = 30 * 60 * 1000
@@ -25538,6 +25548,48 @@ function createDCABotHelper<
     }
 
     /**
+     * Subscribe the close-deal indicators `symbol` needs and does not have: a
+     * merged deal can close by indicator on a pair the bot had no deal on.
+     */
+    @IdMute(mutex, (botId: string) => `${botId}openIndicators`)
+    private async connectDealCloseIndicators(_botId: string, symbol: string) {
+      if (!this.data || !this.redisSubIndicators) {
+        return
+      }
+      const dealCloseSymbols = await this.getDealCloseIndicatorSymbols()
+      if (
+        !dealCloseSymbols.tp.has(symbol) &&
+        !dealCloseSymbols.sl.has(symbol)
+      ) {
+        return
+      }
+      const settings = await this.getAggregatedSettings()
+      const groups = this.indicatorGroupsToUse.map((g) => g.id)
+      const filteredIndicators = (settings.indicators ?? []).filter(
+        (i) =>
+          i.type !== IndicatorEnum.unpnl &&
+          !isClockCondition(i) &&
+          (!i.groupId || groups.includes(i.groupId)),
+      )
+      for (const i of filteredIndicators) {
+        if (
+          i.indicatorAction !== IndicatorAction.closeDeal ||
+          this.indicators.has(`${i.uuid}@${symbol}`)
+        ) {
+          continue
+        }
+        await this.connectSettingsIndicator(i, symbol, {
+          settings,
+          filteredIndicators,
+          serviceRestart: false,
+          previous: new Map(),
+          dealCloseSymbols,
+        })
+      }
+      this.runAfterIndicatorsConnected(this.botId)
+    }
+
+    /**
      * Subscribe one configured indicator (and its MA / XO child) on `symbol`.
      * Split out of `openIndicators` so `syncDcaIndicatorLevels` can subscribe
      * a single DCA level without rebuilding every subscription.
@@ -31059,8 +31111,12 @@ function createDCABotHelper<
       if (findDeal && findDeal.deal.parent) {
         const dealOrders = this.getOrdersByStatusAndDealId({
           dealId: safeDealId,
-          status: 'FILLED',
-        }).filter((o) => o.typeOrder === TypeOrderEnum.dealStart)
+          status: ['CANCELED', 'FILLED'],
+        }).filter(
+          (o) =>
+            o.typeOrder === TypeOrderEnum.dealStart &&
+            (o.status === 'FILLED' || +o.executedQty > 0),
+        )
         if (dealOrders && dealOrders.length > 0) {
           return {
             ...dealOrders[0],
@@ -50495,23 +50551,7 @@ function createDCABotHelper<
             false,
           )
         }
-        const ordersFromDb = await this.ordersDb.readData(
-          {
-            userId: this.userId,
-            dealId: { $in: _deals },
-            status: { $in: ['FILLED', 'PARTIALLY_FILLED'] },
-            typeOrder: {
-              $in: [
-                TypeOrderEnum.dealStart,
-                TypeOrderEnum.dealRegular,
-                TypeOrderEnum.dealTP,
-              ],
-            },
-          },
-          undefined,
-          {},
-          true,
-        )
+        const ordersFromDb = await this.readMergeSourceOrders(_deals)
         if (ordersFromDb.status === StatusEnum.notok) {
           this.endMethod(_id)
           return this.handleErrors(
@@ -50527,7 +50567,7 @@ function createDCABotHelper<
             `${prefix} Found ${ordersFromDb.data.result.length} orders`,
           )
         }
-        const orders = ordersFromDb.data.result
+        const orders = tradedMergeRows(ordersFromDb.data.result)
         if (orders.length === 0) {
           this.endMethod(_id)
           return this.handleErrors(
@@ -50541,34 +50581,14 @@ function createDCABotHelper<
         }
         const ed = await this.getExchangeInfo(pair)
         if (ed) {
-          const initialQuote = orders.reduce(
-            (acc, o) =>
-              acc +
-              (o.typeOrder !== TypeOrderEnum.dealTP
-                ? +o.price * +o.executedQty
-                : 0),
-            0,
-          )
-          const initialBase = orders.reduce(
-            (acc, o) =>
-              acc + (o.typeOrder !== TypeOrderEnum.dealTP ? +o.executedQty : 0),
-            0,
-          )
-          const currentQuote =
-            (this.isLong ? initialQuote : 0) +
-            orders.reduce(
-              (acc, o) =>
-                acc + +o.price * +o.executedQty * (o.side === 'BUY' ? -1 : 1),
-              0,
-            )
-          const curentBase =
-            (this.isLong ? 0 : initialBase) +
-            orders.reduce(
-              (acc, o) => acc + +o.executedQty * (o.side === 'BUY' ? 1 : -1),
-              0,
-            )
+          const {
+            initialBase,
+            initialQuote,
+            currentBase: curentBase,
+            currentQuote,
+            avgPrice,
+          } = mergeTotals(orders, this.isLong)
           const time = new Date().getTime()
-          const avgPrice = initialQuote / initialBase
           this.handleLog(
             `Merge deals ${_deals.join(
               ', ',
@@ -50828,7 +50848,7 @@ function createDCABotHelper<
               maxUsage: 0,
             },
             type: this.data.settings.type,
-            tpHistory: deals.map((d) => d.tpHistory ?? []).flat(),
+            tpHistory: mergedTpHistory(deals, orders),
             // The sources' withdrawals: without them the take profit is
             // sized to everything the sources entered and closes more than
             // the merged deal holds. Read from the orders, so a source that
@@ -50836,14 +50856,7 @@ function createDCABotHelper<
             reduceFunds: mergedReduceFunds(orders),
             // Reduce requests still waiting on a source. One whose order
             // already filled is in `reduceFunds` above.
-            pendingReduceFunds: deals
-              .flatMap((d) => d.pendingReduceFunds ?? [])
-              .filter(
-                (p) =>
-                  !orders.some(
-                    (o) => o.reduceFundsId === p.id && o.status === 'FILLED',
-                  ),
-              ),
+            ...mergedPendingFunds(deals, orders),
             // Spec 139 §5.2.2: on a single-position bot the merged deal is
             // the pair's position.
             ...(this.singlePositionActive ? { positionEntries: 1 } : {}),
@@ -50886,82 +50899,40 @@ function createDCABotHelper<
               Object.assign(local.deal, mergedAway)
             }
           }
-          const botInstance = new Bot(false)
-          for (const d of deals) {
-            await botInstance.closeDCADeal(
-              this.userId,
-              d.botId,
-              `${d._id}`,
-              CloseDCATypeEnum.cancel,
-              false,
-              !!this.data.paperContext,
-            )
-            this.handleLog(`${prefix} Closing deal ${d._id}`)
-          }
-          this.handleLog(`${prefix} Waiting for 2 seconds`)
-          await sleep(2 * 1000)
-          await this.dealsDb.updateManyData({ _id: { $in: _deals } } as any, {
-            $set: mergedAway,
-          })
           const dealData = {
             ...mergedDeals,
             _id: `${newDeal.data._id}`,
           } as ExcludeDoc<Deal>
-          for (const o of orders) {
-            const data = {
-              dealId: dealData._id,
-              typeOrder:
-                o.typeOrder === TypeOrderEnum.dealTP
-                  ? o.typeOrder
-                  : TypeOrderEnum.dealStart,
-              botId: this.botId,
-            }
-            // The realtime event carries what the database now holds.
-            const changedOrder = { ...o, ...data }
-
-            if (this.shouldProceed()) {
-              await this.ordersDb.updateData(
-                { clientOrderId: changedOrder.clientOrderId },
-                {
-                  $set: {
-                    ...data,
-                  },
-                },
-              )
-            }
-
-            this.emit('bot update', changedOrder)
+          // Spec 530: a running bot takes the merged deal in place. A bot that
+          // is not loaded holds no orders to keep; its reload loads them.
+          const scoped = !!this.loadingComplete
+          if (scoped) {
+            await this.holdMergedDeal(dealData)
           }
-
-          const initialOrders = await this.createInitialDealOrders(
-            dealData.symbol.symbol,
-            dealData.initialPrice,
-            dealData._id,
-            dealData,
-          )
-          const currentOrders = await this.createCurrentDealOrders(
-            dealData.symbol.symbol,
-            dealData.lastPrice,
-            initialOrders,
-            dealData.settings.avgPrice || dealData.avgPrice,
-            dealData.initialPrice,
-            dealData._id,
-            false,
-            dealData,
-          )
-          const full: FullDeal<ExcludeDoc<Deal>> = {
-            initialOrders,
-            currentOrders,
-            previousOrders: [],
-            deal: dealData,
-            closeBySl: false,
-            notCheckSl: false,
-            closeByTp: false,
+          try {
+            await this.closeMergeSources(deals, prefix)
+            await this.dealsDb.updateManyData({ _id: { $in: _deals } } as any, {
+              $set: mergedAway,
+            })
+            const settled = await this.settleMergedDeal(
+              dealData,
+              deals,
+              orders,
+              followDca,
+            )
+            await this.repointMergedOrders(dealData._id, settled, scoped)
+          } catch (e) {
+            if (!scoped) {
+              throw e
+            }
+            this.releaseMergedDeal(dealData._id)
+            this.handleWarn(
+              `Deals merged into ${dealData._id}, but moving their orders failed: ${(e as Error)?.message ?? e}. Reloading the bot, its other orders stay`,
+            )
+            this.reloadBot(this.botId, false)
+            this.endMethod(_id)
+            return
           }
-          await this.checkDealSlMethods(full)
-          this.setDeal(full)
-          this.emit('bot deal update', dealData)
-          await this.setCloseByTimer(full.deal)
           this.botEventDb.createData({
             userId: this.userId,
             botId: this.botId,
@@ -50972,7 +50943,43 @@ function createDCABotHelper<
             )}`,
             paperContext: !!this.data.paperContext,
           })
-          this.reloadBot(this.botId)
+          if (scoped) {
+            await this.placeMergedDeal(dealData)
+          } else {
+            const initialOrders = await this.createInitialDealOrders(
+              dealData.symbol.symbol,
+              dealData.initialPrice,
+              dealData._id,
+              dealData,
+            )
+            const currentOrders = await this.createCurrentDealOrders(
+              dealData.symbol.symbol,
+              dealData.lastPrice,
+              initialOrders,
+              dealData.settings.avgPrice || dealData.avgPrice,
+              dealData.initialPrice,
+              dealData._id,
+              false,
+              dealData,
+            )
+            const full: FullDeal<ExcludeDoc<Deal>> = {
+              initialOrders,
+              currentOrders,
+              previousOrders: [],
+              deal: dealData,
+              closeBySl: false,
+              notCheckSl: false,
+              closeByTp: false,
+            }
+            await this.checkDealSlMethods(full)
+            this.setDeal(full)
+            this.emit('bot deal update', dealData)
+            await this.setCloseByTimer(full.deal)
+            this.reloadBot(
+              this.botId,
+              !(await this.hasOtherOpenDeals([..._deals, dealData._id])),
+            )
+          }
         } else {
           this.handleErrors(
             `Cannot find exchange info`,
@@ -50985,6 +50992,338 @@ function createDCABotHelper<
         }
       }
       this.endMethod(_id)
+    }
+
+    /** The orders of the merge's sources that a merged deal is built from. */
+    private async readMergeSourceOrders(dealIds: string[]) {
+      return await this.ordersDb.readData(
+        {
+          userId: this.userId,
+          dealId: { $in: dealIds },
+          status: { $in: ['FILLED', 'PARTIALLY_FILLED', 'CANCELED'] },
+          typeOrder: {
+            $in: [
+              TypeOrderEnum.dealStart,
+              TypeOrderEnum.dealRegular,
+              TypeOrderEnum.dealTP,
+            ],
+          },
+        },
+        undefined,
+        {},
+        true,
+      )
+    }
+
+    /** Whether the bot has an open deal besides `dealIds`, by the database. */
+    private async hasOtherOpenDeals(dealIds: string[]): Promise<boolean> {
+      // A failed read is no evidence that the book holds nothing else, and the
+      // merge is already written: the bot must still be reloaded.
+      try {
+        const read = await this.dealsDb.countData({
+          botId: this.botId,
+          status: {
+            $in: [
+              DCADealStatusEnum.open,
+              DCADealStatusEnum.start,
+              DCADealStatusEnum.error,
+            ],
+          },
+          _id: { $nin: dealIds },
+        } as any)
+        return read.status !== StatusEnum.ok || read.data.result > 0
+      } catch {
+        return true
+      }
+    }
+
+    /**
+     * Spec 530 §4.5. Load the merged deal before its sources close, so the bot
+     * keeps the pair and never looks short of a deal. Nothing trades on it
+     * until its orders are here: no placement, no TP / SL check.
+     */
+    private async holdMergedDeal(deal: ExcludeDoc<Deal>) {
+      this.allowToPlaceOrders.set(deal._id, false)
+      this.setDeal({
+        initialOrders: [],
+        currentOrders: [],
+        previousOrders: [],
+        deal,
+        closeBySl: false,
+        notCheckSl: true,
+        closeByTp: false,
+      })
+      await this.updateBotDeals(this.botId, true)
+    }
+
+    /** Undo {@link holdMergedDeal}'s holds. */
+    private releaseMergedDeal(dealId: string) {
+      this.allowToPlaceOrders.delete(dealId)
+      const live = this.getDeal(dealId)
+      if (live) {
+        live.notCheckSl = false
+      }
+    }
+
+    /**
+     * Cancel the sources. A deal of this bot is closed here and awaited; a
+     * request routed back to this worker would wait for the merge to end. One
+     * of another bot is closed by its own worker, so wait until its orders are
+     * off the book: on spot they hold the balance the merged deal needs.
+     */
+    private async closeMergeSources(
+      deals: { _id: unknown; botId: string }[],
+      prefix: string,
+    ) {
+      const botInstance = new Bot(false)
+      const foreign: string[] = []
+      for (const d of deals) {
+        const id = `${d._id}`
+        this.handleLog(`${prefix} Closing deal ${id}`)
+        if (this.loadingComplete && `${d.botId}` === `${this.botId}`) {
+          await this.closeDealById(
+            this.botId,
+            id,
+            CloseDCATypeEnum.cancel,
+            false,
+          )
+          continue
+        }
+        foreign.push(id)
+        await botInstance.closeDCADeal(
+          this.userId,
+          d.botId,
+          id,
+          CloseDCATypeEnum.cancel,
+          false,
+          !!this.data?.paperContext,
+        )
+      }
+      this.handleLog(`${prefix} Waiting for 2 seconds`)
+      await sleep(2 * 1000)
+      if (!this.loadingComplete || !foreign.length) {
+        return
+      }
+      for (let i = 0; i < MERGE_SOURCE_WAIT_SECONDS; i++) {
+        const live = await this.ordersDb.countData({
+          userId: this.userId,
+          dealId: { $in: foreign },
+          status: { $in: ['NEW', 'PARTIALLY_FILLED'] },
+        } as any)
+        if (live.status === StatusEnum.ok && live.data.result === 0) {
+          return
+        }
+        await sleep(1000)
+      }
+      this.handleWarn(
+        `${prefix} Orders of ${foreign.join(', ')} still show as live after ${MERGE_SOURCE_WAIT_SECONDS} seconds, going on with the merge`,
+      )
+    }
+
+    /**
+     * Read the sources' orders again now that they are cancelled, and correct
+     * the merged deal if one of them traded in the meantime.
+     *
+     * @returns the orders the merged deal takes over.
+     */
+    private async settleMergedDeal(
+      deal: ExcludeDoc<Deal>,
+      sources: Pick<
+        CleanDCADealsSchema,
+        'tpHistory' | 'pendingAddFunds' | 'pendingReduceFunds'
+      >[],
+      orders: Order[],
+      followDca: boolean,
+    ): Promise<Order[]> {
+      const ids = deal.childIds ?? []
+      const read = await this.readMergeSourceOrders(ids)
+      if (read.status === StatusEnum.notok) {
+        this.handleWarn(
+          `Cannot read the merged orders again: ${read.reason}. Going on with the first read`,
+        )
+      }
+      // A row write can still be queued: memory is ahead of the database then.
+      const rows = new Map<string, Order>(
+        (read.data?.result ?? []).map((o) => [o.clientOrderId, o as Order]),
+      )
+      if (this.loadingComplete) {
+        for (const dealId of ids) {
+          for (const o of this.getOrdersByStatusAndDealId({
+            dealId,
+            status: ['FILLED', 'PARTIALLY_FILLED', 'CANCELED'],
+          })) {
+            if (
+              [
+                TypeOrderEnum.dealStart,
+                TypeOrderEnum.dealRegular,
+                TypeOrderEnum.dealTP,
+              ].includes(o.typeOrder)
+            ) {
+              rows.set(
+                o.clientOrderId,
+                newerOrderRow(o, rows.get(o.clientOrderId)) as Order,
+              )
+            }
+          }
+        }
+      }
+      const settled = withSettledOrders(
+        orders,
+        tradedMergeRows([...rows.values()]),
+      )
+      if (!settled.changed) {
+        return settled.orders
+      }
+      const t = mergeTotals(settled.orders, this.isLong)
+      const base = this.isLong ? 0 : t.initialBase
+      const quote = this.isLong ? t.initialQuote : 0
+      const update = {
+        initialBalances: { base, quote },
+        currentBalances: { base: t.currentBase, quote: t.currentQuote },
+        initialPrice: t.avgPrice,
+        avgPrice: t.avgPrice,
+        displayAvg: t.avgPrice,
+        tpHistory: mergedTpHistory(sources, settled.orders),
+        reduceFunds: mergedReduceFunds(settled.orders),
+        ...mergedPendingFunds(sources, settled.orders),
+      }
+      const sizes = {
+        avgPrice: t.avgPrice,
+        baseOrderSize: `${t.initialQuote}`,
+        ...(followDca ? {} : { orderSize: `${t.initialQuote}` }),
+      }
+      Object.assign(deal, update)
+      Object.assign(deal.settings, sizes)
+      this.handleLog(
+        `Deal ${deal._id}: a source order traded while the merge cancelled it, merged entry is now ${t.initialBase} at ${t.avgPrice}`,
+      )
+      await this.dealsDb.updateData({ _id: deal._id } as any, {
+        $set: {
+          ...update,
+          ...Object.fromEntries(
+            Object.entries(sizes).map(([k, v]) => [`settings.${k}`, v]),
+          ),
+        } as any,
+      })
+      return settled.orders
+    }
+
+    /** Hand the sources' orders to the merged deal. */
+    private async repointMergedOrders(
+      dealId: string,
+      orders: Order[],
+      inMemory: boolean,
+    ) {
+      const booked = inMemory
+        ? (this.dealUpdateOrders.get(dealId) ?? new Set<string>())
+        : new Set<string>()
+      for (const o of orders) {
+        const data = {
+          dealId,
+          typeOrder:
+            o.typeOrder === TypeOrderEnum.dealTP
+              ? o.typeOrder
+              : TypeOrderEnum.dealStart,
+          botId: this.botId,
+        }
+        // The realtime event carries what the database now holds.
+        const changedOrder = { ...o, ...data }
+        if (this.shouldProceed()) {
+          await this.ordersDb.updateData(
+            { clientOrderId: changedOrder.clientOrderId },
+            { $set: { ...data } },
+          )
+        }
+        if (inMemory) {
+          if (this.getOrderFromMap(o.clientOrderId)) {
+            this.deleteOrder(o.clientOrderId, false)
+          }
+          this.setOrder(changedOrder)
+          // Already in the merged deal's numbers, never an entry in flight.
+          booked.add(o.clientOrderId)
+        }
+        this.emit('bot update', changedOrder)
+      }
+      if (inMemory) {
+        this.dealUpdateOrders.set(dealId, booked)
+      }
+    }
+
+    /**
+     * Spec 530 §2.1. Place the merged deal's orders and leave every other
+     * deal of the bot as it is. This does for one deal what a bot reload did
+     * for all of them; if it cannot, the bot reloads with its orders kept.
+     */
+    private async placeMergedDeal(merged: ExcludeDoc<Deal>) {
+      const dealId = merged._id
+      const { symbol } = merged.symbol
+      try {
+        await this.connectDealSymbol(symbol)
+        await this.connectDealCloseIndicators(this.botId, symbol)
+        this.releaseMergedDeal(dealId)
+        const live = this.getDeal(dealId)
+        if (!live) {
+          throw new Error('the merged deal is not in memory')
+        }
+        await this.updateDealBalances(live)
+        await this.rebuildDealOrders(live, dealId)
+        await this.updateUsage(dealId)
+        const rebuilt = this.getDeal(dealId) ?? live
+        await this.checkDealSlMethods(rebuilt)
+        await this.setCloseByTimer(rebuilt.deal)
+        this.emit('bot deal update', rebuilt.deal)
+        await this.reconcileBotDeals(this.botId)
+      } catch (e) {
+        this.handleWarn(
+          `Deal ${dealId}: could not place the merged deal on its own: ${(e as Error)?.message ?? e}. Reloading the bot, its other orders stay`,
+        )
+        this.releaseMergedDeal(dealId)
+        this.reloadBot(this.botId, false)
+        return
+      }
+      await this.openAsapDealsForFreeSlots()
+    }
+
+    /** A merge leaves fewer open deals: an ASAP bot can start the next one. */
+    private async openAsapDealsForFreeSlots() {
+      const settings = await this.getAggregatedSettings()
+      if (
+        settings.startCondition !== StartConditionEnum.asap ||
+        !settings.useMulti ||
+        this.data?.status === BotStatusEnum.closed
+      ) {
+        return
+      }
+      for (const symbol of await this.getSymbolsToOpenAsapDeals()) {
+        if (await this.checkInRange(symbol)) {
+          this.openNewDeal(this.botId, symbol)
+        }
+      }
+    }
+
+    /** Prices, fees and funding for the pair of a deal the bot took over. */
+    private async connectDealSymbol(symbol: string) {
+      if (
+        !(await this.getExchangeInfo(symbol)) ||
+        !(await this.getUserFee(symbol))
+      ) {
+        await this.fillExchangeInfo([symbol])
+        await this.getUserFees([symbol])
+        if (
+          (await this.confirmPairMissing(symbol)) ||
+          !(await this.getUserFee(symbol))
+        ) {
+          this.pairsNotFound.add(symbol)
+        }
+      }
+      if (!this.pairs.has(symbol) && this.redisSubGlobal) {
+        for (const pair of await this.redisSubKeys([symbol])) {
+          this.redisSubGlobal.subscribe(pair, this.redisSubCb)
+        }
+      }
+      if (this.futures) {
+        await this.startFunding().catch(() => undefined)
+      }
     }
 
     /**
@@ -52461,7 +52800,7 @@ function createDCABotHelper<
         undefined,
         undefined,
       )
-      this.saveDeal(deal, {
+      await this.saveDeal(deal, {
         pendingAddFunds: deal.deal.pendingAddFunds,
         pendingReduceFunds: deal.deal.pendingReduceFunds,
         levels: deal.deal.levels,
@@ -52474,7 +52813,8 @@ function createDCABotHelper<
         await this.cancelOrderOnExchange(realOrder)
       }
       if (realOrder && reduce) {
-        this.reloadBot(this.botId)
+        // Only this deal's take profit covers more now (spec 530 §4.9).
+        await this.rebuildDealOrders(this.getDeal(dealId) ?? deal, dealId)
       }
     }
 
