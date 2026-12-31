@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.162.4] - 2026-12-31
+
+### Fixed
+
+- A Binance futures position closed on the exchange more than 7 days before the bot notices is now booked at its real closing price instead of an unknown profit
+
 ## [1.162.3] - 2026-12-31
 
 ### Fixed
