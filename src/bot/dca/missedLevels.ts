@@ -24,12 +24,15 @@
  *    price);
  * 3. failing both, the shallowest level not yet taken. That is the count rule
  *    the engine has always used (`ordersCount − filled`), so an old fill that
- *    matches nothing is booked where the engine itself books it.
+ *    matches nothing is booked where the engine itself books it. A level already
+ *    recorded as skipped is never booked this way (spec 532): the fill still
+ *    counts against it, so no deeper level is booked in its place, but the
+ *    level stays recorded until an order of its own fills or rests.
  *
  * Price alone is not enough. A level that filled away from its price matches
  * no level, and a converging ladder can give two levels the same price.
- * Rule 3 can only hide a skipped level (it books a fill onto it), never invent
- * one, so the list can come out too short but never lists a filled level.
+ * Rule 3 can only hide a level that was not recorded yet (it books a fill onto
+ * it), never invent one and never take a recorded one off the list.
  */
 import { TypeOrderEnum } from '../../../types'
 import { isLadderOrder } from './ladderLevels'
@@ -92,11 +95,15 @@ const near = (a: number, b: number) =>
  * price left a breakpoint {its price → the fill}; the build may or may not
  * apply it (spec 164 §1.3 ignores one beyond the ladder), so a row is matched
  * against both ends of any breakpoint it belongs to.
+ *
+ * `recorded` are the deal's skipped levels (`deal.missedLevels`). A guess by
+ * count never marks one of them filled (spec 532).
  */
 export function resolveLadderLevels(
   levels: LadderLevel[],
   rows: MissedLevelOrderRow[],
   breakpoints: LadderBreakpoint[] = [],
+  recorded?: MissedLevel[] | null,
 ): { filled: Set<number>; resting: Set<number> } {
   const ladder = levels
     .filter(
@@ -178,16 +185,24 @@ export function resolveLadderLevels(
     }
     open = next
   }
-  // 4. The count rule for what is left: shallowest free level first.
+  // 4. The count rule for what is left: shallowest free level first. A fill
+  //    that lands on a recorded level is used up there without filling it.
+  const known = new Set((recorded ?? []).map((m) => m.level))
+  const counted = new Set<number>()
   for (const r of open) {
     if (r.status !== 'FILLED') {
       continue
     }
-    const first = free(r)[0]
+    const first = free(r).find((l) => !counted.has(l.levelNumber as number))
     if (!first) {
       break
     }
-    filled.add(first.levelNumber as number)
+    const n = first.levelNumber as number
+    if (known.has(n)) {
+      counted.add(n)
+    } else {
+      filled.add(n)
+    }
   }
   return { filled, resting }
 }
@@ -218,7 +233,12 @@ export function missedLadderLevels(
   if (!priced && !known.size) {
     return []
   }
-  const { filled, resting } = resolveLadderLevels(levels, rows, breakpoints)
+  const { filled, resting } = resolveLadderLevels(
+    levels,
+    rows,
+    breakpoints,
+    previous,
+  )
   return levels
     .filter(
       (l) =>

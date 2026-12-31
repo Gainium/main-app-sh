@@ -79,6 +79,56 @@ describe('spec 233: missedLadderLevels', () => {
     expect(levels(m)).to.deep.equal([2, 3, 4])
   })
 
+  describe('spec 532 §2: the count rule never uses up a recorded level', () => {
+    // Levels 1–5 at 99…95. 1 and 2 filled; one more fill matches no level.
+    const rows = [row(99), row(98), row(50)]
+    const listed = (...n: number[]) =>
+      n.map((level) => ({ level, price: 100 - level, qty: 1 }))
+
+    it('the recorded level stays recorded, and no deeper level is booked instead', () => {
+      const r = resolveLadderLevels(ladder(5), rows, [], listed(3))
+      expect([...r.filled]).to.deep.equal([1, 2])
+      expect(
+        levels(missedLadderLevels(ladder(5), rows, 98, true, listed(3))),
+      ).to.deep.equal([3])
+    })
+
+    it('each unmatched fill counts against one level: the next goes one deeper', () => {
+      const r = resolveLadderLevels(
+        ladder(5),
+        [...rows, row(51)],
+        [],
+        listed(3),
+      )
+      expect([...r.filled]).to.deep.equal([1, 2, 4])
+    })
+
+    it('a level that is not recorded is still booked by count', () => {
+      const r = resolveLadderLevels(ladder(5), rows, [], listed(4))
+      expect([...r.filled]).to.deep.equal([1, 2, 3])
+    })
+
+    it('a stamped fill, a price-matched fill and a resting order each clear it', () => {
+      for (const own of [
+        row(94.2, { ladderLevel: 3 }),
+        row(97),
+        row(97, { status: 'NEW' }),
+      ]) {
+        expect(
+          levels(
+            missedLadderLevels(
+              ladder(5),
+              [row(99), row(98), own],
+              98,
+              true,
+              listed(3),
+            ),
+          ),
+        ).to.deep.equal([])
+      }
+    })
+  })
+
   it('a resting order is not skipped; a write-off placeholder does not rest', () => {
     const rows = [
       row(99),

@@ -51395,6 +51395,7 @@ function createDCABotHelper<
             ladder,
             rows,
             deal.deal.gridBreakpoints ?? [],
+            deal.deal.missedLevels,
           ).filled.has(level)
         ) {
           // The count says "next", but this level has already filled: the

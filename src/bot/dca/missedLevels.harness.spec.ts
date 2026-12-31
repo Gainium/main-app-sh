@@ -25,6 +25,11 @@ process.env.NODE_ENV = 'testing'
  * - `short-out-of-base-coin`: spot short whose venue refuses for balance.
  * - `long-no-skips`, `long-placeholder-row`: nothing was skipped.
  *
+ * `missedLevelsListed.fixture.json` (spec 532) holds deals with skipped levels
+ * already recorded and older fills that match no level. `restoredLadder` is the
+ * ladder the engine had restored for the deal when it lost the level; a fresh
+ * rebuild prices some of these levels differently, so both are driven.
+ *
  * `baseline` is what the engine placed for each fixture BEFORE spec 233. The
  * change must not place anything new on deploy.
  */
@@ -34,8 +39,10 @@ import { MathHelper } from '../../utils/math'
 import { ExchangeEnum, TypeOrderEnum } from '../../../types'
 import { createRequire } from 'module'
 import fixtures from './missedLevels.fixture.json'
+import listedFixtures from './missedLevelsListed.fixture.json'
 
-type Fixture = (typeof fixtures)[keyof typeof fixtures]
+type ListedFixture = (typeof listedFixtures)[keyof typeof listedFixtures]
+type Fixture = (typeof fixtures)[keyof typeof fixtures] | ListedFixture
 
 /** Pre-spec-233 output of the same checked rebuild, `L<level>=<price>`. */
 const baseline: Record<string, string[]> = {
@@ -426,6 +433,179 @@ describe('spec 233: skipped DCA ladder levels', () => {
       await bot.executeNextDcaLevel('bot', DEAL_ID)
       expect(bot.errors).to.deep.equal([])
       expect(bot.sentGrids.map((g: any) => g.levelNumber)).to.deep.equal([18])
+    })
+  })
+
+  describe('spec 532: a recorded level is only cleared by an order of its own', () => {
+    /** The recorded level the count rule used up on each deal. */
+    const lost: Record<string, number> = {
+      'unmatched-below-breakpoint': 17,
+      'three-unmatched-near-top': 11,
+      'second-fill-near-a-taken-level': 17,
+    }
+
+    /** A deal as the worker holds it; `restored` uses the recorded ladder. */
+    const setup = (
+      f: ListedFixture,
+      restored: boolean,
+      over: { rows?: any[]; deal?: any } = {},
+    ) => {
+      const built = build(f, {
+        rows: over.rows,
+        deal: {
+          levels: { ...f.levels },
+          missedLevels: f.missedLevels.map((m) => ({ ...m })),
+          ...over.deal,
+        },
+      })
+      const { bot, dealDoc } = built
+      const memory: any = { deal: dealDoc, initialOrders: [], currentOrders: [] }
+      const notices: string[] = []
+      bot.getDeal = () => memory
+      bot.postUserNotice = async (text: string) => {
+        notices.push(text)
+      }
+      if (restored) {
+        const real = bot.createInitialDealOrders.bind(bot)
+        bot.createInitialDealOrders = async (...a: any[]) =>
+          (await real(...a)).map((o: any) => {
+            const l =
+              o.type === TypeOrderEnum.dealRegular &&
+              f.restoredLadder.find((r) => r.level === o.levelNumber)
+            return l ? { ...o, price: l.price, qty: l.qty } : o
+          })
+      }
+      /** One bot reload: rebuild the ladder, then the balance give-up heal. */
+      const reload = async (level: number) => {
+        const initial = await bot.createInitialDealOrders(
+          f.symbol,
+          dealDoc.initialPrice,
+          DEAL_ID,
+          dealDoc,
+        )
+        const current = await bot.createCurrentDealOrders(
+          f.symbol,
+          dealDoc.lastPrice,
+          initial,
+          dealDoc.avgPrice,
+          dealDoc.initialPrice,
+          DEAL_ID,
+          false,
+          dealDoc,
+          false,
+        )
+        memory.initialOrders = initial
+        memory.currentOrders = current
+        const l = initial.find((o: any) => o.levelNumber === level)
+        await bot.giveUpBalanceRefusedLevel(
+          {
+            dealId: DEAL_ID,
+            clientOrderId: 'refused',
+            typeOrder: TypeOrderEnum.dealRegular,
+            side: l.side,
+            symbol: f.symbol,
+            price: `${l.price}`,
+            origPrice: `${l.price}`,
+            ladderLevel: level,
+          },
+          { text: 'x', subType: 'Not enough balance', balance: true, heal: true },
+        )
+        return {
+          initial,
+          placed: current
+            .filter((o: any) => o.type === TypeOrderEnum.dealRegular)
+            .map((o: any) => o.levelNumber),
+        }
+      }
+      return { ...built, notices, reload }
+    }
+    const listOf = (dealDoc: any) =>
+      (dealDoc.missedLevels ?? []).map((m: any) => m.level)
+
+    for (const [name, f] of Object.entries(listedFixtures)) {
+      const level = lost[name]
+      const before = f.missedLevels.map((m) => m.level)
+      for (const restored of [true, false]) {
+        const which = restored ? 'restored ladder' : 'fresh rebuild'
+
+        it(`§2 ${name}, ${which}: two reloads keep the list, place no recorded level, say nothing`, async () => {
+          const { bot, dealDoc, reload, notices } = setup(f, restored)
+          for (let i = 0; i < 2; i++) {
+            const { initial, placed } = await reload(level)
+            if (restored) {
+              expect(
+                initial.find((o: any) => o.levelNumber === level).price,
+              ).to.equal(f.restoredLadder[level - 1].price)
+            }
+            expect(listOf(dealDoc)).to.deep.equal(before)
+            for (const l of before) {
+              expect(placed).to.not.include(l)
+            }
+          }
+          expect(notices).to.deep.equal([])
+          expect(bot.events).to.deep.equal([])
+          expect(bot.sentGrids).to.deep.equal([])
+        })
+
+        it(`§3 ${name}, ${which}: the recorded level can still be executed by hand`, async () => {
+          const { bot, reload } = setup(f, restored)
+          await reload(level)
+          await bot.executeNextDcaLevel('bot', DEAL_ID, { missedLevel: level })
+          expect(bot.errors).to.deep.equal([])
+          expect(bot.sentGrids.map((g: any) => g.levelNumber)).to.deep.equal([
+            level,
+          ])
+        })
+
+        it(`§4 ${name}, ${which}: a stamped fill, a price-matched fill and a resting order each clear it`, async () => {
+          const probe = await setup(f, restored).reload(level)
+          const price = probe.initial.find(
+            (o: any) => o.levelNumber === level,
+          ).price
+          const own = {
+            status: 'FILLED',
+            price,
+            origPrice: price,
+            origQty: 1,
+            orderId: 'venue',
+          }
+          for (const r of [
+            { ...own, price: f.market, origPrice: f.market, ladderLevel: level },
+            own,
+            { ...own, status: 'NEW' },
+          ]) {
+            const { dealDoc, reload } = setup(f, restored, {
+              rows: [...f.rows, r],
+            })
+            await reload(level)
+            expect(listOf(dealDoc)).to.deep.equal(
+              before.filter((l) => l !== level),
+            )
+          }
+        })
+      }
+    }
+
+    it('§2 "execute next" still runs the level after a recorded one', async () => {
+      // The unmatched fill counts against recorded level 17, not against 18.
+      const f = listedFixtures['second-fill-near-a-taken-level']
+      const { bot, reload } = setup(f, true)
+      await reload(17)
+      await bot.executeNextDcaLevel('bot', DEAL_ID)
+      expect(bot.errors).to.deep.equal([])
+      expect(bot.sentGrids.map((g: any) => g.levelNumber)).to.deep.equal([18])
+    })
+
+    it('§2 "execute next" does not call a recorded level already filled', async () => {
+      // Counted next is level 17, which is recorded and has no fill of its own.
+      const f = listedFixtures['second-fill-near-a-taken-level']
+      const { bot, reload } = setup(f, true, {
+        deal: { levels: { all: 19, complete: 17 } },
+      })
+      await reload(17)
+      await bot.executeNextDcaLevel('bot', DEAL_ID)
+      expect(bot.errors).to.deep.equal([])
+      expect(bot.sentGrids.map((g: any) => g.levelNumber)).to.deep.equal([17])
     })
   })
 })
