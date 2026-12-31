@@ -23,3 +23,48 @@ export const newestAnchorFill = <T extends AnchorFillRow>(
   [...fills]
     .filter((o) => !isPromotedCancel(o))
     .sort((a, b) => b.updateTime - a.updateTime)[0]
+
+export type SweptFillRow = AnchorFillRow & {
+  side: string
+  origPrice: string
+  origQty: string
+  executedQty: string
+}
+
+/** Same side, and further along the way the price went. */
+const isFarther = (a: SweptFillRow, b: SweptFillRow) =>
+  a.side === b.side &&
+  (a.side === 'BUY' ? +a.origPrice < +b.origPrice : +a.origPrice > +b.origPrice)
+
+const isNewer = (a: SweptFillRow, b: SweptFillRow) =>
+  a.updateTime > b.updateTime ||
+  (a.updateTime === b.updateTime && isFarther(a, b))
+
+const newestOf = <T extends SweptFillRow>(fills: T[]): T | undefined =>
+  fills.reduce<T | undefined>(
+    (n, o) => (!n || isNewer(o, n) ? o : n),
+    undefined,
+  )
+
+/**
+ * Spec 535 §3. The fill the ladder is placed from after a full restart took
+ * the old one down: the newest the sweep found, or `undefined` to stay on
+ * `current`.
+ *
+ * An order the sweep itself cancelled after a part of it executed carries the
+ * time of that cancel, not of the execution. So it only counts when no order
+ * filled whole, or when it lies past the one that did.
+ */
+export const sweptAnchorFill = <T extends SweptFillRow>(
+  fills: T[],
+  current: SweptFillRow | null | undefined,
+  isPromotedCancel: (o: T) => boolean,
+): T | undefined => {
+  const anchors = fills.filter((o) => !isPromotedCancel(o))
+  const isWhole = (o: T) => +o.executedQty >= +o.origQty
+  const whole = newestOf(anchors.filter(isWhole))
+  const part = newestOf(anchors.filter((o) => !isWhole(o)))
+  const found =
+    whole && part ? (isFarther(part, whole) ? part : whole) : (whole ?? part)
+  return found && (!current || isNewer(found, current)) ? found : undefined
+}

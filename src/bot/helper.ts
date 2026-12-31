@@ -71,7 +71,7 @@ import {
   reduceLevelOverCovers,
 } from './gridPositionFills'
 import { marketClosedLevelKey } from './marketClosedRetry'
-import { newestAnchorFill } from './gridAnchorFill'
+import { newestAnchorFill, sweptAnchorFill } from './gridAnchorFill'
 import {
   UNBOOKED_FILL_WINDOW_MS,
   fillsOfCurrentRun,
@@ -330,6 +330,17 @@ function createBotHelper<
     protected profitCurrencyChanged = false
     /** Filled update while loading */
     private filledWhileLoading: Map<string, Order> = new Map()
+    /**
+     * Spec 535. Open while a full restart takes the old ladder down: the fills
+     * found meanwhile, held until the ladder's anchor is chosen.
+     */
+    private sweptFills: Map<string, Order> | null = null
+    /**
+     * Spec 535. Fills the ladder of the last full restart already accounts
+     * for, and whether the fee balance was charged for it: they are booked,
+     * but rebuild nothing.
+     */
+    private ladderPassedFills: Map<string, boolean> = new Map()
     private feeOrders: Set<string> = new Set()
     private feeProcessed: Set<string> = new Set()
     /**
@@ -1548,6 +1559,10 @@ function createBotHelper<
      */
     private async handleUnknownOrder(order: Order): Promise<void> {
       if (order && order.status === 'FILLED') {
+        if (this.sweptFills) {
+          this.sweptFills.set(order.clientOrderId, order)
+          return
+        }
         this.processFilledOrder(order, order.updateTime)
         // Spec 445: a cancelled partial's price is not an anchor.
         if (
@@ -1575,6 +1590,49 @@ function createBotHelper<
             this.lastFilled = order
           }
         }
+      }
+    }
+    /**
+     * Spec 535. Takes the old ladder down on a full restart. A fill it finds is
+     * newer than the one the bot remembers, so the next ladder is placed from
+     * it; placed from the older one, the same order would go out again. The
+     * fills are booked whether or not the sweep got through.
+     */
+    private async sweepForRestart() {
+      const swept: Map<string, Order> = new Map()
+      this.sweptFills = swept
+      try {
+        await this.cancelAllOrder()
+      } finally {
+        this.sweptFills = null
+        this.settleSweptFills([...swept.values()])
+      }
+    }
+    private settleSweptFills(swept: Order[]) {
+      // The user stream is already open and may have reported some of them.
+      const fills = [
+        ...new Map(
+          [...(this.filledWhileLoading?.values() ?? []), ...swept].map((o) => [
+            o.clientOrderId,
+            o,
+          ]),
+        ).values(),
+      ].filter((o) => o.typeOrder === TypeOrderEnum.regular)
+      const anchor = sweptAnchorFill(fills, this.lastFilled, (o) =>
+        this.isPromotedCancel(o),
+      )
+      if (anchor) {
+        // The level, not the average price it executed at.
+        this.lastFilled = { ...anchor, price: anchor.origPrice }
+        this.handleLog(
+          `Order ${anchor.clientOrderId} filled during restart, place grid from ${anchor.side} ${anchor.origPrice}`,
+        )
+      }
+      this.ladderPassedFills = new Map(
+        fills.map((o) => [o.clientOrderId, false]),
+      )
+      for (const o of swept) {
+        this.processFilledOrder(o, o.updateTime)
       }
     }
     /** Check orders after socket reconnect */
@@ -3276,6 +3334,10 @@ function createBotHelper<
           `Order ${order.clientOrderId} is in progress, skip filled processing`,
         )
       }
+      if (this.sweptFills && !skipLimitOrders) {
+        this.sweptFills.set(order.clientOrderId, order)
+        return
+      }
       const _id = this.startMethod('processFilledOrder')
       if (!this.loadingComplete) {
         this.filledWhileLoading.set(
@@ -3332,9 +3394,17 @@ function createBotHelper<
           `Order ${order.clientOrderId} was cancelled after executing ${order.executedQty} of ${order.origQty}: booked, grid not rebuilt around ${price}`,
         )
       }
+      // Spec 535: the ladder in place was chosen knowing this fill.
+      const feeCharged = this.ladderPassedFills?.get(order.clientOrderId)
+      const passed = !promotedCancel && feeCharged !== undefined
+      if (passed && !skipLimitOrders && !feeCharged) {
+        this.ladderPassedFills.set(order.clientOrderId, true)
+        this.processFeeBalance(order)
+      }
       if (
         !skipLimitOrders &&
         !promotedCancel &&
+        !passed &&
         this.isLastOrder(
           updateTime,
           price,
@@ -4191,7 +4261,11 @@ function createBotHelper<
         }
         this.avgPrice()
         if (!this.serviceRestart) {
-          await this.cancelAllOrder()
+          if (this.restart) {
+            await this.sweepForRestart()
+          } else {
+            await this.cancelAllOrder()
+          }
           bookSwept = true
           if (!this.restart) {
             if (this.data) {
