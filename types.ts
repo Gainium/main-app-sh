@@ -6850,7 +6850,9 @@ export type InputGrid = {
   closeEntry?: ClearBotSchema['closeEntry']
   profit: {
     total: ClearBotSchema['profit']['total']
+    freeTotal?: ClearBotSchema['profit']['freeTotal']
   }
+  bookedSinceBaseline?: ClearBotSchema['bookedSinceBaseline']
   stats: ClearBotSchema['stats']
 }
 

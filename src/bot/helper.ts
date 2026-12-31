@@ -141,6 +141,7 @@ import {
   legacyBaselineAt,
   positionPart,
   positionRowsFilter,
+  profitOutsideBalances,
   type BookedSinceCorrection,
   type LedgerRow,
 } from './gridCloseRemainder'
@@ -193,6 +194,12 @@ const mutex = new IdMutex()
  * anything a user would notice in a close (spec 064 §4.2).
  */
 const FLUSH_STATS_TIMEOUT_MS = 5000
+
+/** Spec 631 §4.3: limits on reading `bookedSinceBaseline` for a trigger. */
+const BOOKED_SINCE_TRIES = 3
+const BOOKED_SINCE_PAUSE_MS = 500
+const BOOKED_SINCE_TIMEOUT_MS = 3000
+const BOOKED_SINCE_RETRY_MS = 10 * 1000
 
 /** Spec 627: how long after a fill its booking and the ladder may be moving. */
 const FILL_SETTLE_MS = 60 * 1000
@@ -365,6 +372,8 @@ function createBotHelper<
     private bookedSinceChecked?: boolean
     /** Rows that read counted; a booking still in flight must not add its own. */
     private bookedSinceRows?: Set<string | undefined>
+    /** Spec 631 §4.3: the read failed; when a tick may try it again. */
+    private bookedSinceRetryAt?: number
     /**
      * Prepare DB instaces
      *
@@ -5781,18 +5790,63 @@ function createBotHelper<
       }
       return { bookedSinceBaseline: data.bookedSinceBaseline }
     }
+    /**
+     * Spec 631 §4.2 — `profitOutsideBalances` can be used: the field is there, or
+     * the rows showed it is not needed.
+     */
+    private bookedSinceKnown(): boolean {
+      const data = this.data
+      return (
+        !data?.profit ||
+        this.futures ||
+        !!this.bookedSinceChecked ||
+        typeof data.bookedSinceBaseline === 'number' ||
+        data.profit.total === (data.profit.freeTotal ?? data.profit.total) ||
+        !this.shouldProceed()
+      )
+    }
+    /** Read it now, for at most `tries` bounded reads. */
+    private async loadBookedSince(tries = BOOKED_SINCE_TRIES): Promise<void> {
+      for (let i = 0; i < tries && !this.bookedSinceKnown(); i++) {
+        if (i) {
+          await sleep(BOOKED_SINCE_PAUSE_MS)
+        }
+        let timer: NodeJS.Timeout | undefined
+        await Promise.race([
+          this.fillBookedSinceBaseline(),
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, BOOKED_SINCE_TIMEOUT_MS)
+          }),
+        ])
+        clearTimeout(timer)
+      }
+    }
+    /**
+     * Spec 631 §4.3 — load the figure for a percentage trigger. False when it
+     * cannot be read; ticks then go on without it and try again later.
+     */
+    private async bookedSinceReady(): Promise<boolean> {
+      const failedBefore = this.bookedSinceRetryAt !== undefined
+      if (Date.now() < (this.bookedSinceRetryAt ?? 0)) {
+        return false
+      }
+      await this.loadBookedSince(failedBefore ? 1 : BOOKED_SINCE_TRIES)
+      if (this.bookedSinceKnown()) {
+        this.bookedSinceRetryAt = undefined
+        return true
+      }
+      this.bookedSinceRetryAt = Date.now() + BOOKED_SINCE_RETRY_MS
+      if (!failedBefore) {
+        this.handleWarn(
+          'Booked rows not read for the percentage trigger: the stop loss uses the total profit, the take profit waits',
+        )
+      }
+      return false
+    }
     /** Spec 625 §4.5 — a grid that restarted before the field existed. */
     private async fillBookedSinceBaseline(): Promise<void> {
       const data = this.data
-      if (
-        !data?.profit ||
-        !this.shouldProceed() ||
-        this.futures ||
-        this.bookedSinceChecked ||
-        this.profitCurrencyChanged ||
-        typeof data.bookedSinceBaseline === 'number' ||
-        data.profit.total === (data.profit.freeTotal ?? data.profit.total)
-      ) {
+      if (!data || this.bookedSinceKnown() || this.profitCurrencyChanged) {
         return
       }
       const { profit, baselineAt } = data
@@ -7397,6 +7451,21 @@ function createBotHelper<
       this.emit('bot settings update', data)
       this.updateData({ ...data })
     }
+    /** A percentage ("value changed") take profit or stop loss is set. */
+    private hasPercentTrigger(): boolean {
+      const settings = this.data?.settings
+      return (
+        !!this.data?.initialPrice &&
+        !!(
+          (settings?.tpSl &&
+            settings.tpSlCondition === 'valueChanged' &&
+            settings.tpPerc) ||
+          (settings?.sl &&
+            settings.slCondition === 'valueChanged' &&
+            settings.slPerc)
+        )
+      )
+    }
     /**
      * Function to check if tp/sl condition is met<br />
      *
@@ -7404,9 +7473,13 @@ function createBotHelper<
      *
      * For value changed case - calculate current value @ current price and initial value @ initial price and check if diff break the boundaries<br/>
      * @param {number} lastPrice Price to check condition for
+     * @param {boolean} readFailed `bookedSinceBaseline` could not be read: check the stop loss without it (spec 631 §4.3)
      * @returns {TpSlReturn}
      */
-    tpSl(lastPrice: number): { value: TpSlReturn; text: string } {
+    tpSl(
+      lastPrice: number,
+      readFailed = false,
+    ): { value: TpSlReturn; text: string } {
       if (this.data && (this.data.settings.tpSl || this.data.settings.sl)) {
         const {
           slLowPrice,
@@ -7467,13 +7540,7 @@ function createBotHelper<
             return { text, value: TpSlReturn.sl }
           }
         }
-        if (
-          (tpSlCondition === 'valueChanged' &&
-            tpPerc &&
-            initialPrice &&
-            tpSl) ||
-          (slCondition === 'valueChanged' && slPerc && initialPrice && sl)
-        ) {
+        if (initialPrice && this.hasPercentTrigger()) {
           const initialValue =
             initialBalances.base * initialPrice + initialBalances.quote
           if (this.futures) {
@@ -7528,12 +7595,22 @@ function createBotHelper<
               }
             }
           } else {
+            // Spec 631: the dashboard's figure. The result of a sold starting or
+            // carried coin is in the balances already.
+            const known = this.bookedSinceKnown()
+            if (!known && !readFailed) {
+              return { text: '', value: TpSlReturn.none }
+            }
+            const outside = known
+              ? profitOutsideBalances(this.data)
+              : this.data.profit.total
             const currentValue =
               currentBalances.base * lastPrice +
               currentBalances.quote +
-              this.data.profit.total *
+              outside *
                 (this.data.settings.profitCurrency === 'base' ? lastPrice : 1)
             if (
+              known &&
               tpSlCondition === 'valueChanged' &&
               tpPerc &&
               initialPrice &&
@@ -7690,7 +7767,9 @@ function createBotHelper<
         closeEntry: this.data.closeEntry,
         profit: {
           total: this.data.profit.total,
+          freeTotal: this.data.profit.freeTotal,
         },
+        bookedSinceBaseline: this.data.bookedSinceBaseline,
         stats: this.data.stats,
       }
     }
@@ -7723,13 +7802,11 @@ function createBotHelper<
       let timer: NodeJS.Timeout | undefined
       try {
         await Promise.race([
-          DealStats.getInstance().removeStats({
-            event: 'removeStats',
-            botType: BotType.grid,
-            payload: {
-              data: { symbol, price, time: +new Date(), volume: 0 },
-              bot,
-            },
+          this.removeStats(bot, {
+            symbol,
+            price,
+            time: +new Date(),
+            volume: 0,
           }),
           new Promise<void>((resolve) => {
             timer = setTimeout(() => {
@@ -7745,6 +7822,30 @@ function createBotHelper<
           clearTimeout(timer)
         }
       }
+    }
+    /** Spec 631 §4.5: no last sample when its profit figure cannot be read. */
+    private async removeStats(
+      bot: BotParentProcessStatsEventDtoGrid['payload']['bot'],
+      data: PriceMessage,
+    ): Promise<void> {
+      if (!this.bookedSinceKnown()) {
+        await this.loadBookedSince()
+        const now = this.gridStatsSnapshot()
+        if (!now || !this.bookedSinceKnown()) {
+          return
+        }
+        // Profit and booked part move together; the balances stay as taken.
+        bot = {
+          ...bot,
+          profit: now.profit,
+          bookedSinceBaseline: now.bookedSinceBaseline,
+        }
+      }
+      await DealStats.getInstance().removeStats({
+        event: 'removeStats',
+        botType: BotType.grid,
+        payload: { data, bot },
+      })
     }
     async afterBotStop() {
       this.stopPriceTimer()
@@ -7805,6 +7906,15 @@ function createBotHelper<
       )
     }
 
+    /** Spec 189: this call has nothing left to close. */
+    private closeHandled(oldTpSl?: ReturnType<typeof this.tpSl>): boolean {
+      return (
+        this.stopFilled ||
+        (!oldTpSl && this.blockLimit) ||
+        this.data?.status === BotStatusEnum.closed
+      )
+    }
+
     @IdMute(mutex, (botId: string) => `${botId}closeBotByTp`)
     protected async closeBotByTp(
       _botId: string,
@@ -7822,11 +7932,7 @@ function createBotHelper<
       // trigger after the close started (`blockLimit`), or any re-entry after
       // the stop order filled, has nothing left to do — nor does any call on a
       // bot that has already stopped (§6).
-      if (
-        this.stopFilled ||
-        (!oldTpSl && this.blockLimit) ||
-        this.data.status === BotStatusEnum.closed
-      ) {
+      if (this.closeHandled(oldTpSl)) {
         return
       }
       if (oldTpSl) {
@@ -7849,7 +7955,21 @@ function createBotHelper<
           return
         }
       }
-      const { value: result, text } = oldTpSl || this.tpSl(msg.price)
+      let { value: result, text } = oldTpSl || this.tpSl(msg.price)
+      // Spec 631 §4.2: this tick loads the figure and is then checked. A target
+      // price was checked above, without waiting.
+      if (
+        !oldTpSl &&
+        result === TpSlReturn.none &&
+        !this.bookedSinceKnown() &&
+        this.hasPercentTrigger()
+      ) {
+        const known = await this.bookedSinceReady()
+        if (!this.data || this.closeHandled()) {
+          return
+        }
+        ;({ value: result, text } = this.tpSl(msg.price, !known))
+      }
       if (result !== TpSlReturn.none) {
         if (!oldTpSl) {
           const event = result === TpSlReturn.tp ? 'Take Profit' : 'Stop Loss'
@@ -8258,7 +8378,9 @@ function createBotHelper<
 
         if (
           +new Date() - (this.lastCheckPerSymbol.get(msg.symbol) ?? 0) >
-          60 * 1000
+            60 * 1000 &&
+          // Spec 631 §4.5: a wrong maximum could not be taken back.
+          this.bookedSinceKnown()
         ) {
           this.lastCheckPerSymbol.set(msg.symbol, +new Date())
           const bot = this.gridStatsSnapshot()

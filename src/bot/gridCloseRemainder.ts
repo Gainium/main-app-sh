@@ -183,10 +183,13 @@ export function bookedSinceBaseline(
  * profit unit. Position results booked since the baseline are in the balances;
  * earlier ones are in the starting balances too, so they count here.
  *
- * The dashboard has the same rule (`profitOutsideBalances`). Keep them in step.
+ * The percentage TP/SL, the drawdown and run-up and the live stats all use it
+ * (spec 631), and the dashboard has the same rule. Keep them in step.
  */
 export function profitOutsideBalances(
-  bot: Pick<ClearBotSchema, 'profit' | 'bookedSinceBaseline'>,
+  bot: Pick<ClearBotSchema, 'bookedSinceBaseline'> & {
+    profit?: { total: number; freeTotal?: number }
+  },
 ): number {
   const booked = bot.bookedSinceBaseline
   return typeof booked === 'number'

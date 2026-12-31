@@ -9,6 +9,7 @@ import {
 import { isFutures } from '../utils/index'
 import { botDb } from '../db/dbInit'
 import { gridPositionEntry } from './gridCloseEntry'
+import { profitOutsideBalances } from './gridCloseRemainder'
 
 type GridStatsMap = {
   start: number
@@ -102,7 +103,8 @@ export class GridMonitor {
       const currentValue =
         currentBalances.base * price +
         currentBalances.quote +
-        bot.profit.total * (bot.settings.profitCurrency === 'base' ? price : 1)
+        profitOutsideBalances(bot) *
+          (bot.settings.profitCurrency === 'base' ? price : 1)
       valueChange = currentValue - initialValue
       newPerc = Math.abs(currentValue - initialValue) / initialValue
     }
@@ -154,7 +156,8 @@ export class GridMonitor {
       const currentValue =
         currentBalances.base * price +
         currentBalances.quote +
-        bot.profit.total * (bot.settings.profitCurrency === 'base' ? price : 1)
+        profitOutsideBalances(bot) *
+          (bot.settings.profitCurrency === 'base' ? price : 1)
       valueChange = currentValue - initialValue
     }
     this.stats.set(bot._id.toString(), {
