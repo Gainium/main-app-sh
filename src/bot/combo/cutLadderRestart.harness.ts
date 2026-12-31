@@ -72,6 +72,13 @@ export const cutLadderRestart = async (opts: {
   deal?: Record<string, unknown>
   /** Default: every snapshot line of at least the venue minimum. */
   resting?: { id: string; line: Line }[]
+  /** Send lines through the real venue-minimum check (spec 312) first. */
+  venueMinimum?: boolean
+  /**
+   * What a cancel of this resting exit comes back with. Default: CANCELED.
+   * `REPORTED`: the venue's own report came first and dropped the row.
+   */
+  onCancel?: (line: Line) => 'CANCELED' | 'FILLED' | 'NEW' | 'REPORTED'
 }) => {
   const Helper = createRequire(__filename)('../comboHelper').default() as any
   const isLong = opts.isLong ?? true
@@ -304,9 +311,32 @@ export const cutLadderRestart = async (opts: {
     getOrderId(prefix: string) {
       return `${prefix}-fresh-${++this.ids}`
     }
-    async placeOrders(_b: string, _s: string, _d: string, orders: any) {
-      this.placed.push(...orders.new)
-      this.cancelled.push(...orders.cancel)
+    async placeOrders(_b: string, _s: string, d: string, orders: any) {
+      const sent = opts.venueMinimum
+        ? await this.fitGridLevelsToVenueMinimum(SYMBOL, d, orders)
+        : orders
+      for (const g of sent.cancel) {
+        const o = this.orders.get(g.newClientOrderId)
+        const status = opts.onCancel?.([+g.price, +g.qty]) ?? 'CANCELED'
+        if (o && status === 'REPORTED') {
+          this.noteSpentClientOrderId(o.clientOrderId)
+          this.orders.delete(o.clientOrderId)
+        } else if (o) {
+          this.orders.set(o.clientOrderId, {
+            ...o,
+            status,
+            executedQty: status === 'FILLED' ? o.origQty : o.executedQty,
+          })
+        }
+        if (status === 'NEW') {
+          continue
+        }
+        this.cancelled.push(g)
+      }
+      this.placed.push(...sent.new)
+    }
+    async getLatestPrice() {
+      return 0
     }
     startMethod() {
       return '1'

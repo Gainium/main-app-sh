@@ -57,6 +57,23 @@ describe('combo grid levels against the venue minimum (spec 312)', () => {
     expect(fit.raised.map((r) => r.id)).to.deep.equal(['a'])
   })
 
+  it('spec 633 §4.5: an exit is raised only by what its own grid still holds', () => {
+    const fit = (room?: number) =>
+      fitLevelsToVenueMinimum({
+        levels: [
+          { id: 'a', side: 'SELL', price: 10, qty: 4, grid: 'g' },
+          { id: 'b', side: 'SELL', price: 11, qty: 4, grid: 'g' },
+        ],
+        minimum: { minQty: 6, minNotional: 0, step: 1 },
+        free: { base: 100, quote: 0 },
+        canRaise: true,
+        rooms: new Map(room === undefined ? [] : [['g', room]]),
+      }).raised.map((r) => r.id)
+    expect(fit()).to.deep.equal(['a', 'b'])
+    expect(fit(2)).to.deep.equal(['a'])
+    expect(fit(0)).to.deep.equal([])
+  })
+
   it('§1.1.2/§1.1.3 raises spend the free funds; the rest are refused', () => {
     const fit = fitLevelsToVenueMinimum({
       levels: [

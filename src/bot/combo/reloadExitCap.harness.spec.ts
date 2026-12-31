@@ -133,6 +133,12 @@ const buildBot = (opts: {
     async placeOrders(_b: string, _s: string, _d: string, orders: any) {
       this.placed.push(...orders.new)
       this.cancelled.push(...orders.cancel)
+      for (const g of orders.cancel) {
+        const o = this.orders.get(g.newClientOrderId)
+        if (o) {
+          this.orders.set(o.clientOrderId, { ...o, status: 'CANCELED' })
+        }
+      }
     }
     startMethod() {
       return '1'

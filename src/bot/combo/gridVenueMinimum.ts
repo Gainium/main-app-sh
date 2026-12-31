@@ -23,6 +23,8 @@ export type VenueMinimumLevel = {
   side: string
   price: number
   qty: number
+  /** The minigrid of an exit whose holding is known (`rooms`, spec 633). */
+  grid?: string
 }
 
 /** What the deal holds and has not committed to a line or a resting order. */
@@ -68,7 +70,9 @@ export const isBelowVenueMinimum = (
   min: VenueMinimum,
 ): boolean =>
   (min.minQty > 0 && qty < min.minQty * (1 - EPS)) ||
-  (min.minNotional > 0 && price > 0 && qty * price < min.minNotional * (1 - EPS))
+  (min.minNotional > 0 &&
+    price > 0 &&
+    qty * price < min.minNotional * (1 - EPS))
 
 /**
  * Check every line against the venue's minimum, in the order given.
@@ -78,6 +82,8 @@ export const isBelowVenueMinimum = (
  *   free funds pay for the difference: quote for a BUY line, base for a SELL
  *   line. What a raise spends is taken off the free funds before the next
  *   line is checked.
+ * - A line of a grid in `rooms` is raised only by what that grid holds and does
+ *   not sell yet.
  * - Otherwise the line is not sent.
  */
 export function fitLevelsToVenueMinimum(input: {
@@ -85,8 +91,10 @@ export function fitLevelsToVenueMinimum(input: {
   minimum: VenueMinimum
   free: DealFreeFunds
   canRaise: boolean
+  rooms?: Map<string, number>
 }): VenueMinimumFit {
   const free = { ...input.free }
+  const rooms = new Map(input.rooms)
   const fit: VenueMinimumFit = { raised: [], refused: [] }
   for (const l of input.levels) {
     if (!(l.qty > 0) || !isBelowVenueMinimum(l.qty, l.price, input.minimum)) {
@@ -96,7 +104,16 @@ export function fitLevelsToVenueMinimum(input: {
     const buy = isBuy(l.side)
     const extra = buy ? (needed - l.qty) * l.price : needed - l.qty
     const available = buy ? free.quote : free.base
-    if (input.canRaise && needed > 0 && extra <= available + EPS) {
+    const room = rooms.get(`${l.grid}`)
+    if (
+      input.canRaise &&
+      needed > 0 &&
+      extra <= available + EPS &&
+      (room === undefined || extra <= room + EPS)
+    ) {
+      if (room !== undefined) {
+        rooms.set(`${l.grid}`, room - extra)
+      }
       if (buy) {
         free.quote -= extra
       } else {

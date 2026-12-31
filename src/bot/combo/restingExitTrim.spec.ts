@@ -149,3 +149,39 @@ describe('planRestingExitTrim with holdings by the fills (spec 632 §4.7)', () =
     ).to.deep.equal([])
   })
 })
+
+describe('planRestingExitTrim with pending exits and a minimum (spec 633)', () => {
+  const plan = (
+    resting: RestingExit[],
+    lines: ReturnType<typeof l>[],
+    pending: ReturnType<typeof l>[],
+    held: number,
+    minimum = 0,
+  ) =>
+    planRestingExitTrim({
+      resting,
+      lines,
+      pendingQty: pending.reduce((a, g) => a + g.qty, 0),
+      position: 100,
+      tolerance: tol,
+      own: {
+        holdings: new Map([['mg', held]]),
+        step: 0.01,
+        isLong: true,
+        pending,
+        minimum: () => minimum,
+      },
+    }).cancel.map((c) => c.id)
+
+  it('§4.4 an order left beside its replacement is pulled', () => {
+    expect(plan([r('a', 1, 4.5)], [], [l(1.01, 9)], 9)).to.deep.equal(['a'])
+  })
+  it('§4.4 pending exits that fit pull nothing', () => {
+    expect(plan([r('a', 1, 4.5)], [], [l(2, 4.5)], 9)).to.deep.equal([])
+  })
+  it('§4.4 a short order is not replaced by a line the venue refuses', () => {
+    const args = [[r('a', 1, 4)], [l(1, 5)], [], 9] as const
+    expect(plan([...args[0]], [...args[1]], [], 9, 6)).to.deep.equal([])
+    expect(plan([...args[0]], [...args[1]], [], 9, 5)).to.deep.equal(['a'])
+  })
+})

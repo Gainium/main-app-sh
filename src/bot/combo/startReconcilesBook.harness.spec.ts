@@ -254,6 +254,10 @@ const buildBot = (opts: {
     o: { new: any[]; cancel: any[] },
   ) => {
     raised.placed.push(...o.new)
+    for (const g of o.cancel) {
+      const row = bot.orders.get(g.newClientOrderId)
+      if (row) row.status = 'CANCELED'
+    }
   }
   bot.cancelOrderOnExchange = async (o: any) => {
     raised.venueCancels.push(o.clientOrderId)

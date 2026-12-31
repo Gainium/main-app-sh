@@ -167,6 +167,7 @@ import {
   venueMinimumQty,
   venueMinimumRefusalMessage,
 } from './combo/gridVenueMinimum'
+import { pricesOnTheBook, settleExitLines } from './combo/settleExitLines'
 import { RetryBackoff } from './retryBackoff'
 import {
   balanceForSymbol,
@@ -1309,6 +1310,7 @@ function createComboBotHelper<
         for (const m of live) {
           openings.push(await this.comboOpeningBase(m))
         }
+        const minimum = await this.comboVenueMinimum(deal.symbol.symbol, step)
         const holdings = minigridHoldings({
           minigrids: live.map(({ schema }, i) => ({
             id: `${schema._id}`,
@@ -1343,6 +1345,19 @@ function createComboBotHelper<
           }
           const tolerance = step * Math.max(lines, 1)
           if (!(held > now + tolerance)) {
+            continue
+          }
+          // Spec 633: what is missing cannot rest as an order of its own, and
+          // a rebuild would name every level at today's precision and minimum.
+          const prices = this.comboExitLines(m).map((g) => +g.price)
+          if (
+            held - now <
+            Math.min(
+              ...(prices.length ? prices : [0]).map((p) =>
+                venueMinimumQty(p, minimum),
+              ),
+            )
+          ) {
             continue
           }
           const [rebuilt] = await this.prepareMinigrids([m.schema])
@@ -5817,6 +5832,19 @@ function createComboBotHelper<
         } catch {
           // No price: the levels keep the order they came in.
         }
+        // Spec 633: an exit is raised by what its own minigrid holds and does
+        // not list, never by the base of another one.
+        const rooms = new Map(
+          [...this.comboKnownHoldings(live)].map(([id, held]) => [
+            id,
+            held -
+              live
+                .filter((m) => `${m.schema._id}` === id)
+                .flatMap((m) => this.comboExitLines(m))
+                .reduce((a, g) => a + g.qty, 0),
+          ]),
+        )
+        const exit = this.isLong ? OrderSideEnum.sell : OrderSideEnum.buy
         const fit = fitLevelsToVenueMinimum({
           levels: levels
             .map((g) => ({
@@ -5824,6 +5852,7 @@ function createComboBotHelper<
               side: g.side,
               price: g.price,
               qty: g.qty,
+              ...(g.side === exit ? { grid: `${g.minigridId}` } : {}),
             }))
             .sort((a, b) =>
               market > 0
@@ -5833,6 +5862,7 @@ function createComboBotHelper<
           minimum,
           free,
           canRaise: !this.futures,
+          rooms,
         })
         if (!fit.refused.length) {
           this.standingConditionLatch.clear(key)
@@ -5865,16 +5895,7 @@ function createComboBotHelper<
           )
         }
         for (const m of touched) {
-          const currentBalances = this.calculateMinigridBalances(
-            m.currentOrders,
-          )
-          m.schema.currentBalances = currentBalances
-          m.schema.assets = { used: currentBalances, required: currentBalances }
-          this.setMinigrid(m)
-          await this.saveMinigrid(m, {
-            currentBalances: m.schema.currentBalances,
-            assets: m.schema.assets,
-          })
+          await this.saveMinigridLines(m)
         }
         if (!fit.refused.length) {
           return orders
@@ -7349,6 +7370,116 @@ function createComboBotHelper<
       return Number.isFinite(precision) ? 10 ** -precision : undefined
     }
 
+    /** The venue's order minimum for a pair, as `venueMinimumQty` takes it. */
+    private async comboVenueMinimum(symbol: string, step: number) {
+      const ed = await this.getExchangeInfo(symbol)
+      return {
+        minQty: +(ed?.baseAsset.minAmount ?? 0) || 0,
+        minNotional: +(ed?.quoteAsset.minAmount ?? 0) || 0,
+        step,
+      }
+    }
+
+    /** What each minigrid holds by its own fills, where no fill came since. */
+    private comboKnownHoldings(minigrids: FullMinigrid[]) {
+      const holdings = new Map<string, number>()
+      for (const m of minigrids) {
+        const known = this.comboGridHoldings?.get(`${m.schema._id}`)
+        if (known && known.fills === this.comboGridFillCount(m)) {
+          holdings.set(`${m.schema._id}`, known.held)
+        }
+      }
+      return holdings
+    }
+
+    /** Store a minigrid whose lines were re-sized, with the balances they make. */
+    private async saveMinigridLines(m: FullMinigrid) {
+      const currentBalances = this.calculateMinigridBalances(m.currentOrders)
+      m.schema.currentBalances = currentBalances
+      m.schema.assets = { used: currentBalances, required: currentBalances }
+      this.setMinigrid(m)
+      await this.saveMinigrid(m, {
+        currentBalances: m.schema.currentBalances,
+        assets: m.schema.assets,
+      })
+    }
+
+    /**
+     * Main-app spec 633: settle the lines of a deal's minigrids with the
+     * orders resting for them, before the two are compared on exact price. A
+     * line takes the price of the order that is its level at another price
+     * precision. Where a minigrid's holding is known, its exit lines are sized
+     * so that each can rest (`settleExitLines`).
+     */
+    private async settleComboLines(
+      dealId: string,
+      minigrids: FullMinigrid[],
+      resting: Order[],
+    ) {
+      // Never let this abort the load around it.
+      try {
+        const symbol = this.getDeal(dealId)?.deal.symbol.symbol
+        const step = symbol ? await this.comboExitLotStep(symbol) : undefined
+        if (!symbol || !step) {
+          return
+        }
+        const min = await this.comboVenueMinimum(symbol, step)
+        const holdings = this.comboExitsHeldInBase()
+          ? this.comboKnownHoldings(minigrids)
+          : new Map<string, number>()
+        for (const m of minigrids) {
+          const id = `${m.schema._id}`
+          const own = resting.filter((o) => `${o.minigridId}` === id)
+          for (const side of [OrderSideEnum.buy, OrderSideEnum.sell]) {
+            const lines = m.currentOrders.filter((g) => g.side === side)
+            const prices = pricesOnTheBook(
+              lines.map((g) => +g.price),
+              own
+                .filter((o) => (o.side === 'BUY') === (side === 'BUY'))
+                .map((o) => +o.price),
+            )
+            lines.forEach((g, i) => (g.price = prices[i]))
+          }
+          const held = holdings.get(id)
+          const exits = this.comboExitLines(m)
+          if (held === undefined || !exits.length) {
+            continue
+          }
+          const { qty, folded } = settleExitLines({
+            lines: exits.map((g) => ({ price: +g.price, qty: g.qty })),
+            resting: own
+              .filter((o) => (o.side === 'BUY') !== this.isLong)
+              .map((o) => ({
+                price: +o.price,
+                remaining: +o.origQty - (+o.executedQty || 0),
+              })),
+            held,
+            step,
+            minimum: (price) => venueMinimumQty(price, min),
+            isLong: this.isLong,
+          })
+          exits.forEach((g, i) => (g.qty = qty[i]))
+          m.currentOrders = m.currentOrders.filter(
+            (g) => g.qty > 0 || !exits.includes(g),
+          )
+          if (folded) {
+            this.handleLog(
+              `Minigrid ${id} of deal ${dealId}: exit lines under the exchange minimum joined, now ${this.comboExitLines(
+                m,
+              )
+                .map((g) => `${g.qty} @ ${g.price}`)
+                .join(', ')}`,
+            )
+            await this.saveMinigridLines(m)
+          }
+        }
+      } catch (e) {
+        this.handleWarn(
+          `Deal ${dealId}: grid lines not settled with the resting orders: ${(e as Error)?.message ?? e}`,
+        )
+      }
+    }
+
     /**
      * Spec 047: the resting exits of a deal never sell (or buy back) more than
      * the deal's position. Lots come off the lines farthest from the price
@@ -7369,12 +7500,7 @@ function createComboBotHelper<
       }
       const exits = minigrids.map((m) => this.comboExitLines(m))
       const before = exits.flat().reduce((a, g) => a + g.qty, 0)
-      const ed = await this.getExchangeInfo(d!.deal.symbol.symbol)
-      const min = {
-        minQty: +(ed?.baseAsset.minAmount ?? 0) || 0,
-        minNotional: +(ed?.quoteAsset.minAmount ?? 0) || 0,
-        step,
-      }
+      const min = await this.comboVenueMinimum(d!.deal.symbol.symbol, step)
       const capped = capExitLines(
         exits.map((e) => e.map((g) => g.qty)),
         position,
@@ -7406,8 +7532,10 @@ function createComboBotHelper<
      * and place their capped lines. A book within the position is not touched,
      * except where a minigrid's own fills say what it holds (spec 632): its
      * exits resting over that are pulled, and one resting at a cut size is
-     * replaced at its line's. A cancel that finds the order FILLED places nothing in its
-     * place (`placeOrdersHoldingDealLock`, spec 048 §3.2).
+     * replaced at its line's. The cancels go first: a replacement is placed
+     * only for an order confirmed cancelled, and a minigrid places no more
+     * than it holds beside what still rests (spec 633). An exit of `pending`
+     * that does not fit is taken out of it.
      */
     protected override async trimRestingExitsOverPosition(
       dealId: string,
@@ -7454,13 +7582,11 @@ function createComboBotHelper<
             o.typeOrder === TypeOrderEnum.dealGrid &&
             o.side === exit,
         )
-        const holdings = new Map<string, number>()
-        for (const m of minigrids) {
-          const known = this.comboGridHoldings?.get(`${m.schema._id}`)
-          if (known && known.fills === this.comboGridFillCount(m)) {
-            holdings.set(`${m.schema._id}`, known.held)
-          }
-        }
+        const holdings = this.comboKnownHoldings(minigrids)
+        const minimum = await this.comboVenueMinimum(
+          d.deal.symbol.symbol,
+          step,
+        )
         const plan = planRestingExitTrim({
           resting: resting.map((o) => ({
             id: o.clientOrderId,
@@ -7476,31 +7602,119 @@ function createComboBotHelper<
           pendingQty: pendingExits.reduce((a, g) => a + g.qty, 0),
           position,
           tolerance: step * 1e-6,
-          own: { holdings, step, isLong: this.isLong },
+          own: {
+            holdings,
+            step,
+            isLong: this.isLong,
+            pending: pendingExits,
+            minimum: (price) => venueMinimumQty(price, minimum),
+          },
         })
-        if (!plan.cancel.length) {
-          return
-        }
         const byId = new Map(resting.map((o) => [o.clientOrderId, o]))
+        // The rows are updated in place by the cancels.
+        const executed = new Map(
+          plan.cancel.map((c) => [c.id, +byId.get(c.id)!.executedQty || 0]),
+        )
         const cancel = plan.cancel.map((c) =>
           this.mapOrderToGrid(byId.get(c.id)!, false),
         )
+        if (cancel.length) {
+          this.handleLog(
+            `Deal ${dealId}: resting exits ${plan.before}, position ${position}, re-sizing ${cancel
+              .map((g) => `${g.qty} @ ${g.price}`)
+              .join(', ')} to ${plan.after}`,
+          )
+          await this.placeOrders(this.botId, d.deal.symbol.symbol, dealId, {
+            new: [],
+            cancel,
+          })
+        }
+        const filled = new Set<string>()
+        const cancelled = new Set<string>()
+        for (const [id, qty] of executed) {
+          // The venue's own report of an unfilled cancel drops the row from
+          // memory; its id is then marked as spent.
+          const spent = this.isSpentClientOrderId(id)
+          const row = spent
+            ? this.getOrderFromMap(id)
+            : await this.findOwnOrder(id)
+          if (row?.status === 'FILLED' || (+(row?.executedQty ?? 0) || 0) > qty) {
+            filled.add(`${byId.get(id)!.minigridId}`)
+          } else if (spent || row?.status === 'CANCELED') {
+            cancelled.add(id)
+          }
+        }
+        // A fill since the plan was made: its own handling re-lists the grid.
+        const stillKnown = this.comboKnownHoldings(
+          this.getMinigridByDealId({ dealId }),
+        )
+        for (const id of holdings.keys()) {
+          if (!stillKnown.has(id)) {
+            filled.add(id)
+          }
+        }
         const replace = plan.cancel
-          .filter((c) => c.line && c.line.qty > 0)
+          .filter((c) => c.line && c.line.qty > 0 && cancelled.has(c.id))
           .map((c) => ({
             ...c.line!,
             // The cancelled order's id is spent; a venue refuses it again.
             newClientOrderId: this.getOrderId('CMB-GR'),
           }))
-        this.handleLog(
-          `Deal ${dealId}: resting exits ${plan.before}, position ${position}, re-sizing ${cancel
-            .map((g) => `${g.qty} @ ${g.price}`)
-            .join(', ')} to ${plan.after}`,
-        )
-        await this.placeOrders(this.botId, d.deal.symbol.symbol, dealId, {
-          new: replace,
-          cancel,
-        })
+        const refused = new Set<Grid>()
+        for (const id of new Set([...holdings.keys(), ...filled])) {
+          const rests = this.getOrdersByStatusAndDealId({
+            status: ['NEW', 'PARTIALLY_FILLED'],
+            dealId,
+          }).filter(
+            (o) =>
+              o.typeOrder === TypeOrderEnum.dealGrid &&
+              o.side === exit &&
+              `${o.minigridId}` === id,
+          )
+          const coming = [...replace, ...pendingExits]
+            .filter((g) => `${g.minigridId}` === id)
+            .sort((a, b) => (a.price - b.price) * (this.isLong ? 1 : -1))
+          let room =
+            (holdings.get(id) ?? 0) +
+            // Rounding moves an order by up to half a lot.
+            step * ((rests.length + coming.length) / 2 + 1e-6) -
+            rests.reduce((a, o) => a + +o.origQty - (+o.executedQty || 0), 0)
+          for (const g of coming) {
+            if (filled.has(id) || g.qty > room) {
+              refused.add(g)
+              continue
+            }
+            room -= g.qty
+          }
+        }
+        if (refused.size) {
+          this.handleLog(
+            `Deal ${dealId}: not placing ${[...refused]
+              .map((g) => `${g.qty} @ ${g.price}`)
+              .join(', ')}: over what the minigrid holds, or it just filled`,
+          )
+          const ids = new Set([...refused].map((g) => g.newClientOrderId))
+          for (const g of refused) {
+            const at = pending.indexOf(g)
+            if (at >= 0) {
+              pending.splice(at, 1)
+            }
+            const list = this.pendingOrdersList.get(`${g.minigridId}`)
+            if (list) {
+              this.pendingOrdersList.set(
+                `${g.minigridId}`,
+                list.filter((o) => !ids.has(o.newClientOrderId)),
+              )
+            }
+          }
+        }
+        const place = replace.filter((g) => !refused.has(g))
+        if (place.length) {
+          await this.placeOrders(this.botId, d.deal.symbol.symbol, dealId, {
+            new: place,
+            cancel: [],
+          })
+        }
       } catch (e) {
         this.handleWarn(
           `Deal ${dealId}: resting exits not held to the position: ${(e as Error)?.message ?? e}`,
@@ -11382,6 +11596,14 @@ function createComboBotHelper<
       })
         .filter((o) => o.status === 'FILLED' || +o.executedQty > 0)
         .sort((a, b) => +b.updateTime - +a.updateTime)[0]
+      await this.settleComboLines(
+        `${deal.deal._id}`,
+        minigrids,
+        this.getOrdersByStatusAndDealId({
+          status: ['NEW', 'PARTIALLY_FILLED'],
+          dealId: deal.deal._id,
+        }).filter((o) => o.typeOrder === TypeOrderEnum.dealGrid),
+      )
       // Spec 048 §3.5: a reload rebuilds the minigrid lines from the database,
       // so a trim the last fill or funds change made in memory is gone. Hold
       // the exit lines to the position before placing, as the settings-update
@@ -11702,6 +11924,7 @@ function createComboBotHelper<
         findMinigrids.map((m) => m.schema),
       )
       await this.sizeExitsToFills(dealId, prepared)
+      await this.settleComboLines(dealId, prepared, [])
       // Specs 047 / 048: the regenerated exit lines are held to the position
       // the rebuild just read back from the fills — each line rounds on its
       // own and their sum drifted over it, after a funds change and after
