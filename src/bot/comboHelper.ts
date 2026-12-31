@@ -105,8 +105,6 @@ import { levelOf, reanchorLevelAfterFill } from './combo/reanchorAfterFill'
 import { wasRestingWhenCanceled } from './combo/gridCancelRested'
 import { hasCollapsedLevels, maxDistinctLevels } from './combo/subTickLadder'
 import { planRestingExitTrim } from './combo/restingExitTrim'
-import { minigridHoldings } from './combo/minigridHolding'
-import type { HoldingOrder } from './combo/minigridHolding'
 import {
   exitsOverHoldingsMessage,
   planExitsWithinHoldings,
@@ -259,11 +257,6 @@ function createComboBotHelper<
      * is a fill still queued behind the one being processed.
      */
     private comboGridFillsTaken: Map<string, number> = new Map()
-    /**
-     * Main-app spec 632: base held per minigrid by its own fills, and how many
-     * fills it had booked then. It stops counting at the next one.
-     */
-    private comboGridHoldings?: Map<string, { held: number; fills: number }>
     /** Spec 336: passed levels waiting for a nearer one, by minigrid. */
     private gridHeldBehind: Map<string, Set<string>> = new Map()
     /**
@@ -1210,15 +1203,8 @@ function createComboBotHelper<
       }
       await this.retireDuplicateMinigrids()
       await this.reconcileMinigridFundsScale()
-      for (const dealId of this.deals.keys()) {
-        if (
-          await this.sizeExitsToFills(dealId, this.comboLiveMinigrids(dealId))
-        ) {
-          uncutDeals.add(dealId)
-        }
-      }
-      // Main-app specs 629, 632: the restored lines sum to more than the
-      // position again. Cut them before a fill or the reconcile reads them.
+      // Main-app spec 629: the restored lines sum to more than the position
+      // again. Cut them before a fill or the reconcile reads them.
       for (const dealId of uncutDeals) {
         await this.capComboExitLines(
           dealId,
@@ -1241,171 +1227,6 @@ function createComboBotHelper<
         currentBalances: d.currentBalances,
       })
       return Number.isFinite(position) && position > 0 ? position : undefined
-    }
-
-    /**
-     * Main-app spec 632: size the exits of a deal's minigrids to what each one
-     * holds by its own fills. The ladder is built from the last price, the last
-     * side and the budget, so one refill at the lowest level lists every exit;
-     * and a ladder the position cap shortened is written to the balances by the
-     * next fill, which then say the minigrid holds less. The entry lines and
-     * the stored minigrid stay as they are. A minigrid whose fills do not
-     * reconcile keeps its ladder. Returns whether a ladder changed; the caller
-     * caps the deal to its position after it.
-     */
-    private async sizeExitsToFills(dealId: string, minigrids: FullMinigrid[]) {
-      let changed = false
-      // Never let this abort the load around it.
-      try {
-        const deal = this.getDeal(dealId)?.deal
-        const live = minigrids.filter(
-          ({ schema }) =>
-            [
-              ComboMinigridStatusEnum.active,
-              ComboMinigridStatusEnum.range,
-            ].includes(schema.status) &&
-            schema.transactions &&
-            !schema.appliedFundsScale?.length,
-        )
-        if (
-          !deal ||
-          !live.length ||
-          !this.comboExitsHeldInBase() ||
-          this.comboDealPosition(dealId) === undefined ||
-          (deal.fundsScale ?? []).length ||
-          deal.comboFundsRebuild
-        ) {
-          return changed
-        }
-        const step = await this.comboExitLotStep(deal.symbol.symbol)
-        if (!step) {
-          return changed
-        }
-        const read = await this.ordersDb.readData<HoldingOrder>(
-          {
-            botId: this.botId,
-            dealId,
-            // Quantities are stored as strings: any digit but zero.
-            executedQty: { $regex: '[1-9]' },
-          } as any,
-          {
-            clientOrderId: 1,
-            minigridId: 1,
-            typeOrder: 1,
-            side: 1,
-            status: 1,
-            executedQty: 1,
-          },
-          {},
-          true,
-        )
-        if (read.status === StatusEnum.notok) {
-          this.handleWarn(
-            `Deal ${dealId}: exits not sized to the fills: ${read.reason}`,
-          )
-          return changed
-        }
-        const openings: number[] = []
-        for (const m of live) {
-          openings.push(await this.comboOpeningBase(m))
-        }
-        const holdings = minigridHoldings({
-          minigrids: live.map(({ schema }, i) => ({
-            id: `${schema._id}`,
-            openingOrderId: schema.dcaOrderId,
-            opening: openings[i],
-            transactions: schema.transactions,
-          })),
-          orders: read.data.result,
-          isLong: this.isLong,
-          step,
-        })
-        const known = (this.comboGridHoldings ??= new Map())
-        for (const m of live) {
-          const id = `${m.schema._id}`
-          const held = holdings.get(id)
-          if (held === undefined) {
-            known.delete(id)
-            continue
-          }
-          known.set(id, { held, fills: this.comboGridFillCount(m) })
-          const base = (grid: FullMinigrid) =>
-            this.comboExitLines(grid).reduce((a, g) => a + g.qty, 0)
-          const now = base(m)
-          const lines = this.comboExitLines(m).length
-          // Decimal sums: a holding of whole lots must not lose one.
-          const limit = held + step * 1e-6
-          // Rounding moves a line by up to half a lot.
-          if (now > limit + (step * lines) / 2) {
-            await this.capComboExitLines(dealId, [m], limit, `holding of ${id}`)
-            changed = base(m) < now || changed
-            continue
-          }
-          const tolerance = step * Math.max(lines, 1)
-          if (!(held > now + tolerance)) {
-            continue
-          }
-          const [rebuilt] = await this.prepareMinigrids([m.schema])
-          if (!rebuilt) {
-            continue
-          }
-          const exits = this.comboExitLines(rebuilt)
-          const own = new Set(this.comboExitLines(m))
-          rebuilt.currentOrders = [
-            ...m.currentOrders.filter((g) => !own.has(g)),
-            ...exits,
-          ]
-          await this.capComboExitLines(
-            dealId,
-            [rebuilt],
-            limit,
-            `holding of ${id}`,
-          )
-          const after = base(rebuilt)
-          if (after > now + tolerance) {
-            m.currentOrders = rebuilt.currentOrders
-            changed = true
-            this.handleLog(
-              `Minigrid ${id} of deal ${dealId}: exit lines ${now} under its holding ${held}, rebuilt to ${after}`,
-            )
-          }
-        }
-      } catch (e) {
-        this.handleWarn(
-          `Deal ${dealId}: exits not sized to the fills: ${(e as Error)?.message ?? e}`,
-        )
-      }
-      return changed
-    }
-
-    private comboGridFillCount(m: FullMinigrid) {
-      const { buy, sell } = m.schema.transactions ?? { buy: 0, sell: 0 }
-      return buy + sell
-    }
-
-    /**
-     * The base a minigrid's exits held when it opened. A long's opening
-     * balances have it. A short's hold its exits in quote, so its opening
-     * ladder is built again, and used only if it has the same value; `NaN`
-     * otherwise.
-     */
-    private async comboOpeningBase({ schema }: FullMinigrid) {
-      if (this.isLong) {
-        return schema.initialBalances.base
-      }
-      const [opened] = await this.prepareMinigrids([
-        {
-          ...schema,
-          lastPrice: schema.initialPrice,
-          lastSide: OrderSideEnum.buy,
-        },
-      ])
-      const exits = opened ? this.comboExitLines(opened) : []
-      const quote = schema.initialBalances.quote
-      const value = exits.reduce((a, g) => a + g.qty * g.price, 0)
-      return Math.abs(value - quote) <= quote * 1e-6
-        ? exits.reduce((a, g) => a + g.qty, 0)
-        : NaN
     }
 
     /**
@@ -7358,7 +7179,6 @@ function createComboBotHelper<
       dealId: string,
       minigrids: FullMinigrid[],
       position: number,
-      bound = 'position',
     ) {
       const d = this.getDeal(dealId)
       const step = d
@@ -7392,7 +7212,7 @@ function createComboBotHelper<
       const after = capped.flat().reduce((a, q) => a + q, 0)
       if (after < before) {
         this.handleLog(
-          `Deal ${dealId}: resting exit lines ${before} over the ${bound} ${position}, trimmed to ${after}`,
+          `Deal ${dealId}: resting exit lines ${before} over the position ${position}, trimmed to ${after}`,
         )
       }
     }
@@ -7403,10 +7223,8 @@ function createComboBotHelper<
      * line is kept, and a book that was over the position stays over it.
      * When the resting exits plus `pending` (the exits about to be placed)
      * sum to more than the position, cancel the most oversized resting exits
-     * and place their capped lines. A book within the position is not touched,
-     * except where a minigrid's own fills say what it holds (spec 632): its
-     * exits resting over that are pulled, and one resting at a cut size is
-     * replaced at its line's. A cancel that finds the order FILLED places nothing in its
+     * and place their capped lines. A book within the position is not
+     * touched. A cancel that finds the order FILLED places nothing in its
      * place (`placeOrdersHoldingDealLock`, spec 048 §3.2).
      */
     protected override async trimRestingExitsOverPosition(
@@ -7454,13 +7272,6 @@ function createComboBotHelper<
             o.typeOrder === TypeOrderEnum.dealGrid &&
             o.side === exit,
         )
-        const holdings = new Map<string, number>()
-        for (const m of minigrids) {
-          const known = this.comboGridHoldings?.get(`${m.schema._id}`)
-          if (known && known.fills === this.comboGridFillCount(m)) {
-            holdings.set(`${m.schema._id}`, known.held)
-          }
-        }
         const plan = planRestingExitTrim({
           resting: resting.map((o) => ({
             id: o.clientOrderId,
@@ -7476,7 +7287,6 @@ function createComboBotHelper<
           pendingQty: pendingExits.reduce((a, g) => a + g.qty, 0),
           position,
           tolerance: step * 1e-6,
-          own: { holdings, step, isLong: this.isLong },
         })
         if (!plan.cancel.length) {
           return
@@ -7493,7 +7303,7 @@ function createComboBotHelper<
             newClientOrderId: this.getOrderId('CMB-GR'),
           }))
         this.handleLog(
-          `Deal ${dealId}: resting exits ${plan.before}, position ${position}, re-sizing ${cancel
+          `Deal ${dealId}: resting exits ${plan.before} over the position ${position}, re-sizing ${cancel
             .map((g) => `${g.qty} @ ${g.price}`)
             .join(', ')} to ${plan.after}`,
         )
@@ -11701,7 +11511,6 @@ function createComboBotHelper<
       const prepared = await this.prepareMinigrids(
         findMinigrids.map((m) => m.schema),
       )
-      await this.sizeExitsToFills(dealId, prepared)
       // Specs 047 / 048: the regenerated exit lines are held to the position
       // the rebuild just read back from the fills — each line rounds on its
       // own and their sum drifted over it, after a funds change and after

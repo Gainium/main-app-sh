@@ -7,9 +7,7 @@ process.env.NODE_ENV = 'testing'
  * venue, the stores and the level sizing are stubbed.
  *
  * Each minigrid is given by the exits its balances hold (`full`), the lines the
- * snapshot carries (`snapshot`) and the orders resting on the book. Spec 632
- * adds the ladder it opened with (`opening`) and its own filled orders
- * (`fills`), which the orders store then returns.
+ * snapshot carries (`snapshot`) and the orders resting on the book.
  */
 import { createRequire } from 'module'
 import { MathHelper } from '../../utils/math'
@@ -25,22 +23,6 @@ export type CutMinigrid = {
   entries?: Line[]
   /** The row's own exits when the last fill left less than the budget makes. */
   row?: Line[]
-  status?: string
-  /** Spec 632: its own orders with an executed quantity. */
-  fills?: GridFill[]
-  /** The exits it opened with. Default: `full`. */
-  opening?: Line[]
-  /** What its opening order filled. Default: the opening exits. */
-  openingFill?: number
-  /** Fills it booked. Default: as many as `fills`. */
-  booked?: { buy: number; sell: number }
-  /** Real fields of the row, over the made-up ones. */
-  schema?: Record<string, unknown>
-}
-
-export type GridFill = {
-  side: 'BUY' | 'SELL'
-  qty: number
   status?: string
 }
 
@@ -62,14 +44,6 @@ export const cutLadderRestart = async (opts: {
   precision: number
   minAmount: number
   minigrids: CutMinigrid[]
-  /** Size the levels with the engine's own code, from the row's settings. */
-  realLevels?: { pricePrecision: number; fee: number; tags?: string[] }
-  /** No snapshot: the load reads the rows from the database. */
-  fromMongo?: boolean
-  /** The orders store cannot be read. */
-  ordersFail?: boolean
-  /** Fields of the deal, over the made-up ones. */
-  deal?: Record<string, unknown>
   /** Default: every snapshot line of at least the venue minimum. */
   resting?: { id: string; line: Line }[]
 }) => {
@@ -116,42 +90,10 @@ export const cutLadderRestart = async (opts: {
       // The budget names the minigrid to the stubbed level sizing.
       settings: { lowPrice: 1, topPrice: 2, levels: 5, budget: i + 1 },
       grids: { buy: 0, sell: 0 },
-      initialBalances: m.opening
-        ? balances({ ...m, full: m.opening, row: undefined, entries: [] })
-        : balances(m),
+      initialBalances: balances(m),
       currentBalances: balances(m),
-      ...(m.fills
-        ? {
-            transactions: m.booked ?? {
-              buy: m.fills.filter((f) => f.side === 'BUY').length,
-              sell: m.fills.filter((f) => f.side === 'SELL').length,
-            },
-          }
-        : {}),
-      ...m.schema,
     },
   }))
-  const filledOrders = opts.minigrids.flatMap((m) =>
-    m.fills
-      ? [
-          {
-            clientOrderId: `${m.schema?.dcaOrderId ?? `D-RO-${m.id}`}`,
-            typeOrder: 'dealRegular',
-            side: entry,
-            status: 'FILLED',
-            executedQty: `${m.openingFill ?? sumQty(m.opening ?? m.full)}`,
-          },
-          ...m.fills.map((f, i) => ({
-            clientOrderId: `CMB-GR-${m.id}-${i}`,
-            minigridId: m.id,
-            typeOrder: TypeOrderEnum.dealGrid,
-            side: f.side,
-            status: f.status ?? 'FILLED',
-            executedQty: `${f.qty}`,
-          })),
-        ]
-      : [],
-  )
   const deal = {
     deal: {
       _id: DEAL_ID,
@@ -164,8 +106,6 @@ export const cutLadderRestart = async (opts: {
       initialBalances: { base: isLong ? 0 : opts.position, quote: 100 },
       currentBalances: { base: isLong ? opts.position : 0, quote: 100 },
       fundsScale: [],
-      tags: opts.realLevels?.tags,
-      ...opts.deal,
     },
     initialOrders: [],
     currentOrders: [],
@@ -209,8 +149,7 @@ export const cutLadderRestart = async (opts: {
     combo = true
     math = new MathHelper()
     data: any = {
-      settings: { name: 'bot', pair: [SYMBOL], futures: !!opts.futures },
-      created: '2025-07-01T00:00:00.000Z',
+      settings: { name: 'bot', pair: [SYMBOL] },
       status: 'open',
       exchange: 'okx',
       flags: [],
@@ -231,24 +170,10 @@ export const cutLadderRestart = async (opts: {
     blockCheck = false
     ids = 0
     minigridDb = {
-      readData: async () => ({
-        status: 'OK',
-        data: { result: opts.fromMongo ? snapshot.map((m) => m.schema) : [] },
-      }),
-    }
-    ordersDb = {
-      readData: async () =>
-        opts.ordersFail
-          ? { status: 'NOTOK', reason: 'no store' }
-          : { status: 'OK', data: { result: filledOrders } },
-    }
-    async getUserFee() {
-      return { maker: opts.realLevels?.fee ?? 0 }
+      readData: async () => ({ status: 'OK', data: { result: [] } }),
     }
     async getFromRedis(key: string) {
-      return key === 'minigrids' && !opts.fromMongo
-        ? structuredClone(snapshot)
-        : undefined
+      return key === 'minigrids' ? structuredClone(snapshot) : undefined
     }
     async setToRedis() {}
     saveMinigridToRedis() {}
@@ -258,26 +183,15 @@ export const cutLadderRestart = async (opts: {
     async baseAssetPrecision() {
       return opts.precision
     }
-    async generateBasicGrids(...args: any[]) {
-      if (opts.realLevels) {
-        return super.generateBasicGrids(...args)
-      }
+    async generateBasicGrids() {
       return [{ number: 0, price: { buy: 1, sell: 2 } }]
     }
-    async generateGridsOnPrice(...all: any[]) {
-      const [args] = all
+    async generateGridsOnPrice(args: any) {
       if (opts.rebuildFails) {
         throw new Error('no levels')
       }
-      if (opts.realLevels) {
-        return super.generateGridsOnPrice(...all)
-      }
       this.generated.push(args._budget)
       const m = opts.minigrids[args._budget - 1]
-      // Asked for the ladder it opened with: spec 632, a short's opening base.
-      if (m.opening && args._side === OrderSideEnum.buy && !isLong) {
-        return m.opening.map((l) => grid(m.id, exit, l))
-      }
       return [
         ...(m.entries ?? []).map((l) => grid(m.id, entry, l)),
         ...m.full.map((l) => grid(m.id, exit, l)),
@@ -331,7 +245,6 @@ export const cutLadderRestart = async (opts: {
       return {
         baseAsset: { step, minAmount: opts.minAmount },
         quoteAsset: { minAmount: 0 },
-        priceAssetPrecision: opts.realLevels?.pricePrecision ?? 2,
       }
     }
     async getAggregatedSettings() {
@@ -364,8 +277,6 @@ export const cutLadderRestart = async (opts: {
     bot,
     ladder,
     entry,
-    exit,
-    dealId: DEAL_ID,
     loaded: opts.minigrids.map((m) => ladder(m.id)),
     /** The restart's reconcile; returns the exits on the book after it. */
     async reconcile() {
