@@ -68,6 +68,16 @@ const fmt = (n: number) => {
 const orderName = (level: number) =>
   level === 0 ? 'Base Order' : `DCA Order ${level}`
 
+/**
+ * How a below-minimum refusal ends (spec 537): whether the bot tries the pair
+ * again by itself. The minimum is worth less when the price falls, so a
+ * re-check can find the same size large enough.
+ */
+export const belowMinimumOutcome = (rechecks = false): string =>
+  rechecks
+    ? 'The bot keeps checking about once a minute and will start a deal on this pair when the price makes the size large enough'
+    : 'No deal will start on this pair'
+
 /** How many orders the message lists before summarising the rest. */
 const LISTED = 3
 
@@ -84,6 +94,8 @@ export const minOrderRefusalMessage = (input: {
   minBase: number
   minQuote: number
   violations: MinOrderViolation[]
+  /** the bot re-checks this pair by itself (spec 537) */
+  rechecks?: boolean
 }): string => {
   const { pair, baseAsset, quoteAsset, minBase, minQuote, violations } = input
   const listed = violations
@@ -105,5 +117,5 @@ export const minOrderRefusalMessage = (input: {
     .join(' and ')
   return `Deal not opened on ${pair}: order size is below the exchange minimum${
     minimum ? ` (${minimum} per order)` : ''
-  }. ${listed.join('; ')}. Remove ${pair} from the bot, increase the Base/DCA Order size, or turn on "Allow increasing orders to exchange minimum" in the bot settings. No deal will start on this pair`
+  }. ${listed.join('; ')}. Remove ${pair} from the bot, increase the Base/DCA Order size, or turn on "Allow increasing orders to exchange minimum" in the bot settings. ${belowMinimumOutcome(input.rechecks)}`
 }

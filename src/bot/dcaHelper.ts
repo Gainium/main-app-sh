@@ -1371,6 +1371,12 @@ export const NEW_DEAL_BALANCE_RETRY_MS = [
 ]
 
 /**
+ * Spec 537. How long an ASAP bot waits before it tries a pair again after its
+ * size was refused as below the exchange minimum.
+ */
+export const BELOW_MINIMUM_RECHECK_MS = 60_000
+
+/**
  * Spec `037` §4.3 (#731). The `035` deviation test, extracted so the single
  * close order and both close-price LADDERS are judged by one rule instead of
  * three copies of it. Deliberately one-sided: a close priced away from the
@@ -26723,6 +26729,58 @@ function createDCABotHelper<
       )
     }
 
+    /**
+     * Spec 537. Whether a start refused below the exchange minimum is tried
+     * again by the bot. Only an ASAP bot has no signal of its own that would. A
+     * click is answered on the spot, but one that interrupted a pending
+     * re-check (`pending`) puts it back.
+     */
+    rechecksBelowMinimum(
+      settings: { type?: DCATypeEnum; startCondition?: StartConditionEnum },
+      trigger: NewDealTrigger,
+      pending: boolean,
+    ): boolean {
+      return (
+        settings.startCondition === StartConditionEnum.asap &&
+        settings.type !== DCATypeEnum.terminal &&
+        (trigger !== 'manual' || pending)
+      )
+    }
+
+    /**
+     * Spec 537. Try the pair again in {@link BELOW_MINIMUM_RECHECK_MS}, through
+     * the ordinary {@link openNewDeal} and all its gates. The minimum is worth
+     * less when the price falls, so the refusal can clear with no edit; there is
+     * no limit on the attempts, unlike the balance back-off above. A stop, a
+     * reload and the next attempt all clear the pair's timer.
+     */
+    recheckBelowMinimum(symbol: string) {
+      const stopped = () =>
+        !this.data ||
+        this.data.status === BotStatusEnum.closed ||
+        (this.stopsInFlight ?? 0) > 0
+      if (stopped()) {
+        return
+      }
+      const prev = this.openNewDealTimer.get(symbol)
+      if (prev) {
+        clearTimeout(prev)
+      }
+      this.openNewDealTimer.set(
+        symbol,
+        setTimeout(() => {
+          this.openNewDealTimer.delete(symbol)
+          if (
+            stopped() ||
+            this.data?.settings.startCondition !== StartConditionEnum.asap
+          ) {
+            return
+          }
+          void this.openNewDeal(this.botId, symbol)
+        }, BELOW_MINIMUM_RECHECK_MS),
+      )
+    }
+
     private async checkRiskRewardCondition(
       pair: string,
       price: number,
@@ -27308,8 +27366,9 @@ function createDCABotHelper<
       /**
        * `quiet`: only answer (no log, no report, no latch change) and size
        * the DCA orders with `sizes` too — the check of a scaled deal.
+       * `rechecks`: the caller tries again by itself; the report says so.
        */
-      opts: { quiet?: boolean } = {},
+      opts: { quiet?: boolean; rechecks?: boolean } = {},
     ): Promise<boolean> {
       const settings = await this.getAggregatedSettings()
       if (
@@ -27363,9 +27422,9 @@ function createDCABotHelper<
       this.handleLog(
         `Deal refused on ${symbol}: ${violations.length} order(s) below exchange minimum`,
       )
-      // Once per (pair, condition), not once per cycle — order sizes are
-      // settings, so nothing but an edit clears this. See the balance refusal
-      // below and spec 008.
+      // Once per (pair, condition), not once per attempt: an edit or a price
+      // move clears this, and an ASAP bot re-checks every minute until one
+      // does (spec 537). See the balance refusal below and spec 008.
       if (this.standingConditionLatch.shouldReport(key, +new Date())) {
         await this.reportOrderBelowExchangeMin(
           symbol,
@@ -27376,6 +27435,7 @@ function createDCABotHelper<
             minBase: ed.baseAsset.minAmount,
             minQuote: this.coinm ? 0 : ed.quoteAsset.minAmount,
             violations,
+            rechecks: opts.rechecks,
           }),
         )
       }
@@ -28716,8 +28776,20 @@ function createDCABotHelper<
         }
       }
       // §3.2.6: `allowRaiseToExchangeMin`, as for a base order.
-      if (await this.refuseDealBelowExchangeMin(symbol, 0, undefined)) {
+      const rechecks = this.rechecksBelowMinimum(
+        settings,
+        resolveNewDealTrigger(skip, dynamic, settings.startCondition, trigger),
+        this.openNewDealTimer.has(symbol),
+      )
+      if (
+        await this.refuseDealBelowExchangeMin(symbol, 0, undefined, {
+          rechecks,
+        })
+      ) {
         release()
+        if (rechecks) {
+          this.recheckBelowMinimum(symbol)
+        }
         return refuse('entry below the exchange minimum')
       }
       // §3.2.7: approval hooks see an entry, not a new deal.
@@ -29161,9 +29233,26 @@ function createDCABotHelper<
               }
               sizes = reduced
             }
-            if (await this.refuseDealBelowExchangeMin(symbol, fixSize, sizes)) {
+            const rechecks = this.rechecksBelowMinimum(
+              settings,
+              resolveNewDealTrigger(
+                skip,
+                dynamic,
+                settings.startCondition,
+                trigger,
+              ),
+              !!t,
+            )
+            if (
+              await this.refuseDealBelowExchangeMin(symbol, fixSize, sizes, {
+                rechecks,
+              })
+            ) {
               this.newDealMarginClaims.release(marginClaim)
               this.resetPending(this.botId, symbol)
+              if (rechecks) {
+                this.recheckBelowMinimum(symbol)
+              }
               this.endMethod(_id)
               if (cbIfNotOpened) {
                 cbIfNotOpened()

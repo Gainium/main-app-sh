@@ -17,6 +17,7 @@ process.env.NODE_ENV = 'testing'
  */
 import { describe, it, afterEach, before, after } from 'mocha'
 import { expect } from 'chai'
+import { useFakeTimers } from 'sinon'
 import createDCABotHelper from '../dcaHelper'
 import MainBot from '../main'
 import Bot from '../index'
@@ -578,6 +579,26 @@ describe('spec 139 §3.2 — the gates of an entry', () => {
     bot.getOpenDeals = () => [fullDeal(POSITION)]
     await bot.openNewDeal(BOT_ID, SYMBOL)
     expect(calls.addDealFunds).to.have.length(0)
+  })
+
+  it('spec 537 §1.1.1 an ASAP entry below the exchange minimum is tried again', async () => {
+    const clock = useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const bot = helper()
+      const calls = entryGates(bot)
+      let below = true
+      bot.refuseDealBelowExchangeMin = async () => below
+      bot.getOpenDeals = () => [fullDeal(POSITION)]
+      await bot.openNewDeal(BOT_ID, SYMBOL)
+      expect(calls.addDealFunds).to.have.length(0)
+      below = false
+      await clock.tickAsync(60_000)
+      expect(calls.addDealFunds).to.have.length(1)
+      await clock.tickAsync(600_000)
+      expect(calls.addDealFunds).to.have.length(1)
+    } finally {
+      clock.restore()
+    }
   })
 
   it('§3.2.7 approval hooks see an entry into the position', async () => {

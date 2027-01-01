@@ -83,8 +83,9 @@ export const notEnoughBalanceNewDeal = 'notEnoughBalanceNewDeal'
  * 087).
  *
  * Standing by nature, and for a reason only the user can act on: the level count
- * and the base order size are settings, and the venue's minimums do not move, so
- * nothing but an edit (or a large enough price fall) clears it. Keyed by PAIR
+ * and the base order size are settings. A price fall also clears it, because the
+ * minimum quantity is then worth less; an ASAP bot re-checks for that (spec
+ * 537). Keyed by PAIR
  * like {@link notEnoughBalanceNewDeal}: the budget a level count needs is
  * `≈ levels × max(minQty × price, minNotional)`, which is per-pair, so one pair
  * of a combo bot can be unfundable while the rest trade.
@@ -103,8 +104,9 @@ export const refusedBaseEntry = 'refusedBaseEntry'
  * order or a DCA order past what the user configured, on a bot set to
  * refuse such orders (the default; `allowRaiseToExchangeMin` off).
  *
- * Standing by nature: order sizes are settings and venue minimums rarely move,
- * so nothing but an edit (or a large enough price move) clears it. Keyed by
+ * Standing by nature: order sizes are settings and venue minimums rarely move.
+ * An edit clears it, and so does a price move, which changes what the minimum
+ * is worth; an ASAP bot re-checks for that (spec 537). Keyed by
  * PAIR like {@link notEnoughBalanceNewDeal}: the minimum is per pair, so one
  * pair of a multi-pair bot can be refused while the rest trade.
  */

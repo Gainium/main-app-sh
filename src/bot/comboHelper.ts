@@ -32,6 +32,7 @@ import {
   type TpHoldLimits,
 } from './combo/tpHold'
 import type { FullDeal } from './dcaHelper'
+import { resolveNewDealTrigger } from './newDealApproval'
 import type { NewDealTrigger } from './newDealApproval'
 import {
   applySignalDealOverrides,
@@ -122,6 +123,7 @@ import {
 import { gridBudgetVerdict, gridBudgetRefusalMessage } from './gridBudgetGuard'
 import { capLadderPlacements } from './ladderPlacementCap'
 import { isOutOfLevelBudget, levelBudgetFactor } from './combo/ladderLevelBudget'
+import { belowMinimumOutcome } from './minOrderFloor'
 import type { MinOrderFloor, MinOrderViolation } from './minOrderFloor'
 import { v4 } from 'uuid'
 import { bookReduceFundsFill } from './dca/reduceFundsFill'
@@ -9565,6 +9567,8 @@ function createComboBotHelper<
     async refuseDealBelowMinimumBudget(
       symbol: string,
       trigger?: NewDealTrigger,
+      /** the caller tries again by itself; the report says so (spec 537) */
+      rechecks = false,
     ): Promise<boolean> {
       const key = standingConditionKey(baseGridBelowMinimumBudget, symbol)
       if (!this.futures) {
@@ -9590,10 +9594,10 @@ function createComboBotHelper<
       }
       const settings = await this.getAggregatedSettings()
       const ed = await this.getExchangeInfo(symbol)
-      // Once per (pair, condition), not once per cycle — the level count and
-      // the base order size are settings, so nothing but an edit clears this.
-      // See `openNewDeal`'s balance refusal and spec 008. A click is always
-      // answered (spec 144).
+      // Once per (pair, condition), not once per attempt: an edit or a price
+      // fall clears this, and an ASAP bot re-checks every minute until one does
+      // (spec 537). See `openNewDeal`'s balance refusal and spec 008. A click
+      // is always answered (spec 144).
       if (
         trigger === 'manual' ||
         this.standingConditionLatch.shouldReport(key, +new Date())
@@ -9610,8 +9614,7 @@ function createComboBotHelper<
             pair: symbol,
             // Not the grid bots' "Bot will stop": this refuses one pair and
             // leaves the bot running.
-            advice:
-              'Increase the base order size or reduce the number of base grid levels. No deal will start on this pair',
+            advice: `Increase the base order size or reduce the number of base grid levels. ${belowMinimumOutcome(rechecks)}`,
           }),
           'openNewDeal',
           '',
@@ -10698,8 +10701,23 @@ function createComboBotHelper<
           // Spec 087. Before the balance check, because this is a settings
           // fault whatever the account holds — and a shortfall computed from an
           // over-committed base order would name the wrong cause.
-          if (await this.refuseDealBelowMinimumBudget(symbol, trigger)) {
+          const rechecks = this.rechecksBelowMinimum(
+            settings,
+            resolveNewDealTrigger(
+              skip,
+              dynamic,
+              settings.startCondition,
+              trigger,
+            ),
+            !!t,
+          )
+          if (
+            await this.refuseDealBelowMinimumBudget(symbol, trigger, rechecks)
+          ) {
             this.resetPending(this.botId, symbol)
+            if (rechecks) {
+              this.recheckBelowMinimum(symbol)
+            }
             this.endMethod(_id)
             if (cbIfNotOpened) {
               cbIfNotOpened()
@@ -10819,8 +10837,15 @@ function createComboBotHelper<
             }
             // A Base or DCA order the exchange minimum would raise past its
             // configured size: as on the DCA path, before the approval hook.
-            if (await this.refuseDealBelowExchangeMin(symbol, 0, sizes)) {
+            if (
+              await this.refuseDealBelowExchangeMin(symbol, 0, sizes, {
+                rechecks,
+              })
+            ) {
               this.resetPending(this.botId, symbol)
+              if (rechecks) {
+                this.recheckBelowMinimum(symbol)
+              }
               this.endMethod(_id)
               if (cbIfNotOpened) {
                 cbIfNotOpened()
