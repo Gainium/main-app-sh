@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.162.8] - 2027-01-01
+
+### Fixed
+
+- Futures grid: A neutral grid restarted before its first fill keeps the orders it was started with, instead of splitting them around the last fill of an earlier run
+- Grid: A level that fills while a settings change reloads the bot is booked once, right after the reload, and its next level is placed
+
 ## [1.162.7] - 2027-01-01
 
 ### Fixed
