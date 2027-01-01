@@ -470,6 +470,65 @@ export function feeAfterAnswerFills(
 }
 
 /**
+ * The venues whose stream states a commission PER TRADE, which
+ * `accrueStreamFee` adds up. Every other venue streams the order's running
+ * total, which `streamFeeFields` assigns.
+ */
+const PER_TRADE_STREAM_VENUES = new Set<string>([
+  ExchangeEnum.binance,
+  ExchangeEnum.binanceUS,
+  ExchangeEnum.binanceUsdm,
+  ExchangeEnum.binanceCoinm,
+  ExchangeEnum.aster,
+  ExchangeEnum.asterUsdm,
+])
+
+/**
+ * The fee fields an order takes from the order lookup that found it FILLED
+ * (spec 640), or `null` to leave the row's fee as it is.
+ *
+ * The answer's fee is the venue's total for the whole order, so it replaces
+ * a partial total the stream had counted so far. It does not replace:
+ * - anything, when it states no fee;
+ * - a real held fee, when it states zero;
+ * - on a per-trade venue, a held fee that already counts a trade the answer
+ *   does not list, or any fee when its fills cannot be lined up with the
+ *   stream: reports still to come would add their trades a second time.
+ *
+ * A held zero is not a fee here. The row is not FILLED yet, and the zero an
+ * OKX order carries from its placement only says nothing had filled.
+ */
+export function feeAfterFilledLookup(
+  exchange: string | undefined,
+  held: Partial<Order>,
+  answer: Partial<CommonOrder>,
+): Partial<AnswerFeeFields> | null {
+  if (!hasObservedFee(answer, exchange)) {
+    return null
+  }
+  // '' names no venue, so a zero never counts as observed.
+  const heldIsReal = hasObservedFee(held, '')
+  if (heldIsReal && !hasObservedFee(answer, '')) {
+    return null
+  }
+  const fee = {
+    feePaid: answer.feePaid,
+    feeAsset: answer.feeAsset,
+    feeSide: answer.feeSide,
+    feeBreakdown: answer.feeBreakdown ?? [],
+    feePaidUsd: answer.feePaidUsd,
+  }
+  if (!exchange || !PER_TRADE_STREAM_VENUES.has(exchange)) {
+    return fee
+  }
+  const mark = fillsTradeIdMark(answer.fills)
+  if (mark === null || (heldIsReal && Number(held.feeTradeId) > mark)) {
+    return null
+  }
+  return { ...fee, feeTradeId: mark }
+}
+
+/**
  * The order-level fee fields every venue but Binance reports as running
  * totals on the live stream (`websocket-connector-sh` spec 003 §2.1) —
  * `feePaid`/`feeAsset`/`feeBreakdown`/`feePaidUsd`, plus `feeSide`, which

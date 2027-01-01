@@ -62,6 +62,7 @@ import {
 import {
   accrueStreamFee,
   feeAfterAnswerFills,
+  feeAfterFilledLookup,
   hasObservedFee,
   lateFillFeeFields,
   observedFeeOf,
@@ -9976,6 +9977,18 @@ class MainBot<T extends IMainBot> {
               }
             } else {
               find.executedQty = await this.convertOrderExecutedQty(find)
+            }
+            // This answer may be the only report of the fill, so its fee is
+            // saved with it. Spec 640.
+            if (request.data.status === 'FILLED') {
+              const fee = feeAfterFilledLookup(
+                this.data?.exchange,
+                find,
+                request.data,
+              )
+              if (fee) {
+                Object.assign(find, fee)
+              }
             }
             this.ordersDb
               .updateData({ clientOrderId: origId }, find)
