@@ -138,6 +138,7 @@ import {
 } from './priceBandReprice'
 import { isSettlementOrderId } from './dca/contractSettlement'
 import { isMarketBeyondLadder } from './dca/gridBreakpoints'
+import { runningRemainderReason } from './dca/overCloseCap'
 import { keepRebuildBooking } from './dca/rebuildCancel'
 import {
   MARKET_CLOSED_SPELL_GAP_MS,
@@ -1604,6 +1605,13 @@ class MainBot<T extends IMainBot> {
    * order's end state. Spec `384`.
    */
   remainderSweepsRunning: Set<string> = new Set()
+  /** What each running sweep will return, by the swept order's id. Spec `541`. */
+  protected remainderSweepResults?: Map<string, Promise<Order>>
+  /**
+   * Closing orders refused only because a remainder sweep was running: the
+   * refusal reason, and the sweeps it waits for. Spec `541`.
+   */
+  protected runningRemainderRefusals?: Map<string, Promise<Order>[]>
   allowedMethods: Set<AllowedMethods> = new Set()
   redisDb: RedisWrapper | null = null
   redisSubGlobal: RedisWrapper | null = null
@@ -6126,6 +6134,12 @@ class MainBot<T extends IMainBot> {
     // the bot in error or write an error row.
     if (isHeldOutOfBandReason(errorString)) {
       this.handleDebug(`Not reported, order held for the price: ${errorString}`)
+      return
+    }
+    // The rest of the position is being closed by another order right now.
+    // `reportAfterRunningRemainder` tells the user if it ends short. Spec `541`.
+    if (this.runningRemainderRefusals?.has(errorString)) {
+      this.handleDebug(`Not reported, remainder running: ${errorString}`)
       return
     }
     // @ts-ignore
@@ -10911,9 +10925,12 @@ class MainBot<T extends IMainBot> {
     const sweepId = order.clientOrderId
     ;(this.remainderSweepsRunning ??= new Set()).add(sweepId)
     try {
-      order = await this.buyRemainder(order)
+      const swept = this.buyRemainder(order)
+      ;(this.remainderSweepResults ??= new Map()).set(sweepId, swept)
+      order = await swept
     } finally {
       this.remainderSweepsRunning?.delete(sweepId)
+      this.remainderSweepResults?.delete(sweepId)
     }
     this.orders.set(order.clientOrderId, order)
     return order
@@ -12925,7 +12942,10 @@ class MainBot<T extends IMainBot> {
     // that sends a second close for coins the first one already moved.
     const overClose = await this.closingOrderOverClose(order)
     if (overClose === 'refuse') {
-      const reason = `Closing order refused: this deal's records show nothing left to close. Order ${order.clientOrderId} ${order.symbol} qty ${order.origQty}, price ${order.price}, side ${order.side}`
+      const running = runningRemainderReason(order)
+      const reason = this.runningRemainderRefusals?.has(running)
+        ? running
+        : `Closing order refused: this deal's records show nothing left to close. Order ${order.clientOrderId} ${order.symbol} qty ${order.origQty}, price ${order.price}, side ${order.side}`
       await this.handleOrderErrors(
         reason,
         order,

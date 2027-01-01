@@ -327,7 +327,11 @@ import {
 import { matchAddedFunds } from './dca/addedFunds'
 import { sweepBaseFeesPaid } from './dca/sweepBaseFee'
 import { executedFillQty } from './dca/executedFill'
-import { overCloseCap, type CapRow } from './dca/overCloseCap'
+import {
+  overCloseCap,
+  runningRemainderReason,
+  type CapRow,
+} from './dca/overCloseCap'
 import { findUnbookedEntryFills, ledgerFromFills } from './dca/ledgerReplay'
 import { USD_PEGGED } from './feeAssetPrice'
 import {
@@ -773,6 +777,7 @@ import {
   unsoldRemainderMessage,
   canceledRemainderMessage,
   belowMinimumLateFillMessage,
+  unfilledRemainderMessage,
 } from './dca/closeSweepShortfall'
 import {
   closeFoundLessPositionMessage,
@@ -7542,6 +7547,12 @@ function createDCABotHelper<
                     unsold: unsoldBase,
                   }),
             )
+          } else if (sweep && typeof sweep.result === 'string') {
+            void this.reportAfterRunningRemainder(
+              sweep.result,
+              findDeal.deal,
+              sweep.qty,
+            )
           }
           if (missingPosition) {
             await this.reportCloseShortfall(
@@ -9117,6 +9128,112 @@ function createDCABotHelper<
       } catch (e) {
         this.handleWarn(
           `reportCloseShortfall failed for deal ${deal._id}: ${
+            (e as Error)?.message ?? e
+          }`,
+        )
+      }
+    }
+
+    /**
+     * Spec `541`. The deal's last sweep of `qty` was refused only because a
+     * remainder order was already closing the same coins, and that refusal was
+     * not reported. Wait for the remainder to end and, if it left part of the
+     * position, tell the user how much. Any other refusal is not in the map
+     * and returns at once. Only reports; the deal is not touched.
+     */
+    protected async reportAfterRunningRemainder(
+      reason: string,
+      deal: ExcludeDoc<Deal>,
+      qty: number,
+    ) {
+      const sweeps = this.runningRemainderRefusals?.get(reason)
+      if (!sweeps) {
+        return
+      }
+      try {
+        const dealId = `${deal._id}`
+        const { symbol, baseAsset, quoteAsset } = deal.symbol
+        const ended = await Promise.allSettled(sweeps)
+        let left = Math.min(
+          qty,
+          ended.reduce(
+            (sum, s) =>
+              sum +
+              (s.status === 'fulfilled'
+                ? +s.value.origQty - +s.value.executedQty
+                : Infinity),
+            0,
+          ),
+        )
+        const ed = await this.getExchangeInfo(symbol)
+        const price = (await this.getLatestPrice(symbol)) || deal.avgPrice
+        // Below the pair's minimums nothing can be sent for it: dust.
+        const isDust = () =>
+          !(left > 0) ||
+          left < (ed?.baseAsset.minAmount ?? 0) ||
+          left * price < (ed?.quoteAsset.minAmount ?? 0)
+        if (isDust()) {
+          return
+        }
+        // A remainder order the venue accepted but had not filled yet is not
+        // in the swept order. Give it a minute to end and count its fill.
+        const open = new Set<string>()
+        for (let i = 0; i <= 6; i++) {
+          const read = await this.ordersDb.readData(
+            { botId: this.botId, dealId, typeOrder: TypeOrderEnum.br },
+            undefined,
+            {},
+            true,
+          )
+          const rows = (read.data?.result ?? []).filter(
+            (o) => o.typeOrder === TypeOrderEnum.br,
+          )
+          const live = rows.filter((o) =>
+            ['NEW', 'PARTIALLY_FILLED'].includes(o.status),
+          )
+          if (i === 0) {
+            live.forEach((o) => open.add(o.clientOrderId))
+          }
+          if (!live.some((o) => open.has(o.clientOrderId)) || i === 6) {
+            left -= rows
+              .filter((o) => open.has(o.clientOrderId))
+              .reduce((sum, o) => sum + +o.executedQty, 0)
+            break
+          }
+          await this.sleepForClosingFill(10000)
+        }
+        left = this.math.round(left, await this.baseAssetPrecision(symbol), true)
+        if (isDust()) {
+          return
+        }
+        const isShort = deal.strategy === StrategyEnum.short
+        const free =
+          isShort && !this.futures
+            ? +((await this.closeSweepBaseBalance(quoteAsset))?.free ?? NaN)
+            : NaN
+        await this.reportCloseShortfall(
+          deal,
+          Number.isFinite(free)
+            ? unaffordableShortRemainderMessage({
+                dealId,
+                symbol,
+                baseAsset,
+                quoteAsset,
+                unbought: left,
+                need: await this.shortBuyBackValue(left, deal),
+                free,
+              })
+            : unfilledRemainderMessage({
+                dealId,
+                symbol,
+                baseAsset,
+                side: isShort ? 'BUY' : 'SELL',
+                left,
+              }),
+        )
+      } catch (e) {
+        this.handleWarn(
+          `reportAfterRunningRemainder failed for deal ${deal._id}: ${
             (e as Error)?.message ?? e
           }`,
         )
@@ -16447,6 +16564,11 @@ function createDCABotHelper<
                     false,
                   )
                 }
+                void this.reportAfterRunningRemainder(
+                  result,
+                  dealData,
+                  sellQty,
+                )
                 // Spec `225`. The deal is already closed, so unlike `closeDeal`
                 // (spec `157`) there is no deal to keep open: sell the coins
                 // with a LIMIT instead, and book it when it fills.
@@ -18496,14 +18618,17 @@ function createDCABotHelper<
         for (const r of this.getOrdersByStatusAndDealId({ dealId })) {
           rows.set(r.clientOrderId, r as CapRow)
         }
-        const { position, closed, cap, entries, closes } = overCloseCap({
-          rows: [...rows.values()],
-          entrySide,
-          unit,
-          sweeping: this.remainderSweepsRunning ?? new Set(),
-          exclude: order.clientOrderId,
-          guardingRemainder: order.typeOrder === TypeOrderEnum.br,
-        })
+        const capWith = (sweeping: ReadonlySet<string>) =>
+          overCloseCap({
+            rows: [...rows.values()],
+            entrySide,
+            unit,
+            sweeping,
+            exclude: order.clientOrderId,
+            guardingRemainder: order.typeOrder === TypeOrderEnum.br,
+          })
+        const sweeping = new Set(this.remainderSweepsRunning ?? [])
+        const { position, closed, cap, entries, closes } = capWith(sweeping)
         if (position <= 0 || closed <= 0) {
           return
         }
@@ -18529,10 +18654,26 @@ function createDCABotHelper<
             entryOrderIds: entries,
             closeOrderIds: closes,
           })
-        if (cap <= tolerance || !(price > 0)) {
+        const refuse = () => {
           this.handleWarn(`${msg}, refused`)
           record('refuse', 0)
-          return 'refuse'
+          // Spec `541`: allowed in full without the running remainder, so that
+          // is the only cause and the refusal is not an error to report.
+          const settled = capWith(new Set())
+          if (settled.closed <= 0 || size <= settled.cap + tolerance) {
+            ;(this.runningRemainderRefusals ??= new Map()).set(
+              runningRemainderReason(order),
+              closes.flatMap((id: string) =>
+                sweeping.has(id)
+                  ? (this.remainderSweepResults?.get(id) ?? [])
+                  : [],
+              ),
+            )
+          }
+          return 'refuse' as const
+        }
+        if (cap <= tolerance || !(price > 0)) {
+          return refuse()
         }
         const capQty = this.math.round(
           unit === 'base' ? cap : cap / price,
@@ -18540,9 +18681,7 @@ function createDCABotHelper<
           true,
         )
         if (!(capQty > 0)) {
-          this.handleWarn(`${msg}, refused`)
-          record('refuse', 0)
-          return 'refuse'
+          return refuse()
         }
         this.handleWarn(`${msg}, cut to ${capQty}`)
         record('trim', capQty)

@@ -62,6 +62,20 @@ const rowQuote = (o: CapRow, qty: number) => {
   return cum > 0 ? cum : qty * num(o.price)
 }
 
+/**
+ * The refusal of a closing order that only a running remainder sweep leaves no
+ * room for. The rest IS being closed, so it is not reported as an error.
+ * Spec `541`.
+ */
+export const runningRemainderReason = (o: {
+  clientOrderId: string
+  symbol: string
+  origQty: string
+  price: string
+  side: string
+}) =>
+  `Closing order refused: an order for the rest of this deal is already running. Order ${o.clientOrderId} ${o.symbol} qty ${o.origQty}, price ${o.price}, side ${o.side}`
+
 export const overCloseCap = (input: {
   rows: CapRow[]
   /** The side the deal's entries trade on (`BUY` for a long). */

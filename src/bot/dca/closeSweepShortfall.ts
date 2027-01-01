@@ -66,6 +66,24 @@ export const unsoldRemainderMessage = (p: {
   } unsold. The exchange refused the sale of the rest for insufficient balance; those coins are not in this deal's profit as quote and no bot manages them.`
 
 /**
+ * Spec `541`. A deal closed while an order for its remainder was running, and
+ * that order ended without closing all of it. Why it ended is not known here,
+ * so the text names no cause.
+ */
+export const unfilledRemainderMessage = (p: {
+  dealId: string
+  symbol: string
+  baseAsset: string
+  side: 'BUY' | 'SELL'
+  left: number
+}) =>
+  `Deal ${p.dealId} (${p.symbol}) closed with ${fmt(p.left)} ${p.baseAsset} not ${
+    p.side === 'BUY' ? 'bought back' : 'sold'
+  }: no fill is recorded for the order that was closing the rest. By this deal's records they are still ${
+    p.side === 'BUY' ? 'owed on' : 'in'
+  } the account; they are not in this deal's profit, and no bot manages them.`
+
+/**
  * Spec `365` §1.1.5. A remainder sweep the exchange ended unsold twice: the
  * coins stay in the account.
  */
