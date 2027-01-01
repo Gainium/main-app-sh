@@ -1,6 +1,6 @@
 /**
- * Spec 620: the price a spot grid's ladder is built around after its range is
- * edited. Pure: no I/O. The grid helper calls these when it places the ladder
+ * Spec 620: the price a grid's ladder is built around after its range is
+ * edited. Spot grids, and neutral futures grids from their start on. Pure: no I/O. The grid helper calls these when it places the ladder
  * and whenever it rebuilds it.
  */
 import { OrderSideEnum, type GridLiveAnchor } from '../../types'

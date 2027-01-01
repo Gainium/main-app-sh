@@ -468,7 +468,10 @@ export interface BotSettings extends BaseSettings {
   trailingDownLimit?: number | null
 }
 
-/** Spec 620: a spot ladder placed from the live price, not from a fill. */
+/**
+ * Spec 620: a spot or neutral futures ladder placed from the live price, not
+ * from a fill.
+ */
 export type GridLiveAnchor = {
   /** 0: the orders were taken down and no ladder has replaced them yet. */
   price: number

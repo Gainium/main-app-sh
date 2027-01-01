@@ -341,6 +341,10 @@ function createBotHelper<
      * but rebuild nothing.
      */
     private ladderPassedFills: Map<string, boolean> = new Map()
+    /** In-place reloads started so far; the last one owns the queue of fills. */
+    private loadRun = 0
+    /** The reload whose ladder is going out: it releases the queue itself. */
+    private ladderRun?: number
     private feeOrders: Set<string> = new Set()
     private feeProcessed: Set<string> = new Set()
     /**
@@ -1061,6 +1065,7 @@ function createBotHelper<
      */
     async swapAssets(): Promise<void> {
       const _id = this.startMethod('swapAssets')
+      const run = this.loadRun ?? 0
       if (this.swapAssetsStarted) {
         this.handleLog('Swap assets already in progress')
         this.endMethod(_id)
@@ -1265,7 +1270,9 @@ function createBotHelper<
               this.swapAssetData.orderId = result.orderId
             }
             await sleep(5000)
-            this.loadingComplete = true
+            if (run === (this.loadRun ?? 0)) {
+              this.loadingComplete = true
+            }
             if (result && result.status === 'FILLED') {
               this.processFilledSwap(result)
             }
@@ -1315,23 +1322,34 @@ function createBotHelper<
           if (!this.lastFilled && this.restart) {
             this.handleDebug(`Not found last filled order`)
           }
+          const placed = (e?: unknown) => {
+            if (e) {
+              this.handleWarn(
+                `Cannot place the grid: ${(e as Error)?.message ?? e}`,
+              )
+            }
+            return this.finishLoading(run)
+          }
           if (this.serviceRestart) {
+            this.ladderRun = run
             this.checkOrders(this.lastFilled && +this.lastFilled.price).then(
-              async () => {
-                this.loadingComplete = true
-                await this.runAfterLoading()
-              },
+              () => placed(),
+              placed,
             )
           } else {
             // Not a service restart — the user started or restarted this bot,
             // which is the manual escape hatch from order quarantine.
             await this.clearAllOrderQuarantine('bot started by user')
             const anchor = await this.userStartAnchor()
+            if (this.restartProcess && !this.restart) {
+              // The edit asked for a new start order: the ladder goes around
+              // the live price, not around a fill of the old one.
+              this.passQueuedFills()
+            }
+            this.ladderRun = run
             this.limitOrders(this.botId, anchor.side, anchor.price).then(
-              async () => {
-                this.loadingComplete = true
-                await this.runAfterLoading()
-              },
+              () => placed(),
+              placed,
             )
           }
         }
@@ -4065,9 +4083,99 @@ function createBotHelper<
      * If bot status not range - if working shift not started - run new working shift, save changes to db, send update vie {@link BotHelper#ioUpdate}  <br />
      */
     async start(restart = false): Promise<void> {
+      if (!restart && !this.restartProcess) {
+        return await this.runStart(restart)
+      }
+      // The earlier load left the bot marked as loaded, while the levels a fill
+      // is booked against are gone until this one has generated them again.
+      const run = (this.loadRun ?? 0) + 1
+      this.loadRun = run
+      this.loadingComplete = false
+      this.runAfterLoadingQueue ??= []
+      if (!this.runAfterLoadingQueue.length) {
+        this.filledWhileLoading = new Map()
+      }
+      try {
+        await this.runStart(restart)
+      } finally {
+        // Without a ladder on its way out nothing else releases the queue.
+        const released =
+          this.loadingComplete && !this.runAfterLoadingQueue.length
+        if (this.ladderRun !== run && !released) {
+          this.passQueuedFills()
+          await this.finishLoading(run)
+        }
+      }
+    }
+    /** The load `run` is over: book what filled meanwhile, in order. */
+    private async finishLoading(run: number): Promise<void> {
+      // A newer reload has taken the queue over and releases it when it ends.
+      if (run !== (this.loadRun ?? 0)) {
+        return
+      }
+      this.loadingComplete = true
+      await this.runAfterLoading()
+    }
+    override async runAfterLoading(): Promise<void> {
+      await this.drainLoadingQueue()
+      if (this.loadingComplete) {
+        await super.runAfterLoading()
+      }
+    }
+    /**
+     * Each entry leaves the queue before it runs, so a reload that starts
+     * meanwhile carries over the ones not run yet, and only those.
+     */
+    private async drainLoadingQueue(): Promise<void> {
+      while (this.loadingComplete && this.runAfterLoadingQueue.length) {
+        const next = this.runAfterLoadingQueue.shift()
+        try {
+          await next?.()
+        } catch (e) {
+          this.handleWarn(
+            `Cannot process a fill queued while loading: ${(e as Error)?.message ?? e}`,
+          )
+        }
+      }
+    }
+    /** The queued fills belong to a ladder that is gone: only book them. */
+    private passQueuedFills() {
+      this.ladderPassedFills ??= new Map()
+      for (const o of this.filledWhileLoading?.values() ?? []) {
+        if (
+          o.typeOrder === TypeOrderEnum.regular &&
+          !this.ladderPassedFills.has(o.clientOrderId)
+        ) {
+          this.ladderPassedFills.set(o.clientOrderId, false)
+        }
+      }
+    }
+    /**
+     * A reload that is about to close the bot books what filled meanwhile
+     * first: `stop()` drops the queue, and a fill is booked against the levels.
+     */
+    private async bookQueuedFillsBeforeClose(): Promise<void> {
+      this.blockLimit = true
+      if (!this.initialGrid) {
+        try {
+          await this.generateGrids()
+        } catch (e) {
+          this.handleWarn(
+            `Cannot generate the grid of a failed reload: ${(e as Error)?.message ?? e}`,
+          )
+        }
+      }
+      this.passQueuedFills()
+      this.loadingComplete = true
+      await this.drainLoadingQueue()
+    }
+    private async runStart(restart: boolean): Promise<void> {
       const _id = this.startMethod('start')
       this.finishLoad = false
+      const queued =
+        restart || this.restartProcess ? this.runAfterLoadingQueue : []
       this.clearClassProperties(undefined, true)
+      this.runAfterLoadingQueue = queued
       const ctx: StartContext = {
         restart: restart || this.restartProcess,
         skipAvailable: false,
@@ -4116,6 +4224,9 @@ function createBotHelper<
       const stopBeforeSweep = async () => {
         if (ctx.restart || this.restart) {
           await this.loadRestingOrdersForClose()
+          if (ctx.restart) {
+            await this.bookQueuedFillsBeforeClose()
+          }
           return await this.stop(true)
         }
         return await this.stop()
@@ -4129,6 +4240,7 @@ function createBotHelper<
         }
         try {
           await this.loadRestingOrdersForClose()
+          await this.bookQueuedFillsBeforeClose()
           await this.stop(true)
         } catch (e) {
           this.handleWarn(
@@ -4308,6 +4420,9 @@ function createBotHelper<
           )
           this.ignoreErrors = true
           this.serviceRestart = false
+          if (ctx.restart) {
+            await this.bookQueuedFillsBeforeClose()
+          }
           await this.stop(true)
           if (this.data) {
             this.data.status = BotStatusEnum.closed
@@ -4499,13 +4614,26 @@ function createBotHelper<
     }
 
     /**
+     * A long or short futures ladder is reduce-only on one side, so its split
+     * has to keep matching the position: it stays on the last fill. Any other
+     * ladder keeps the price it was placed from until a newer fill.
+     */
+    private ladderFollowsPrice() {
+      return (
+        !!this.data &&
+        (!this.data.settings.futures ||
+          this.futuresStrategy === FuturesStrategyEnum.neutral)
+      )
+    }
+
+    /**
      * What placed the current ladder, while no fill is newer: the last trailing
      * move, or the live price it was placed from (spec 620).
      */
     private ladderAnchorSinceFill() {
       const d = this.data
       const live =
-        d && !d.settings.futures
+        d && this.ladderFollowsPrice()
           ? gridLiveAnchorPoint(
               d.gridLiveAnchor,
               d.settings,
@@ -4528,7 +4656,7 @@ function createBotHelper<
      * it places any. Until a ladder stands, the last fill anchors nothing.
      */
     private async noteLadderUnplaced() {
-      if (!this.data || this.data.settings.futures) {
+      if (!this.ladderFollowsPrice()) {
         return
       }
       await this.saveLivePriceAnchor(0)
@@ -4536,7 +4664,7 @@ function createBotHelper<
 
     private ladderUnplaced() {
       return (
-        !this.data?.settings.futures &&
+        this.ladderFollowsPrice() &&
         gridLadderUnplaced(this.data?.gridLiveAnchor, this.lastLadderEventAt())
       )
     }
@@ -4570,10 +4698,16 @@ function createBotHelper<
           return placed
         }
       }
-      // A directional futures ladder is reduce-only on one side, so its split
-      // has to keep matching the position: it stays on the last fill.
-      const live = futures ? 0 : await this.getLatestPrice(pair)
-      if (keepsLadder && this.lastFilled) {
+      const live = this.ladderFollowsPrice()
+        ? await this.getLatestPrice(pair)
+        : 0
+      // The ladder was placed after the last fill, on a range it no longer has:
+      // that fill is from an earlier run and says nothing about this one.
+      const fillOfEarlierRun =
+        !!futures &&
+        this.ladderFollowsPrice() &&
+        (d.gridLiveAnchor?.at ?? 0) > this.lastLadderEventAt()
+      if (keepsLadder && this.lastFilled && !fillOfEarlierRun) {
         const price = parseFloat(this.lastFilled.price)
         const side =
           this.lastFilled.side === 'BUY'
