@@ -686,6 +686,7 @@ export class Venue {
             : this.resting.length,
         ),
       latestPrice: () => this.good(this.price),
+      latestPriceFresh: () => this.good(this.price),
       getAllPrices: () =>
         this.good([{ pair: this.o.symbol, price: this.price }]),
       getAllPricesFresh: () =>

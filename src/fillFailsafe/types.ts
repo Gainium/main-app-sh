@@ -76,6 +76,11 @@ export interface OrderDebounce {
    */
   touchedAt?: number | null
   /**
+   * The order already had the one re-check a trade at exactly its price earns
+   * (core spec 444 §1.6). Never cleared while the order rests.
+   */
+  exactTouchUsed?: boolean
+  /**
    * How many times this order has confirmed divergent without resolving.
    * Drives the exponential sweep backoff (5m → 15m → 45m → … cap dormantMs):
    * a divergence a sweep cannot fix (dead account, zombie row) must not
@@ -90,8 +95,8 @@ export interface FilterState {
   debounce: Map<string, OrderDebounce>
   /**
    * Per-(symbol,exchange) O(1) rejection thresholds. `minSell` = lowest resting
-   * SELL price; a tick <= minSell can cross nothing on the sell side. `maxBuy` =
-   * highest resting BUY price; a tick >= maxBuy can cross nothing on the buy side.
+   * SELL price; a tick < minSell can reach nothing on the sell side. `maxBuy` =
+   * highest resting BUY price; a tick > maxBuy can reach nothing on the buy side.
    */
   thresholds: Map<string, { minSell: number; maxBuy: number }>
 }
@@ -117,6 +122,11 @@ export interface FailsafeConfig {
    * candidate, is confirmed once anyway (core spec 444). 0 = off.
    */
   touchRecheckMs: number
+  /**
+   * Venues where a trade at exactly the order price also arms that re-check,
+   * once per order (FF_EXACT_TOUCH_EXCHANGES csv, core spec 444 §1.6).
+   */
+  exactTouchExchanges: Set<string>
   fpCooldownMs: number
   confirmCoalesceMs: number
   confirmBatchThreshold: number
@@ -147,6 +157,13 @@ const num = (v: string | undefined, d: number): number => {
   const n = v === undefined ? NaN : Number(v)
   return Number.isFinite(n) ? n : d
 }
+const csv = (v: string): Set<string> =>
+  new Set(
+    v
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean),
+  )
 const bool = (v: string | undefined, d: boolean): boolean =>
   v === undefined ? d : v === 'true'
 
@@ -163,6 +180,9 @@ export function loadConfig(
     minTicks: num(env.FF_MIN_TICKS, 3),
     candidateTtlMs: num(env.FF_CANDIDATE_TTL_MS, 900_000),
     touchRecheckMs: num(env.FF_TOUCH_RECHECK_MS, 120_000),
+    exactTouchExchanges: csv(
+      env.FF_EXACT_TOUCH_EXCHANGES ?? 'binance,binanceUsdm,binanceCoinm',
+    ),
     fpCooldownMs: num(env.FF_FP_COOLDOWN_MS, 300_000),
     confirmCoalesceMs: num(env.FF_CONFIRM_COALESCE_MS, 30_000),
     confirmBatchThreshold: num(env.FF_CONFIRM_BATCH_THRESHOLD, 2),
@@ -177,12 +197,7 @@ export function loadConfig(
     ackGraceMs: num(env.FF_ACK_GRACE_MS, 60_000),
     deafMisses: num(env.FF_DEAF_MISSES, 2),
     alertCooldownMs: num(env.FF_ALERT_COOLDOWN_MS, 3_600_000),
-    exchangesSkip: new Set(
-      (env.FF_EXCHANGES_SKIP ?? '')
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean),
-    ),
+    exchangesSkip: csv(env.FF_EXCHANGES_SKIP ?? ''),
   }
 }
 

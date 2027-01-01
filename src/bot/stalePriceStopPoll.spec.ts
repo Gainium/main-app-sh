@@ -159,27 +159,27 @@ describe('stop-loss price poll for stale symbols (spec 374 §2.1)', () => {
 describe('closing a deal prices it fresh (spec 374 §2.2)', () => {
   function priced(held: Held, venue: number) {
     const bot: any = Object.create(DcaHelper.prototype)
-    const venueReads: [string, boolean | undefined][] = []
+    const venueReads: [string, number][] = []
     bot.stopPriceStaleMs = 10 * SEC
     bot.priceTimeout = 150 * SEC
     bot.lastStreamData = new Map(Object.entries(held))
     bot.handleDebug = () => undefined
     bot.exchange = {
-      latestPrice: async (symbol: string, cache?: boolean) => {
-        venueReads.push([symbol, cache])
+      latestPriceFresh: async (symbol: string, maxAgeMs: number) => {
+        venueReads.push([symbol, maxAgeMs])
         return { status: StatusEnum.ok, data: venue }
       },
     }
     return { bot, venueReads }
   }
 
-  it('§2.2.1 a held price older than the stale threshold is replaced by an uncached venue read', async () => {
+  it('§2.2.1 a held price older than the stale threshold is replaced by a venue price inside the threshold', async () => {
     const { bot, venueReads } = priced(
       { BTCUSDT: { price: 42654.81, time: Date.now() - 120 * SEC } },
       44016.51,
     )
     expect(await bot.getFreshPrice('BTCUSDT')).to.equal(44016.51)
-    expect(venueReads).to.deep.equal([['BTCUSDT', false]])
+    expect(venueReads).to.deep.equal([['BTCUSDT', 10 * SEC]])
     // The stream cache is left alone, so stream health still sees the gap.
     expect(bot.lastStreamData.get('BTCUSDT').price).to.equal(42654.81)
   })
@@ -267,5 +267,123 @@ describe('Exchange#getAllPricesFresh (spec 374 §2.3)', () => {
     const res = await ex.getAllPricesFresh(10 * SEC)
     expect(calls).to.have.length(0)
     expect(res.data[0].price).to.equal(44000)
+  })
+})
+
+describe('Exchange#latestPriceFresh (spec 374 §2.4)', () => {
+  let saved: unknown
+  let hash: Map<string, string>
+  beforeEach(() => {
+    hash = new Map()
+    saved = (RedisClient as any).getInstance
+    ;(RedisClient as any).getInstance = async () => ({
+      isReady: true,
+      hGet: async (_k: string, f: string) => hash.get(f),
+      hSet: async (_k: string, f: string, v: string) => {
+        hash.set(f, v)
+        return 1
+      },
+      hDel: async (_k: string, f: string) => {
+        hash.delete(f)
+        return 1
+      },
+      hExpire: async () => [1],
+    })
+  })
+  afterEach(() => {
+    ;(RedisClient as any).getInstance = saved
+  })
+
+  const KEY = `${ExchangeEnum.binance}BTCUSDT`
+  const priceJson = (price: number, end: number) =>
+    JSON.stringify({
+      status: StatusEnum.ok,
+      reason: null,
+      data: price,
+      timeProfile: { exchangeRequestEndTime: end },
+    })
+
+  function exchange(answer: (symbol: string) => unknown) {
+    const calls: string[] = []
+    const ex: any = Object.create((Exchange as any).prototype)
+    ex.exchange = ExchangeEnum.binance
+    ex.getEmptyTimeProfile = () => ({ appAttempts: 0 })
+    ex.saveTimeProfile = () => undefined
+    ex.apiCall = async (call: any) => {
+      calls.push(call.params.symbol)
+      await new Promise((r) => setTimeout(r, 5))
+      return { data: answer(call.params.symbol), timeProfile: {} }
+    }
+    return { ex, calls }
+  }
+  const good = (price: number) => () => JSON.parse(priceJson(price, Date.now()))
+
+  it('§2.4.1 deals asking for one quiet symbol together cost one venue read', async () => {
+    const { ex, calls } = exchange(good(44016.51))
+    const res = await Promise.all(
+      Array.from({ length: 50 }, () => ex.latestPriceFresh('BTCUSDT', 10 * SEC)),
+    )
+    expect(calls).to.deep.equal(['BTCUSDT'])
+    expect(res.every((r: any) => r.data === 44016.51)).to.equal(true)
+  })
+
+  it('§2.4.1 deals asking one after another inside the threshold cost one venue read', async () => {
+    const { ex, calls } = exchange(good(44016.51))
+    for (let i = 0; i < 20; i++) await ex.latestPriceFresh('BTCUSDT', 10 * SEC)
+    expect(calls).to.deep.equal(['BTCUSDT'])
+  })
+
+  it('§2.4.1 different symbols are read separately', async () => {
+    const { ex, calls } = exchange(good(1))
+    await Promise.all([
+      ex.latestPriceFresh('BTCUSDT', 10 * SEC),
+      ex.latestPriceFresh('ETHUSDT', 10 * SEC),
+    ])
+    expect(calls.sort()).to.deep.equal(['BTCUSDT', 'ETHUSDT'])
+  })
+
+  it('§2.4.2 a shared price older than the threshold is never served', async () => {
+    hash.set(KEY, priceJson(42654.81, Date.now() - 11 * SEC))
+    const { ex, calls } = exchange(good(44016.51))
+    const res = await ex.latestPriceFresh('BTCUSDT', 10 * SEC)
+    expect(calls).to.have.length(1)
+    expect(res.data).to.equal(44016.51)
+  })
+
+  it('§2.4.2 a shared price with no time is never served', async () => {
+    hash.set(KEY, JSON.stringify({ status: StatusEnum.ok, data: 1 }))
+    const { ex, calls } = exchange(good(44016.51))
+    const res = await ex.latestPriceFresh('BTCUSDT', 10 * SEC)
+    expect(calls).to.have.length(1)
+    expect(res.data).to.equal(44016.51)
+  })
+
+  it('§2.4.3 a failed read is not shared with later callers', async () => {
+    let ok = false
+    const { ex, calls } = exchange(() =>
+      ok
+        ? JSON.parse(priceJson(44016.51, Date.now()))
+        : { status: StatusEnum.notok, reason: 'Response timeout', data: null },
+    )
+    const bad = await ex.latestPriceFresh('BTCUSDT', 10 * SEC)
+    expect(bad.status).to.equal(StatusEnum.notok)
+    ok = true
+    const res = await ex.latestPriceFresh('BTCUSDT', 10 * SEC)
+    expect(calls).to.have.length(2)
+    expect(res.data).to.equal(44016.51)
+  })
+
+  it('§2.4.4 a retried read asks for the same symbol', async () => {
+    const { ex } = exchange(good(1))
+    const replays: unknown[][] = []
+    ex.handleError = (_cb: unknown, ...args: unknown[]) => {
+      replays.push(args)
+      return async () => ({
+        data: { status: StatusEnum.notok, data: null },
+        timeProfile: {},
+      })
+    }
+    await ex.latestPrice('BTCUSDT', true)
+    expect(replays[0].slice(0, 2)).to.deep.equal(['BTCUSDT', true])
   })
 })

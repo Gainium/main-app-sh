@@ -127,6 +127,36 @@ const fetchAllPricesOnce = (
   return pending
 }
 
+/**
+ * Same single-flight for one symbol's last price (spec 374 §2.4). Every open
+ * deal judges its own close, so an indicator close on a quiet symbol asks for
+ * the same public price once per deal in the same second.
+ */
+const latestPriceInFlight = new Map<
+  string,
+  Promise<{ data: BaseReturn<number>; timeProfile: ExchangeRequestTimeProfile }>
+>()
+
+const fetchLatestPriceOnce = (
+  key: string,
+  fetchPrice: () => Promise<{
+    data: BaseReturn<number>
+    timeProfile: ExchangeRequestTimeProfile
+  }>,
+) => {
+  const existing = latestPriceInFlight.get(key)
+  if (existing) {
+    return existing
+  }
+  const pending = Promise.resolve()
+    .then(fetchPrice)
+    .finally(() => {
+      latestPriceInFlight.delete(key)
+    })
+  latestPriceInFlight.set(key, pending)
+  return pending
+}
+
 /** Balance-read profiles already classified by the limiter (retries reuse them). */
 const balanceLimiterClassified = new WeakSet<ExchangeRequestTimeProfile>()
 
@@ -813,17 +843,19 @@ class Exchange extends AbstractExchange {
     } catch (e) {
       logger.error(`Error in getAllPrices redis cache: ${e}`)
     }
-    const result = await this.apiCall<number>(
-      {
-        endpoint: 'latestPrice',
-        method: 'get',
-        params: {
-          symbol,
-          exchange: this.exchange,
+    const result = await fetchLatestPriceOnce(`${this.exchange}${symbol}`, () =>
+      this.apiCall<number>(
+        {
+          endpoint: 'latestPrice',
+          method: 'get',
+          params: {
+            symbol,
+            exchange: this.exchange,
+          },
         },
-      },
-      timeProfile,
-    ).catch(this.handleError(this.latestPrice, cache, symbol, timeProfile))
+        timeProfile,
+      ),
+    ).catch(this.handleError(this.latestPrice, symbol, cache, timeProfile))
     if (
       result.data.status === StatusEnum.ok &&
       typeof result.data.data !== 'undefined' &&
@@ -1480,6 +1512,36 @@ class Exchange extends AbstractExchange {
       logger.error(`Error in getAllPricesFresh redis cache: ${e}`)
     }
     return this.getAllPrices(true)
+  }
+
+  /**
+   * `latestPrice` for a deal close (spec 374 §2.4). The shared price is served
+   * only inside `maxAgeMs`; an older one is dropped, and the refetch is shared
+   * with every caller that waits on it and stored for the ones that follow.
+   */
+  override async latestPriceFresh(
+    symbol: string,
+    maxAgeMs: number,
+  ): Promise<BaseReturn<number>> {
+    try {
+      const client = await RedisClient.getInstance()
+      if (client.isReady) {
+        const key = `${this.exchange}${symbol}`
+        const price = await client.hGet('latestPrice', key)
+        const endTime = price
+          ? (JSON.parse(price) as BaseReturn<number>)?.timeProfile
+              ?.exchangeRequestEndTime
+          : undefined
+        if (price && (!endTime || +new Date() - endTime > maxAgeMs)) {
+          await client.hDel('latestPrice', key)
+        }
+      }
+    } catch (e) {
+      logger.error(`Error in latestPriceFresh redis cache: ${e}`)
+      // The stored price could not be judged, so it must not be served.
+      return this.latestPrice(symbol, false)
+    }
+    return this.latestPrice(symbol, true)
   }
 
   override async getAllPricesStaleOk(): Promise<

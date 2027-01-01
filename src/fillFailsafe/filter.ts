@@ -14,7 +14,9 @@ import {
  * A resting order is "crossed" when the last trade price strictly trades
  * *through* it (SELL: lastPrice > order.price; BUY: lastPrice < order.price).
  * Strict inequality is mandatory (§3.1): with a zero-spread last-price feed a
- * touch is fully explained by a maker resting at that level.
+ * touch is fully explained by a maker resting at that level. An exact touch
+ * therefore never debounces or graduates; it only arms the one-shot re-check
+ * below, once per order, because such a trade can also have filled the order.
  *
  * Debounce: a crossed order becomes a candidate only after it has stayed crossed
  * for >= FF_DEBOUNCE_MS AND >= FF_MIN_TICKS consecutive crossed ticks. Any
@@ -27,7 +29,8 @@ import {
  * and once the price pulls back nothing would ever look at it again. The first
  * crossed tick of an episode therefore arms `touchedAt`; `dueTouches` turns it
  * into ONE candidate FF_TOUCH_RECHECK_MS later unless the order graduated or a
- * confirm settled it in the meantime.
+ * confirm settled it in the meantime. On the venues in `exactTouchExchanges` a
+ * tick at exactly the order price arms it too, the first time only (§1.6).
  */
 
 const fresh = (): OrderDebounce => ({
@@ -44,11 +47,16 @@ export function isCrossed(order: RestingOrder, tick: Tick): boolean {
     : tick.minPrice < order.price
 }
 
+/** The tick traded at exactly the order price, and no further. */
+function isExactTouch(order: RestingOrder, tick: Tick): boolean {
+  return (order.side === 'SELL' ? tick.maxPrice : tick.minPrice) === order.price
+}
+
 /**
  * Rebuild the per-(symbol,exchange) O(1) rejection thresholds from the current
  * registry. Call on every registry add/remove. `minSell` = lowest resting SELL
- * price; `maxBuy` = highest resting BUY price. A tick can only cross something on
- * a side when it passes the relevant extreme.
+ * price; `maxBuy` = highest resting BUY price. A tick can only cross or touch
+ * something on a side when it reaches the relevant extreme.
  */
 export function buildThresholds(
   orders: RestingOrder[],
@@ -98,8 +106,9 @@ export function candidateFilter(
 ): { candidates: Candidate[] } {
   const candidates: Candidate[] = []
   const th = state.thresholds.get(symKey(tick.symbol, tick.exchange))
-  // O(1) rejection: if the tick can't pass either extreme, nothing crosses.
-  if (th && !(tick.maxPrice > th.minSell) && !(tick.minPrice < th.maxBuy)) {
+  // O(1) rejection: if the tick can't reach either extreme, nothing is crossed
+  // or touched.
+  if (th && !(tick.maxPrice >= th.minSell) && !(tick.minPrice <= th.maxBuy)) {
     return { candidates }
   }
 
@@ -131,6 +140,16 @@ export function candidateFilter(
       d.crossedSince = null
       d.crossedTicks = 0
       d.candidateAt = null
+      // A trade at exactly the order price may have filled it: one re-check per
+      // order, so a price sitting at the level cannot keep asking (§1.6).
+      if (
+        !d.exactTouchUsed &&
+        cfg.exactTouchExchanges.has(order.realExchange) &&
+        isExactTouch(order, tick)
+      ) {
+        d.exactTouchUsed = true
+        if (d.touchedAt == null) d.touchedAt = now
+      }
       continue
     }
 

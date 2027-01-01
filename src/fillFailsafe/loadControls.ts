@@ -90,13 +90,17 @@ export async function checkRateCap(
 }
 
 interface CongestionDoc {
+  /** Busiest server. */
   pressure: number
+  /** Least loaded server: the one the balancer sends the next request to. */
+  minPressure?: number
   updatedAt?: number
 }
 
 /**
  * Congestion breaker (spec §7.2 (2), §4): GET gainium:congestion:<exchange>.
- * pressure >= FF_CB_THRESHOLD => skip. Missing OR stale (updatedAt older than
+ * Usage of the least loaded server >= FF_CB_THRESHOLD => skip (spec 444 §1.7);
+ * a signal without that figure is judged on the busiest server. Missing OR stale (updatedAt older than
  * 60 s) => skip ONLY when FF_CB_REQUIRE_SIGNAL is true (cloud prod); otherwise
  * the other controls govern and we allow.
  */
@@ -117,8 +121,10 @@ export async function checkCongestion(
   const stale =
     typeof doc.updatedAt === 'number' && now - doc.updatedAt > 60_000
   if (stale) return { ok: !cfg.cbRequireSignal }
-  if (typeof doc.pressure !== 'number') return { ok: !cfg.cbRequireSignal }
-  return { ok: doc.pressure < cfg.cbThreshold }
+  const pressure =
+    typeof doc.minPressure === 'number' ? doc.minPressure : doc.pressure
+  if (typeof pressure !== 'number') return { ok: !cfg.cbRequireSignal }
+  return { ok: pressure < cfg.cbThreshold }
 }
 
 /**

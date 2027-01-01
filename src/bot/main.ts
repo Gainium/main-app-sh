@@ -9080,8 +9080,9 @@ class MainBot<T extends IMainBot> {
   /**
    * `getLatestPrice` for a decision that cannot use a price older than
    * `maxAgeMs` — closing a deal. A held stream price inside that age is used
-   * as is; an older one is replaced by an uncached venue read. Does not write
-   * the stream cache, so the stream-health tracker still sees the gap.
+   * as is; an older one is replaced by a venue price inside the same age,
+   * shared by every deal that asks for the symbol. Does not write the stream
+   * cache, so the stream-health tracker still sees the gap.
    */
   async getFreshPrice(
     symbol: string,
@@ -9092,7 +9093,10 @@ class MainBot<T extends IMainBot> {
       return last.price
     }
     if (this.exchange) {
-      const result = await this.exchange.latestPrice(symbol || '', false)
+      const result = await this.exchange.latestPriceFresh(
+        symbol || '',
+        maxAgeMs,
+      )
       if (result.status === StatusEnum.ok && result.data) {
         return result.data
       }

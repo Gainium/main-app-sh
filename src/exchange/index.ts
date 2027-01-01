@@ -597,6 +597,16 @@ abstract class AbsctractExchange implements Exchange {
   ): Promise<BaseReturn<AllPricesResponse[]>> {
     return this.getAllPrices()
   }
+  /**
+   * Latest price of one symbol, no older than `maxAgeMs`. Without a shared
+   * cache it is a plain venue read.
+   */
+  latestPriceFresh(
+    symbol: string,
+    _maxAgeMs: number,
+  ): Promise<BaseReturn<number>> {
+    return this.latestPrice(symbol, false)
+  }
   abstract changeMargin(data: {
     symbol: string
     margin: MarginType
