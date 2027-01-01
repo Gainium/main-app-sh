@@ -203,7 +203,10 @@ export class FundingLock {
   }
 }
 
-/** In-memory {@link FundingLockStore} with expiry — tests only. */
+/**
+ * In-memory {@link FundingLockStore} with expiry: tests, and the cancel slots
+ * (`accountCancelSlots.ts`) while Redis is unavailable. Never for funding.
+ */
 export class MemoryFundingLockStore implements FundingLockStore {
   private keys = new Map<string, { value: string; until: number }>()
   async setNxPx(key: string, value: string, ttlMs: number) {

@@ -646,6 +646,8 @@ import {
   type PairLeverageDecision,
 } from './dca/pairLeverage'
 import { PairLeverageLock } from './pairLeverageLock'
+import { AccountCancelSlots } from './accountCancelSlots'
+import { cancelsDcaTogether } from './dca/stopLossSweep'
 import { leverageLegForSettings } from './hedgeModeGuard'
 import {
   maxPositionEntriesOf,
@@ -14336,6 +14338,16 @@ function createDCABotHelper<
             undefined,
             false,
             true,
+            false,
+            cancelsDcaTogether({
+              botType: this.botType,
+              exchange: this.data?.exchange,
+              sl,
+              trailingTp,
+              closeType,
+              closeTrigger,
+              liquidationPrice,
+            }),
           )
           this.allowToPlaceOrders.delete(dealId)
         }
@@ -39875,6 +39887,11 @@ function createDCABotHelper<
        * must not set it: the sweep would hold them.
        */
       keepRemainderSweeps = false,
+      /**
+       * Spec `539`: cancel the DCA orders together, after all others, a few at
+       * a time per exchange account.
+       */
+      parallelDca = false,
     ): Promise<Order[]> {
       const filled: Order[] = []
       if (this.exchange && this.data && this.orders) {
@@ -39902,6 +39919,33 @@ function createDCABotHelper<
         const toCancel = newOrders.sort((a) =>
           a.typeOrder === TypeOrderEnum.dealTP ? -1 : 1,
         )
+        const cancelOne = async (order: Order) => {
+          const result =
+            resize ||
+            (beforeClose &&
+              this.botType === BotType.dca &&
+              isRebuildCloseOrder(order))
+              ? await this.cancelOrderForRebuild(order, !!beforeClose)
+              : await this.cancelOrderOnExchange(order)
+          if (result?.status === 'FILLED') {
+            filled.push(result)
+            const dcaFill =
+              this.botType === BotType.dca &&
+              result.typeOrder === TypeOrderEnum.dealRegular
+            if (dcaFill && beforeClose) {
+              // Spec `468`: the close that follows is sized with what this
+              // order bought. Not awaited: the close does not wait for it.
+              void this.bookWithoutPlacing(result).catch((e) =>
+                this.handleWarn(
+                  `Deal ${dealId}: booking ${result.clientOrderId}, cancelled for a close, failed: ${(e as Error)?.message ?? e}`,
+                ),
+              )
+            } else if (!dcaFill || !resize) {
+              // A rebuild books its DCA fills itself, before it plans again.
+              this.handleUnknownOrder(result)
+            }
+          }
+        }
         // Spec `082` §3 — one venue call for the whole teardown, which is the
         // loop this is worth the most in: a deal close walks every resting
         // order of the deal, serially, and on Kraken spot each of those costs
@@ -39910,32 +39954,30 @@ function createDCABotHelper<
         // is also reached here and written down locally.
         await this.primeCancelBatch(toCancel)
         try {
+          const isDca = (o: Order) => o.typeOrder === TypeOrderEnum.dealRegular
           for (const order of toCancel) {
-            const result =
-              resize ||
-              (beforeClose &&
-                this.botType === BotType.dca &&
-                isRebuildCloseOrder(order))
-              ? await this.cancelOrderForRebuild(order, !!beforeClose)
-              : await this.cancelOrderOnExchange(order)
-            if (result?.status === 'FILLED') {
-              filled.push(result)
-              const dcaFill =
-                this.botType === BotType.dca &&
-                result.typeOrder === TypeOrderEnum.dealRegular
-              if (dcaFill && beforeClose) {
-                // Spec `468`: the close that follows is sized with what this
-                // order bought. Not awaited: the close does not wait for it.
-                void this.bookWithoutPlacing(result).catch((e) =>
-                  this.handleWarn(
-                    `Deal ${dealId}: booking ${result.clientOrderId}, cancelled for a close, failed: ${(e as Error)?.message ?? e}`,
-                  ),
-                )
-              } else if (!dcaFill || !resize) {
-                // A rebuild books its DCA fills itself, before it plans again.
-                this.handleUnknownOrder(result)
-              }
+            if (!parallelDca || !isDca(order)) {
+              await cancelOne(order)
             }
+          }
+          if (parallelDca) {
+            const slots = AccountCancelSlots.getInstance()
+            const account = this.data.exchangeUUID
+            await Promise.all(
+              toCancel.filter(isDca).map(async (order) => {
+                const release = await slots.acquire(account)
+                try {
+                  await cancelOne(order)
+                } catch (e) {
+                  // The others, and the close, go on without it.
+                  this.handleWarn(
+                    `Deal ${dealId}: cancelling ${order.clientOrderId} for a stop loss failed: ${(e as Error)?.message ?? e}`,
+                  )
+                } finally {
+                  release()
+                }
+              }),
+            )
           }
         } finally {
           this.clearCancelBatch()
