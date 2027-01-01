@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.162.18] - 2027-01-01
+
+### Fixed
+
+- An order whose fill is found by asking the exchange, after its cancel answers that the order no longer exists, now keeps the trading fee the exchange reports
+
 ## [1.162.17] - 2027-01-01
 
 ### Fixed
