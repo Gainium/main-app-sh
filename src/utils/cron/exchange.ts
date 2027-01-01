@@ -19,7 +19,7 @@ import { classifyAssetClass, resolveUnderlying } from '../assetClass'
 import { etfTickerNames } from '../etfRegistry'
 import { normalizePairLeverage } from '../pairLeverage'
 import { normalizeDeliveryTime } from '../../bot/deliveryCutoff'
-import { StoppedPairs } from '../../bot/tradingStopped'
+import { publishesStatus, StoppedPairs } from '../../bot/tradingStopped'
 import { missDue, nextMiss } from './pairMisses'
 import { Kraken } from 'node-kraken-api'
 import { fetchReferenceRates, mergeFiatRates } from '../fiatRates'
@@ -131,15 +131,16 @@ const trackMissingPairs = async (
     missing.filter((p) => p.missing),
     { $inc: { 'missing.syncs': 1 } },
   )
+  const real = realExchangeOf(provider)
+  // Where an end is only inferred, the pair waits like any absent one.
+  const marksEnded = publishesStatus(real)
   const remove: ClearPairsSchema[] = []
   for (const p of missing) {
     if (
       missDue(nextMiss(p.missing, now), now) ||
-      (Date.now() - now < ENDED_CHECK_MS &&
-        (await StoppedPairs.getInstance().has(
-          realExchangeOf(provider),
-          p.pair,
-        )))
+      (marksEnded &&
+        Date.now() - now < ENDED_CHECK_MS &&
+        (await StoppedPairs.getInstance().has(real, p.pair)))
     ) {
       remove.push(p)
     }

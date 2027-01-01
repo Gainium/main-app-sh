@@ -18,6 +18,7 @@ import { createRequire } from 'module'
 import {
   BotStatusEnum,
   BotType,
+  BybitHost,
   ExchangeEnum,
   MessageTypeEnum,
   OKXSource,
@@ -30,6 +31,7 @@ import RedisClient from '../db/redis'
 import { MathHelper } from '../utils/math'
 import { positionLeftOpen } from './utils'
 import { VenuePriceBand } from './outOfBandRetry'
+import { publishesStatus } from './tradingStopped'
 
 type Row = Record<string, any>
 const loadModule = createRequire(__filename)
@@ -58,6 +60,13 @@ let venueStatus: Record<string, string> | null
 let statusCalls: string[]
 /** The connector's list of tradable pairs. It can be short; nothing may trust it. */
 let connectorList: string[]
+/** What each Bybit host answers for a spot pair; a host not named here has it gone. */
+type SpotAnswer = { instruments?: unknown; ticker?: unknown }
+let bybitSpot: Record<string, SpotAnswer>
+const LISTED = { retCode: 0, result: { list: [{ status: 'Trading' }] } }
+const UNLISTED = { retCode: 0, result: { category: 'spot', list: [] } }
+const NO_TICKER = { retCode: 10001, retMsg: 'Not supported symbols' }
+const TICKER = { retCode: 0, result: { list: [{ lastPrice: '1' }] } }
 const symbols = (field = 'status') =>
   Object.entries(venueStatus ?? {}).map(([symbol, status]) => ({
     symbol,
@@ -68,9 +77,19 @@ const fakeGet = async (url: string) => {
   if (!venueStatus) {
     throw new Error('down')
   }
-  const { hostname, searchParams } = new URL(url)
+  const { hostname, pathname, searchParams } = new URL(url)
   if (hostname === 'api.exchange.coinbase.com') {
     return { data: symbols().map((r) => ({ id: r.symbol, status: r.status })) }
+  }
+  if (searchParams.get('category') === 'spot') {
+    const host = bybitSpot[hostname] ?? {}
+    const data = pathname.endsWith('/tickers')
+      ? (host.ticker ?? NO_TICKER)
+      : (host.instruments ?? UNLISTED)
+    if (data === 'down') {
+      throw new Error('down')
+    }
+    return { data }
   }
   if (hostname === 'api.bybit.com') {
     const asked = searchParams.get('symbol')
@@ -252,6 +271,7 @@ describe('a pair the exchange stopped trading (spec 498)', function () {
     }
     VenuePriceBand.resetCache()
     resetAnswers()
+    bybitSpot = {}
     statusCalls = []
     venueStatus = {
       [HALTED]: 'BREAK',
@@ -373,8 +393,7 @@ describe('a pair the exchange stopped trading (spec 498)', function () {
       [ExchangeEnum.coinbase, 'A-USD', 'online', false],
       // delisted on one Coinbase book, traded on the one the bots use
       [ExchangeEnum.coinbase, 'A-USDC', 'delisted', false],
-      // these only stop listing a pair, or are not mapped: never evidence
-      [ExchangeEnum.bybit, 'AUSDT', 'Closed', false],
+      // not mapped: never evidence
       [ExchangeEnum.kucoin, 'A-USDT', 'BREAK', false],
     ]
     for (const [exchange, pair, status, stopped] of cases) {
@@ -384,6 +403,111 @@ describe('a pair the exchange stopped trading (spec 498)', function () {
         expect(await bot.exchangeStoppedTrading(pair)).to.equal(stopped)
       })
     }
+  })
+
+  describe('Bybit spot, which forgets a pair it ends (§1.9)', () => {
+    const PAIR = 'GONEUSDT'
+    const COM = 'api.bybit.com'
+    const gone = (exchange = ExchangeEnum.bybit, host?: BybitHost) => {
+      const bot = build(DCA, { exchange })
+      bot.exchange.bybitHost = host
+      return bot.exchangeStoppedTrading(PAIR)
+    }
+
+    it('no instrument and an unsupported ticker on every host: stopped, live and paper', async () => {
+      expect(await gone()).to.equal(true)
+      const hosts = new Set(statusCalls.map((u) => new URL(u).hostname))
+      expect([...hosts].sort()).to.deep.equal([
+        'api.bybit.com',
+        'api.bybit.eu',
+        'api.bybit.kz',
+        'api.bybitgeorgia.ge',
+      ])
+      for (const u of statusCalls) {
+        expect(new URL(u).searchParams.get('symbol')).to.equal(PAIR)
+      }
+      const asked = statusCalls.length
+      expect(await gone(ExchangeEnum.paperBybit)).to.equal(true)
+      expect(statusCalls).to.have.length(asked)
+    })
+
+    const unknown: [string, Record<string, SpotAnswer>][] = [
+      ['still listed', { [COM]: { instruments: LISTED, ticker: TICKER } }],
+      ['only the instrument is missing', { [COM]: { ticker: TICKER } }],
+      ['only the ticker is missing', { [COM]: { instruments: LISTED } }],
+      [
+        'the same code with another reason',
+        { [COM]: { ticker: { retCode: 10001, retMsg: 'Illegal category' } } },
+      ],
+      [
+        'the reason with another code',
+        {
+          [COM]: {
+            ticker: { retCode: 10002, retMsg: 'Not supported symbols' },
+          },
+        },
+      ],
+      [
+        'an instrument error with an empty list',
+        { [COM]: { instruments: { retCode: 10016, result: { list: [] } } } },
+      ],
+      ['an instrument answer without a list', { [COM]: { instruments: {} } }],
+      ['the instrument request fails', { [COM]: { instruments: 'down' } }],
+      ['the ticker request fails', { [COM]: { ticker: 'down' } }],
+      [
+        'listed on the EU host only',
+        { 'api.bybit.eu': { instruments: LISTED, ticker: TICKER } },
+      ],
+      [
+        'the EU host has a ticker but no instrument',
+        { 'api.bybit.eu': { ticker: TICKER } },
+      ],
+      [
+        'listed on the KZ host only',
+        { 'api.bybit.kz': { instruments: LISTED, ticker: TICKER } },
+      ],
+      [
+        'a regional host does not answer',
+        { 'api.bybitgeorgia.ge': { ticker: 'down' } },
+      ],
+    ]
+    for (const [name, answers] of unknown) {
+      it(`${name}: not known`, async () => {
+        bybitSpot = answers
+        expect(await gone()).to.equal(false)
+      })
+    }
+
+    it('a Turkish account asks its own host too, and only such an account', async () => {
+      bybitSpot = {
+        'api.bybit-tr.com': { instruments: LISTED, ticker: TICKER },
+      }
+      expect(await gone(ExchangeEnum.bybit, BybitHost.eu)).to.equal(true)
+      expect(await gone(ExchangeEnum.bybit, BybitHost.tr)).to.equal(false)
+    })
+
+    it('a pair that still trades costs the main host only', async () => {
+      bybitSpot = { [COM]: { instruments: LISTED, ticker: TICKER } }
+      expect(await gone()).to.equal(false)
+      expect(statusCalls.every((u) => new URL(u).hostname === COM)).to.equal(
+        true,
+      )
+    })
+
+    it('the sync is told that this is not a status of the exchange', () => {
+      expect(publishesStatus(ExchangeEnum.bybit)).to.equal(false)
+      expect(publishesStatus(ExchangeEnum.bybitUsdm)).to.equal(true)
+      expect(publishesStatus(ExchangeEnum.binance)).to.equal(true)
+    })
+
+    it('a held take profit there gets the notice, not the promise', async () => {
+      store.set(`outOfBandBandBySide:${ExchangeEnum.bybit}:${PAIR}:SELL`, '0.2')
+      pairRows.set(PAIR, undefined)
+      const bot = build(DCA, { exchange: ExchangeEnum.bybit })
+      await hold(bot, tp(PAIR, 'deal-1'))
+      expect(bot.rows).to.have.length(1)
+      expect(bot.rows[0].message).to.include(`stopped trading ${PAIR}`)
+    })
   })
 
   describe('wording', () => {
@@ -454,6 +578,30 @@ describe('a pair the exchange stopped trading (spec 498)', function () {
       for (const b of [noDeal, elsewhere, listed]) {
         expect(b.rows).to.have.length(0)
       }
+    })
+
+    it('§1.9 Bybit spot: one notice per pair, also after a restart; nothing else changes', async () => {
+      dealsOn = ExchangeEnum.bybit
+      const bot = withDeals('AGONEUSDT', 'BGONEUSDT')
+      const settings = structuredClone(bot.data.settings)
+      for (let i = 0; i < 2; i++) {
+        bot.updateExchangeInfo(
+          removed(ExchangeEnum.bybit, ['AGONEUSDT', 'BGONEUSDT', 'NODEAL']),
+        )
+        await settleAll()
+      }
+      expect(bot.rows.map((r: Row) => r.symbol).sort()).to.deep.equal([
+        'AGONEUSDT',
+        'BGONEUSDT',
+      ])
+      expect(bot.rows[0].message).to.include('cannot close the position')
+      expect(bot.rows[0].showUser).to.not.equal(false)
+      expect(bot.venueCalls).to.have.length(0)
+      expect(bot.data.settings).to.deep.equal(settings)
+      const restarted = withDeals('AGONEUSDT')
+      restarted.updateExchangeInfo(removed(ExchangeEnum.bybit, ['AGONEUSDT']))
+      await settleAll()
+      expect(restarted.rows).to.have.length(0)
     })
 
     for (const left of [135, 800, 904]) {
@@ -589,6 +737,23 @@ describe('a pair the exchange stopped trading (spec 498)', function () {
       const bot = await start(HALTED)
       expect(bot.rows).to.have.length(1)
       expect(bot.rows[0].message).to.include(`stopped trading ${HALTED}`)
+    })
+
+    it('§1.9 a Bybit spot pair whose row is gone is reported once over restarts', async () => {
+      const first = await start('GONEUSDT', ExchangeEnum.bybit)
+      expect(first.rows).to.have.length(1)
+      expect(first.rows[0].message).to.include('stopped trading GONEUSDT')
+      expect(first.venueCalls).to.have.length(0)
+      const again = await start('GONEUSDT', ExchangeEnum.bybit)
+      expect(again.rows).to.have.length(0)
+    })
+
+    it('§1.9 a Bybit spot pair without a row that still trades is not', async () => {
+      bybitSpot = {
+        'api.bybit.com': { instruments: LISTED, ticker: TICKER },
+      }
+      const bot = await start('GONEUSDT', ExchangeEnum.bybit)
+      expect(bot.rows).to.have.length(0)
     })
 
     it('§1.8 pairs lost in a mass disappearance are not', async () => {

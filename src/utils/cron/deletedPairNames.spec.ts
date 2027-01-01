@@ -240,6 +240,22 @@ describe('pairs sync and pairs an exchange leaves out (specs 498, 500)', () => {
     expect(asked.every((a) => a.endsWith(`@${binance}`))).to.equal(true)
   })
 
+  it('§1.5 Bybit spot only forgets a pair: it waits, and nobody is asked', async () => {
+    const { bybit, paperBybit } = ExchangeEnum
+    const gone = without('P9USDT')
+    await sync({ [bybit]: full, [paperBybit]: full })
+    ended.add(`P9USDT@${bybit}`)
+    for (let i = 0; i < 24; i++)
+      await sync({ [bybit]: gone, [paperBybit]: gone })
+    expect(stored(bybit)).to.include('P9USDT')
+    expect(stored(paperBybit)).to.include('P9USDT')
+    expect(asked).to.deep.equal([])
+    await sync({ [bybit]: gone, [paperBybit]: gone })
+    expect(stored(bybit)).to.not.include('P9USDT')
+    expect(stored(paperBybit)).to.not.include('P9USDT')
+    expect(announced()).to.deep.equal(['P9USDT'])
+  })
+
   it('§1.6 a paper copy waits like the real exchange', async () => {
     for (let i = 0; i < 24; i++) await sync({ [paperBinance]: short })
     expect(stored(paperBinance)).to.have.length(10)

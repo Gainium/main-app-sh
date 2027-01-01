@@ -3729,6 +3729,7 @@ class MainBot<T extends IMainBot> {
     return StoppedPairs.getInstance().has(
       removePaperFormExchangeName(this.data?.exchange ?? ExchangeEnum.binance),
       symbol,
+      this.exchange?.bybitHost,
     )
   }
 
