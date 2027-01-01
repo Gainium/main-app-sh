@@ -1002,6 +1002,127 @@ describe('DCA whole deals: targets planned before a sale was counted (spec 533)'
   }
 })
 
+// Spec 540: a target sold a part while the process was down. The start plans the
+// rest of it again without placing it, and the next reduce leaves just that plan.
+describe('DCA whole deals: a reduce after a target sold a part (spec 540)', () => {
+  const kinds: [string, Partial<DealCase>][] = [
+    ['futures long', { futures: true }],
+    ['futures short', { futures: true, long: false }],
+    ['spot long', {}],
+    ['spot short', { long: false }],
+  ]
+  /** One target sells in part over a restart, one in full, then the reduce. */
+  const reduced = (
+    over: Partial<DealCase> = {},
+    part = 0.6,
+    share = 0.3,
+  ): DealCase => ({
+    ...base,
+    market: { ...base.market, step: 0.001, minQty: 0.001 },
+    fee: 0,
+    count: 0,
+    tp: 1.5,
+    targets: [50, 50],
+    terminal: 'smart',
+    ...over,
+    events: [
+      {
+        do: 'restart',
+        after: 3000,
+        move: 'profit',
+        share: part,
+        down: 38,
+        redis: true,
+      },
+      { do: 'profit', share: 1 },
+      { do: 'reduce', share },
+    ],
+  })
+  for (const [kind, over] of kinds) {
+    it(`§2.1 ${kind}: the last target is back on the exchange`, async function () {
+      this.timeout(0)
+      await expectFine(reduced(over), false)
+    })
+    it(`§2.1 ${kind}: 30% of a target sold, 15% reduced`, async function () {
+      this.timeout(0)
+      await expectFine(reduced(over, 0.3, 0.15), false)
+    })
+  }
+  it('§2.1 with fees', async function () {
+    this.timeout(0)
+    await expectFine(reduced({ fee: 0.001 }), false)
+  })
+  it('§2.1 one take profit, sold in part', async function () {
+    this.timeout(0)
+    const c = reduced({ targets: [] })
+    const [sold, , reduce] = c.events
+    await expectFine({ ...c, events: [sold, reduce] }, false)
+  })
+  it('§2.1 a bot deal', async function () {
+    this.timeout(0)
+    await expectFine(reduced({ terminal: undefined }), false)
+  })
+  /**
+   * Plays `c` and returns its leg's take profits: those that rest, and how many
+   * the last event sent. `before` runs just before that event.
+   */
+  const takeProfits = async (
+    c: DealCase,
+    before: (leg: any) => void = () => undefined,
+  ) => {
+    const p: any = new Play(c)
+    const leg = p.legs[0]
+    const all = () =>
+      leg.rows.filter((o: any) => o.typeOrder === 'dealTP' && !o.reduceFundsId)
+    try {
+      await p.open()
+      let sent = 0
+      for (const [i, e] of c.events.entries()) {
+        if (i === c.events.length - 1) {
+          before(leg)
+        }
+        sent = all().length
+        await p.apply(leg, e)
+        await p.settled()
+      }
+      return {
+        targets: all()
+          .filter((o: any) => o.status === 'NEW')
+          .map((o: any) => o.tpSlTarget),
+        sent: all().length - sent,
+        held: +leg.held,
+      }
+    } finally {
+      leg.sim?.kill()
+      p.w.close()
+    }
+  }
+  it('§2.2 every target still resting is replaced once by a reduce', async function () {
+    this.timeout(0)
+    const c = reduced({ targets: [30, 30, 40] })
+    const { targets, sent } = await takeProfits({
+      ...c,
+      events: [{ do: 'reduce', share: 0.3 }],
+    })
+    expect(targets).to.have.length(3)
+    expect(new Set(targets).size).to.equal(3)
+    expect(sent).to.equal(3)
+  })
+  it('§2.3 a deal with its take profit off gets none', async function () {
+    this.timeout(0)
+    const off = (leg: any) => {
+      const { deal } = leg.sim.bot.getDeal(`${leg.dealRow._id}`)
+      for (const d of [deal, leg.dealRow]) {
+        d.settings = { ...d.settings, useTp: false }
+      }
+    }
+    const { targets, sent, held } = await takeProfits(reduced(), off)
+    expect(held).to.be.greaterThan(0)
+    expect(targets).to.deep.equal([])
+    expect(sent).to.equal(0)
+  })
+})
+
 // Spec 482: the process stops after an order filled and before the order copy
 // in Redis learned of it. The deal is restored from a copy of its own, which
 // either counts that fill already or does not.

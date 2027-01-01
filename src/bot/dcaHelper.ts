@@ -17946,11 +17946,13 @@ function createDCABotHelper<
                 dealsReduceForBot: this.data.dealsReduceForBot,
               })
             }
+            // The last plan may never have been placed: a start plans the rest
+            // of a part sold target again and sends nothing. Go by what rests.
             this.placeOrders(
               this.botId,
               order.symbol,
               dealId,
-              this.findDiff(findDeal.currentOrders, findDeal.previousOrders),
+              this.diffWithTp(findDeal, true),
             )
           }
         } else {
@@ -29951,8 +29953,14 @@ function createDCABotHelper<
      * goes by what rests, not by the last plan: when that plan was never
      * placed, or a copy of the deal saved meanwhile replaced it, the diff came
      * out empty and the take profit stayed at the size of before the fill.
+     *
+     * @param {boolean} evenIfNoneRests send the whole wanted take profit when
+     * none rests. Without it that case is left to the plan diff.
      */
-    protected diffWithTp(findDeal: FullDeal<ExcludeDoc<Deal>>): {
+    protected diffWithTp(
+      findDeal: FullDeal<ExcludeDoc<Deal>>,
+      evenIfNoneRests = false,
+    ): {
       new: Grid[]
       cancel: Grid[]
     } {
@@ -29971,7 +29979,8 @@ function createDCABotHelper<
       const resting = this.restingTakeProfits(`${findDeal.deal._id}`)
       const left = (o: Order) =>
         +o.origQty - (parseFloat(o.executedQty) || 0)
-      return this.botType !== BotType.dca || !resting.length
+      return this.botType !== BotType.dca ||
+        (!resting.length && !evenIfNoneRests)
         ? diff
         : {
             ...diff,
@@ -29985,9 +29994,10 @@ function createDCABotHelper<
                         +o.origPrice === g.price &&
                         +o.origQty === g.qty,
                     )
-                  : resting.length === 1 &&
-                    !resting[0].tpSlTarget &&
-                    left(resting[0]) < g.qty,
+                  : !resting.length ||
+                    (resting.length === 1 &&
+                      !resting[0].tpSlTarget &&
+                      left(resting[0]) < g.qty),
               ),
             ],
           }
