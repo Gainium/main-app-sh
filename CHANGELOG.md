@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.162.15] - 2027-01-01
+
+### Fixed
+
+- A split take profit with a minimum profit no longer sells its remaining slices below that minimum; it pauses and continues when the profit is back, also after a restart
+
 ## [1.162.14] - 2027-01-01
 
 ### Fixed
