@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.162.5] - 2027-01-01
+
+### Fixed
+
+- Bots that open deals as soon as possible now keep checking after a deal is refused for being below the exchange minimum, and open it by themselves once the price makes the size large enough; the warning says so
+
 ## [1.162.4] - 2026-12-31
 
 ### Fixed
