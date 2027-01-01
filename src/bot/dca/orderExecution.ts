@@ -861,6 +861,10 @@ export const closeExecutionEndedMessage = (
 ) =>
   `The close of your ${symbol ?? ''} deal stopped before it finished: ${why}. The rest of the position is still open. Close the deal again if you still want to close it.`
 
+/** Spec 542 — a take-profit close given up below its minimum profit. */
+export const closeBelowMinProfitMessage = () =>
+  'Take profit did not close: the profit fell below your minimum before the closing order filled. The deal stays open with its orders placed again and waits for the next close signal.'
+
 /** Shown when a split base order / add-funds run ends before it is complete. */
 export const entryRunEndedMessage = (
   symbol: { symbol: string; baseAsset?: string },

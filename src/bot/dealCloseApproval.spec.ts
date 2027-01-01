@@ -104,6 +104,7 @@ const buildBot = (
   class TestBot extends Helper {
     seen = seen
     deals = deals
+    allowedMethods = new Set<string>()
     botEventDb = {
       createData: async (d: any) => {
         seen.events.push(d)

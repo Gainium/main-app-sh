@@ -2197,6 +2197,8 @@ export interface DCADealsSchema extends SchemaI {
     orderId?: string
     /** Spec 412 — the close of a trailing take profit. */
     trailTp?: boolean
+    /** Spec 542 — has a minimum profit; absent when saved before it was kept. */
+    minProfit?: boolean
   } | null
   isDeleted?: boolean
   feeBalance?: number

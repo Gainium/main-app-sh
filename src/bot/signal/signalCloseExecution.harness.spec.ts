@@ -70,6 +70,7 @@ const make = () => {
   bot.getDeal = () => deal
   bot.getOpenDeals = () => [deal]
   bot.checkMinTp = async () => true
+  bot.allowedMethods = new Set()
   bot.requestDealCloseApproval = () => true
   bot.closeDealById = async (...args: any[]) => {
     calls.close.push(args)

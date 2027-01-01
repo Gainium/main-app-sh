@@ -372,6 +372,7 @@ import {
   entryChaseCapPerc,
   entryOrderType,
   entrySplitEligible,
+  closeBelowMinProfitMessage,
   closeExecutionEndedMessage,
   entryRunEndedMessage,
   planFundsExecution,
@@ -1661,6 +1662,8 @@ function createDCABotHelper<
          * break-even before every re-price and before it goes to market.
          */
         trailTp?: boolean
+        /** Spec 542 — never sold below the take profit's minimum profit. */
+        minProfit?: boolean
       }
     >
     /** Spec 242 §4.3.1 — last book read per symbol, reused for 1 s. */
@@ -14131,6 +14134,7 @@ function createDCABotHelper<
             sl ? 'sl' : 'tp',
           ))
         ) {
+          this.requestedCloseExecution?.delete(dealId)
           this.endMethod(_id)
           return this.handleDebug(`Deal ${dealId} not fit min profit`)
         }
@@ -14161,15 +14165,41 @@ function createDCABotHelper<
       }
       if (
         checkProfit &&
+        !sl &&
+        (count > 0 ||
+          this.closeReplacements?.has(dealId) ||
+          this.closeExecutionContext?.has(dealId))
+      ) {
+        // A re-placement: the close's order is already off the book, so below
+        // the minimum the deal needs its own orders back. Spec 542 §2.2.
+        const verdict = await this.minProfitVerdict(
+          findDeal,
+          forceMarket || closeType === CloseDCATypeEnum.closeByMarket,
+        )
+        if (verdict !== 'met') {
+          this.requestedCloseExecution?.delete(dealId)
+          this.closeReplacements?.delete(dealId)
+          this.endMethod(_id)
+          if (
+            verdict === 'unknown' &&
+            this.closeExecutionContext?.has(dealId)
+          ) {
+            return this.askMinProfitAgain(dealId, () =>
+              this.replaceLostClose(dealId),
+            )
+          }
+          return this.giveUpBelowMinProfit(dealId)
+        }
+      } else if (
+        checkProfit &&
         !(await this.checkMinTp(
           findDeal,
           findDeal.deal.symbol.symbol,
           sl ? 'sl' : 'tp',
         ))
       ) {
+        this.requestedCloseExecution?.delete(dealId)
         this.endMethod(_id)
-        // A re-placement whose profit fell below the minimum: its order is
-        // already off the book, so no close is in progress any more.
         this.endCloseExecution(dealId)
         return this.handleDebug(`Deal ${dealId} not fit min profit`)
       }
@@ -14640,6 +14670,7 @@ function createDCABotHelper<
                   ...(price && requested.mode === 'limit'
                     ? { limitPrice: +price }
                     : {}),
+                  minProfit: checkProfit,
                 }
                 this.closeExecutionContext.set(dealId, ctx)
                 this.persistExecutionState(dealId)
@@ -14692,6 +14723,7 @@ function createDCABotHelper<
                     stage !== 'close' &&
                     storedChase(stage, closeSettings, trigger),
                   ...(trailing === 'tp' ? { trailTp: true } : {}),
+                  minProfit: checkProfit,
                 }
                 this.closeExecutionContext.set(dealId, ctx)
                 this.persistExecutionState(dealId)
@@ -15334,9 +15366,12 @@ function createDCABotHelper<
                         // sent every close-by-limit to market after ~10 s.
                         const ctx = this.closeExecutionContext?.get(dealId)
                         const execution = ctx?.execution
+                        // The id the venue accepted: a fee re-size or the
+                        // adaptive close changes it before sending. Spec 542.
+                        const acceptedId =
+                          result.clientOrderId ?? tpOrder.newClientOrderId
                         if (ctx) {
-                          ctx.orderId =
-                            result.clientOrderId ?? tpOrder.newClientOrderId
+                          ctx.orderId = acceptedId
                           this.persistExecutionState(dealId)
                         }
                         const plan = closeTimerPlan({
@@ -15363,7 +15398,7 @@ function createDCABotHelper<
                             () =>
                               this.checkTPOrder(
                                 this.botId,
-                                tpOrder.newClientOrderId,
+                                acceptedId,
                                 dealId,
                                 closeType,
                                 reopen,
@@ -15464,13 +15499,16 @@ function createDCABotHelper<
       this.endMethod(_id)
     }
 
-    async checkMinTp(
+    /**
+     * The profit a signal close of this deal is held to, as a share net of
+     * fees, and whether it is a minimum (`isGt`) or a maximum.
+     */
+    private async minTpRule(
       d: FullDeal<ExcludeDoc<Deal>>,
-      symbol: string,
       section: 'sl' | 'tp',
-    ) {
+    ): Promise<{ value: number; isGt: boolean } | undefined> {
       if (!this.data) {
-        return true
+        return
       }
       const settings = await this.getAggregatedSettings(d.deal)
       // `allowedMethods` is derived from the bot's current settings; a deal
@@ -15484,7 +15522,7 @@ function createDCABotHelper<
               settings.dealCloseCondition,
             )
       if (!this.allowedMethods.has('checkMinTp') && !dealClosesBySignal) {
-        return true
+        return
       }
       let value: number | undefined
       let isGt = true
@@ -15545,31 +15583,137 @@ function createDCABotHelper<
           value = (foundUnpnl.unpnlValue ?? this.defaultUnpnl) / 100
         }
       }
-      if (typeof value !== 'undefined') {
-        // Spec 374: judging profit on a minutes-old price closed deals at a loss.
-        const price = await this.getFreshPrice(symbol)
-        const fee = await this.getUserFee(symbol)
-        if (price === 0) {
-          return false
-        }
-        const diff = this.isLong
-          ? price - d.deal.avgPrice
-          : d.deal.avgPrice - price
-        const current = diff / d.deal.avgPrice - (fee?.taker ?? 0.001) * 2
-        if (isNaN(current) || !isFinite(current)) {
-          return false
-        }
-        this.handleDebug(
-          `Check minimum profit: deal ${
-            d.deal._id
-          }, current profit: ${current}, min profit: ${value}${
-            !isGt ? ' (lt)' : ''
-          }`,
-        )
-        return isGt ? current >= value : current <= value
+      return typeof value === 'undefined' ? undefined : { value, isGt }
+    }
+
+    /** The deal's profit at `price` net of fees; undefined without a price. */
+    private async netProfitAt(
+      d: FullDeal<ExcludeDoc<Deal>>,
+      symbol: string,
+      price: number,
+    ): Promise<number | undefined> {
+      const fee = await this.getUserFee(symbol)
+      if (price === 0) {
+        return
+      }
+      const diff = this.isLong
+        ? price - d.deal.avgPrice
+        : d.deal.avgPrice - price
+      const current = diff / d.deal.avgPrice - (fee?.taker ?? 0.001) * 2
+      return isFinite(current) ? current : undefined
+    }
+
+    async checkMinTp(
+      d: FullDeal<ExcludeDoc<Deal>>,
+      symbol: string,
+      section: 'sl' | 'tp',
+    ) {
+      const rule = await this.minTpRule(d, section)
+      if (!rule) {
+        return true
+      }
+      // Spec 374: judging profit on a minutes-old price closed deals at a loss.
+      const current = await this.netProfitAt(
+        d,
+        symbol,
+        await this.getFreshPrice(symbol),
+      )
+      if (current === undefined) {
+        return false
+      }
+      this.handleDebug(
+        `Check minimum profit: deal ${
+          d.deal._id
+        }, current profit: ${current}, min profit: ${rule.value}${
+          !rule.isGt ? ' (lt)' : ''
+        }`,
+      )
+      return rule.isGt ? current >= rule.value : current <= rule.value
+    }
+
+    /**
+     * Spec 542 §2.2 — whether a running take-profit close may be priced again,
+     * or sold at `market`, under the deal's minimum profit. A market order
+     * trades against the book, so there the worse of the last trade and the
+     * book counts.
+     */
+    private async minProfitVerdict(
+      d: FullDeal<ExcludeDoc<Deal>>,
+      market: boolean,
+    ): Promise<'met' | 'below' | 'unknown'> {
+      const rule = await this.minTpRule(d, 'tp')
+      if (!rule?.isGt) {
+        return 'met'
+      }
+      const symbol = d.deal.symbol.symbol
+      let price = await this.getFreshPrice(symbol)
+      if (market && price) {
+        price = this.isLong
+          ? Math.min(price, await this.chasePrice(symbol, 'BUY', price))
+          : Math.max(price, await this.chasePrice(symbol, 'SELL', price))
+      }
+      const current = await this.netProfitAt(d, symbol, price)
+      if (current === undefined) {
+        return 'unknown'
+      }
+      return current >= rule.value ? 'met' : 'below'
+    }
+
+    /**
+     * Spec 542 §2.3 — whether a close with this trigger has a minimum profit,
+     * for one that did not record it. Only a take-profit signal has one: not a
+     * stop loss, a trailing close or a close the user asked for.
+     */
+    private async signalCloseHasMinProfit(
+      d: FullDeal<ExcludeDoc<Deal>>,
+      closeTrigger: DCACloseTriggerEnum | undefined,
+      sl: boolean,
+    ): Promise<boolean> {
+      if (
+        sl ||
+        (closeTrigger !== DCACloseTriggerEnum.tp &&
+          closeTrigger !== DCACloseTriggerEnum.webhook)
+      ) {
+        return false
+      }
+      return !!(await this.minTpRule(d, 'tp'))?.isGt
+    }
+
+    /** Ask for the minimum profit again after one re-price interval. */
+    private askMinProfitAgain(dealId: string, again: () => unknown) {
+      const sec =
+        this.closeExecutionContext?.get(dealId)?.execution.repriceSec || 10
+      this.handleLog(
+        `Deal ${dealId} close waits: its minimum profit cannot be confirmed now, checking again in ${sec}s`,
+      )
+      this.setCloseTimer(dealId, sec * 1000, again)
+    }
+
+    /**
+     * Spec 542 §2.2 — true when a running close must not go on now: below its
+     * minimum profit it is given up, without a price it waits. `rests`: its
+     * order is part-filled where a cancel books the part as the whole close,
+     * so it waits on the book instead of being given up.
+     */
+    private async holdForMinProfit(
+      dealId: string,
+      market: boolean,
+      rests: boolean,
+      again: () => unknown,
+    ): Promise<boolean> {
+      const live = this.getDeal(dealId)
+      const verdict = live ? await this.minProfitVerdict(live, market) : 'met'
+      if (verdict === 'met') {
+        return false
+      }
+      if (verdict === 'unknown' || rests) {
+        this.askMinProfitAgain(dealId, again)
+      } else {
+        this.giveUpBelowMinProfit(dealId)
       }
       return true
     }
+
     /**
      * Close all deals
      */
@@ -15639,7 +15783,10 @@ function createDCABotHelper<
           active.push({ f: d, settings })
         }
       }
-      const close = (f: FullDeal<ExcludeDoc<Deal>>) => {
+      const close = async (f: FullDeal<ExcludeDoc<Deal>>) => {
+        // Spec 542 — the close keeps its minimum until it is filled.
+        const minProfit =
+          checkProfit && !slSource && !!(await this.minTpRule(f, 'tp'))?.isGt
         if (execution && execution.mode !== 'market') {
           ;(this.requestedCloseExecution ??= new Map()).set(
             f.deal._id,
@@ -15653,7 +15800,7 @@ function createDCABotHelper<
           undefined,
           undefined,
           undefined,
-          false,
+          minProfit,
           undefined,
           liquidationPrice,
           slSource,
@@ -18397,6 +18544,12 @@ function createDCABotHelper<
         // part-filled order must be acted on here or it is never re-priced nor
         // sent to market.
         const running = this.closeExecutionContext?.get(dealId)
+        if (running && !find) {
+          this.handleLog(
+            `Deal ${dealId} close order ${id} not found, it is not re-priced or sent to market`,
+          )
+        }
+        const minProfit = running?.minProfit ?? checkProfit
         const partFilled =
           !!find &&
           find.status !== 'FILLED' &&
@@ -18411,7 +18564,7 @@ function createDCABotHelper<
           !recheck &&
           (this.combo || this.hyperliquid)
         ) {
-          this.armCloseTimer(dealId, id, closeType, reopen, checkProfit, true)
+          this.armCloseTimer(dealId, id, closeType, reopen, minProfit, true)
           return
         }
         // Spec 412 §2.2: a trailing take profit's close re-checks break-even
@@ -18447,6 +18600,30 @@ function createDCABotHelper<
           find.status !== 'FILLED' &&
           (find.status !== 'PARTIALLY_FILLED' || !!running)
         ) {
+          // Spec 542 §2.2: checked before the cancel, so a close that waits
+          // keeps its order on the book.
+          if (
+            minProfit &&
+            !find.sl &&
+            (await this.holdForMinProfit(
+              dealId,
+              forceMarket,
+              partFilled && (!!this.combo || !!this.hyperliquid),
+              () =>
+                this.checkTPOrder(
+                  this.botId,
+                  id,
+                  dealId,
+                  closeType,
+                  reopen,
+                  forceMarket || this.closeIsOverdue(dealId),
+                  minProfit,
+                  recheck,
+                ),
+            ))
+          ) {
+            return
+          }
           this.handleLog(`${id} not filled. Create new one`)
           // Another full close only. A split slice, a reduce or a target sold
           // part of the deal, and this close still has the rest. Spec `492`.
@@ -18513,7 +18690,7 @@ function createDCABotHelper<
               closeType,
               reopen,
               forceMarket,
-              checkProfit,
+              minProfit,
             )
           }
           this.tpRecheckAttempts?.delete(id)
@@ -18526,7 +18703,7 @@ function createDCABotHelper<
             reopen,
             forceMarket,
             undefined,
-            checkProfit,
+            minProfit,
             undefined,
             undefined,
             cancelOrder?.sl,
@@ -37251,14 +37428,27 @@ function createDCABotHelper<
         ...(close.limitPrice ? { limitPrice: close.limitPrice } : {}),
         ...(close.orderId ? { orderId: close.orderId } : {}),
         ...(close.trailTp ? { trailTp: true } : {}),
+        minProfit: close.minProfit,
+      }
+      const row =
+        resting ??
+        (close.orderId ? await this.findOwnOrder(close.orderId) : undefined)
+      if (context.minProfit === undefined) {
+        // Saved before the minimum was recorded with the close.
+        const d = this.getDeal(dealId)
+        context.minProfit =
+          !!d &&
+          !close.trailTp &&
+          (await this.signalCloseHasMinProfit(
+            d,
+            d.deal.closeTrigger,
+            !!row?.sl,
+          ))
       }
       if (!resting) {
         // Its order is gone. Within the window that is the restart itself;
         // older, the close was lost long ago and selling now would act on a
         // decision the market has moved away from.
-        const row = close.orderId
-          ? await this.findOwnOrder(close.orderId)
-          : undefined
         const lastSeen = Math.max(close.startedAt, +(row?.updateTime ?? 0) || 0)
         if (Date.now() - lastSeen > EXECUTION_STALE_MS) {
           ;(this.closeExecutionContext ??= new Map()).set(dealId, context)
@@ -37280,7 +37470,7 @@ function createDCABotHelper<
           resting.clientOrderId,
           CloseDCATypeEnum.closeByLimit,
           true,
-          false,
+          !!context.minProfit,
         )
         return
       }
@@ -37378,6 +37568,9 @@ function createDCABotHelper<
               ...(ctx.limitPrice ? { limitPrice: ctx.limitPrice } : {}),
               ...(ctx.orderId ? { orderId: ctx.orderId } : {}),
               ...(ctx.trailTp ? { trailTp: true } : {}),
+              ...(ctx.minProfit !== undefined
+                ? { minProfit: ctx.minProfit }
+                : {}),
             }
           : null
       if (
@@ -37765,6 +37958,14 @@ function createDCABotHelper<
         return
       }
       if (!market) {
+        const d = this.getDeal(dealId)
+        const minProfit =
+          !!d &&
+          (await this.signalCloseHasMinProfit(
+            d,
+            st.closeTrigger,
+            st.stage === 'sl',
+          ))
         ;(this.closeExecutionContext ??= new Map()).set(dealId, {
           execution: {
             mode: 'chase',
@@ -37775,6 +37976,7 @@ function createDCABotHelper<
           triggerPrice: st.triggerPrice,
           startedAt: Date.now(),
           book: e.sliceMode === 'chase',
+          minProfit,
         })
         ;(this.closeReplacements ??= new Set()).add(dealId)
       }
@@ -38966,8 +39168,27 @@ function createDCABotHelper<
           this.getLastStreamData(live.deal.symbol.symbol)?.price,
         )
       }
-      const timeoutMs = (ctx.execution.timeoutSec ?? 0) * 1000
-      const overdue = timeoutMs > 0 && Date.now() - ctx.startedAt >= timeoutMs
+      const overdue = this.closeIsOverdue(dealId)
+      // Spec 542 §2.2. A limit going back at its own price is not re-priced.
+      const minProfit =
+        !!ctx.minProfit && (overdue || ctx.execution.mode === 'chase')
+      if (minProfit) {
+        const partFilled =
+          (!!this.combo || !!this.hyperliquid) &&
+          this.getOrdersByStatusAndDealId({
+            dealId,
+            status: ['NEW', 'PARTIALLY_FILLED'],
+          }).some(
+            (o) => o.clientOrderId === ctx.orderId && +o.executedQty > 0,
+          )
+        if (
+          await this.holdForMinProfit(dealId, overdue, partFilled, () =>
+            this.placeCloseAgain(dealId),
+          )
+        ) {
+          return
+        }
+      }
       // A limit close goes back at its own price, not at the market.
       if (ctx.execution.mode === 'limit' && !ctx.limitPrice) {
         ctx.limitPrice = ctx.triggerPrice
@@ -38983,11 +39204,18 @@ function createDCABotHelper<
         undefined,
         overdue,
         undefined,
-        undefined,
+        minProfit,
         price ? `${price}` : undefined,
       )
       // A priced or market close does not read the mark.
       this.closeReplacements?.delete(dealId)
+    }
+
+    /** Whether a running limit close is past its timeout. */
+    private closeIsOverdue(dealId: string) {
+      const ctx = this.closeExecutionContext?.get(dealId)
+      const timeoutMs = (ctx?.execution.timeoutSec ?? 0) * 1000
+      return !!ctx && timeoutMs > 0 && Date.now() - ctx.startedAt >= timeoutMs
     }
 
     private setCloseTimer(dealId: string, ms: number, fn: () => unknown) {
@@ -40750,45 +40978,117 @@ function createDCABotHelper<
       notify = true,
     ) {
       try {
-        const dealKey = `${this.botId}${dealId}`
-        await mutex.lock(dealKey)
-        mutex.release(dealKey)
-        const live = this.getDeal(dealId)
-        if (
-          !live ||
-          live.deal.status !== DCADealStatusEnum.open ||
-          this.pendingClose.has(dealId) ||
-          !this.shouldProceed()
-        ) {
+        const live = await this.openDealOnceUnlocked(dealId)
+        if (!live) {
           return
         }
         this.endCloseExecution(dealId)
         await this.disarmAbandonedTrailingTp(live)
-        live.closeBySl = false
-        live.notCheckSl = false
-        this.dealsForStopLoss.delete(dealId)
-        await this.setDealForStopLoss(live)
-        const symbol = live.deal.symbol.symbol
-        this.handleLog(
-          `Deal ${dealId} trailing take profit did not close (${why}); placing the deal's orders again, trailing waits for the take profit`,
+        await this.restoreDealAfterClose(
+          live,
+          `trailing take profit did not close (${why}); placing the deal's orders again, trailing waits for the take profit`,
+          notify ? { description: trailingTpAbandonedMessage(why), type } : null,
         )
-        if (notify) {
-          this.botEventDb.createData({
-            userId: this.userId,
-            botId: this.botId,
-            event: 'Take Profit',
-            botType: this.botType,
-            description: trailingTpAbandonedMessage(why),
-            paperContext: !!this.data?.paperContext,
-            deal: dealId,
-            symbol,
-            type,
-          })
-        }
-        await this.rebuildDealOrders(this.getDeal(dealId) ?? live, dealId)
       } catch (e) {
         this.handleWarn(
           `Deal ${dealId} could not be restored after its trailing take profit did not close: ${(e as Error)?.message ?? e}`,
+        )
+      }
+    }
+
+    /** The deal, once nothing holds its lock, if it is still open and ours. */
+    private async openDealOnceUnlocked(dealId: string) {
+      const dealKey = `${this.botId}${dealId}`
+      await mutex.lock(dealKey)
+      mutex.release(dealKey)
+      const live = this.getDeal(dealId)
+      return !live ||
+        live.deal.status !== DCADealStatusEnum.open ||
+        this.pendingClose.has(dealId) ||
+        !this.shouldProceed()
+        ? undefined
+        : live
+    }
+
+    /** A close that ended unfilled: watch the deal again, orders back. */
+    private async restoreDealAfterClose(
+      live: FullDeal<ExcludeDoc<Deal>>,
+      log: string,
+      event: { description: string; type: MessageTypeEnum } | null,
+    ) {
+      const dealId = `${live.deal._id}`
+      live.closeBySl = false
+      live.notCheckSl = false
+      this.dealsForStopLoss.delete(dealId)
+      await this.setDealForStopLoss(live)
+      this.handleLog(`Deal ${dealId} ${log}`)
+      if (event) {
+        this.botEventDb.createData({
+          userId: this.userId,
+          botId: this.botId,
+          event: 'Take Profit',
+          botType: this.botType,
+          description: event.description,
+          paperContext: !!this.data?.paperContext,
+          deal: dealId,
+          symbol: live.deal.symbol.symbol,
+          type: event.type,
+        })
+      }
+      await this.rebuildDealOrders(this.getDeal(dealId) ?? live, dealId)
+    }
+
+    /**
+     * Spec 542 §2.2 — end a running close whose profit fell below its minimum.
+     * The rebuild cancels its order; a fill that lands first is the close.
+     */
+    private giveUpBelowMinProfit(dealId: string) {
+      const orderId = this.closeExecutionContext?.get(dealId)?.orderId
+      this.endCloseExecution(dealId)
+      void this.resumeAfterMinProfitLost(this.botId, dealId, orderId)
+    }
+
+    @IdMute(
+      mutex,
+      (botId: string, dealId: string) => `restartDeal${botId}${dealId}`,
+    )
+    async resumeAfterMinProfitLost(
+      _botId: string,
+      dealId: string,
+      orderId?: string,
+    ) {
+      try {
+        const live = await this.openDealOnceUnlocked(dealId)
+        // A stop loss or another close took over meanwhile: it owns the deal.
+        if (
+          !live ||
+          live.closeBySl ||
+          this.closeExecutionContext?.has(dealId) ||
+          this.splitCloses?.has(dealId) ||
+          this.getOrdersByStatusAndDealId({
+            dealId,
+            status: ['NEW', 'PARTIALLY_FILLED'],
+          }).some(
+            (o) =>
+              o.typeOrder === TypeOrderEnum.dealTP &&
+              !o.reduceFundsId &&
+              !o.tpSlTarget &&
+              o.clientOrderId !== orderId,
+          )
+        ) {
+          return
+        }
+        await this.restoreDealAfterClose(
+          live,
+          `close given up: its profit fell below the minimum before it filled; placing the deal's orders again, waiting for the next close signal`,
+          {
+            description: closeBelowMinProfitMessage(),
+            type: MessageTypeEnum.info,
+          },
+        )
+      } catch (e) {
+        this.handleWarn(
+          `Deal ${dealId} could not be restored after its close fell below the minimum profit: ${(e as Error)?.message ?? e}`,
         )
       }
     }

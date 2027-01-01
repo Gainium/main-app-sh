@@ -263,6 +263,7 @@ describe('closeAllDeals for a late close', () => {
       },
     ]
     class TestBot extends DcaHelper {
+      allowedMethods = new Set<string>()
       getOpenDeals() {
         return deals
       }

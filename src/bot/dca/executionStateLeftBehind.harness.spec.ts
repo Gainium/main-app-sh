@@ -316,6 +316,7 @@ describe('specs 242/249 — no running execution state with nothing on the book'
     const real = (bot: any) => {
       delete bot.closeDealById
       bot.checkMinTp = async () => false
+      bot.minProfitVerdict = async () => 'below'
       bot.holdForTokenRatioChange = async () => false
     }
     const close = (bot: any) =>
