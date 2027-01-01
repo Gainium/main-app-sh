@@ -21893,6 +21893,11 @@ function createDCABotHelper<
       ])
     }
 
+    /** A deal keeps its position after its pair leaves the settings. Spec 636. */
+    protected override hasOpenDealOn(symbol: string) {
+      return this.getOpenDeals(false, symbol).length > 0
+    }
+
     /**
      * The opened-deals limit of the bot controller and how many deals the bot
      * has opened, once that limit is reached. Spec `527` §1.

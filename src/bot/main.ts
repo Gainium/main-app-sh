@@ -11765,6 +11765,29 @@ class MainBot<T extends IMainBot> {
    */
   protected onVenueSettlement(_symbol: string): void {}
 
+  /** Does the bot hold an open deal on this symbol? Grid bots have no deals. */
+  protected hasOpenDealOn(_symbol: string): boolean {
+    return false
+  }
+
+  /**
+   * Why a venue liquidation report is not for this bot, or `undefined` when it
+   * is. Every bot of the account receives every report. A deal outlives its
+   * pair on the bot's list, so an open deal counts as well. Spec 636.
+   */
+  private liquidationSkipReason(symbol: string, orderStatus: string) {
+    if (!this.futures) {
+      return 'not futures'
+    }
+    if (orderStatus !== 'FILLED') {
+      return `order status is ${orderStatus}`
+    }
+    const listed = [this.data?.settings.pair ?? []].flat().includes(symbol)
+    return listed || this.hasOpenDealOn(symbol)
+      ? undefined
+      : 'pair is not on the bot and no open deal holds it'
+  }
+
   /**
    * Callback on account update event<br />
    *
@@ -11918,23 +11941,20 @@ class MainBot<T extends IMainBot> {
       }
       const orderId = this.getOrderStatus(msg)
       const find = this.getOrderFromMap(orderId)
-      const liquidation =
-        this.futures &&
-        (msg.eventType === 'executionReport' ||
-          msg.eventType === 'ORDER_TRADE_UPDATE') &&
-        msg.liquidation &&
-        [this.data?.settings.pair ?? []].flat().includes(msg.symbol) &&
-        msg.orderStatus === 'FILLED'
+      const skipLiquidation = msg.liquidation
+        ? this.liquidationSkipReason(msg.symbol, msg.orderStatus)
+        : undefined
+      const liquidation = !!msg.liquidation && !skipLiquidation
       if (msg.liquidation) {
-        this[liquidation ? 'handleLog' : 'handleDebug'](
+        this.handleLog(
           `Received liquidation order for ${msg.symbol} ${
             liquidation
               ? 'will be processed in bot'
-              : 'wont be processed in bot'
+              : `wont be processed in bot: ${skipLiquidation}`
           }`,
         )
       }
-      if (!find && !liquidation && lateFillFeeFields(msg)) {
+      if (!find && !msg.liquidation && lateFillFeeFields(msg)) {
         this.logLateFeeDrop(clientOrderId, 'tracked but not held')
       }
       if (find || liquidation) {
