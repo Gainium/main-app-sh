@@ -494,6 +494,30 @@ export const getSettingsChangeDescription = (
   return result.join(', ')
 }
 
+/** The submitted settings the bot stores, before or after the save. */
+export const onlyStoredSettings = (
+  submitted: object,
+  stored?: object | null,
+  saved?: object | null,
+): Record<string, unknown> =>
+  Object.fromEntries(
+    Object.entries(submitted).filter(
+      ([key]) => key in (stored ?? {}) || key in (saved ?? {}),
+    ),
+  )
+
+/**
+ * The submitted settings with the values the save stored. Only submitted keys:
+ * the saved document also carries its own `_id` and the schema's defaults.
+ */
+export const settingsAsSaved = (
+  submitted?: object | null,
+  saved?: object | null,
+): Record<string, unknown> =>
+  Object.fromEntries(
+    Object.entries(saved ?? {}).filter(([key]) => key in (submitted ?? {})),
+  )
+
 type BotChange = {
   settings?: object
   vars?: BotVars | null

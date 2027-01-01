@@ -7,7 +7,8 @@ process.env.NODE_ENV = 'testing'
 import { describe, it, afterEach } from 'mocha'
 import { expect } from 'chai'
 import Bot from './index'
-import { hedgeDCABotDb } from '../db/dbInit'
+import { hedgeComboBotDb, hedgeDCABotDb } from '../db/dbInit'
+import { model } from '../db'
 import { StatusEnum } from '../../types'
 
 const ok = (result: unknown) => ({
@@ -34,6 +35,23 @@ const settings = (strategy = 'LONG') => ({
 const LEGS = { long: 'leg-long', short: 'leg-short' }
 const realRead = hedgeDCABotDb.readData
 const realUpdate = hedgeDCABotDb.updateData
+const realComboRead = hedgeComboBotDb.readData
+
+/** What the combo collection keeps of a save: the real schema, no database. */
+const asStored = (saved: object) =>
+  JSON.parse(
+    JSON.stringify(
+      new model.comboBot({ settings: saved } as any).toObject().settings,
+    ),
+  )
+
+/** Fields a combo save submits but the combo schema does not store. */
+const UNSTORED = {
+  minimumDeviation: '0',
+  closeOrderType: 'LIMIT',
+  useFixedTPPrices: false,
+  useFixedSLPrices: false,
+}
 
 const harness = (kind?: 'signal') => {
   const docs: Record<string, any> = {
@@ -52,7 +70,7 @@ const harness = (kind?: 'signal') => {
   Object.values(docs).forEach((d) =>
     Object.assign(d, { userId: 'u', status: 'open', exchange: 'binanceUsdm' }),
   )
-  const events: { botId: string; description: string }[] = []
+  const events: { botId: string; description: string; metadata: string }[] = []
   const posts: any[] = []
   const trails: any[] = []
   const saved: any[] = []
@@ -64,17 +82,29 @@ const harness = (kind?: 'signal') => {
       return { ...ok(null), data: docs[f._id] }
     },
   }
+  const comboDb = {
+    readData: db.readData,
+    // Returns the document as stored after the save, like the real one.
+    updateData: async (f: any, u: any) => {
+      await db.updateData(f, u)
+      if (u.$set?.settings) {
+        docs[f._id] = { ...docs[f._id], settings: asStored(u.$set.settings) }
+      }
+      return { ...ok(null), data: docs[f._id] }
+    },
+  }
   Object.assign(bot, {
     useBots: true,
     dcaBots: Object.keys(docs).map((id) => ({ id, userId: 'u', worker: 1 })),
-    comboBots: [{ id: 'bot', userId: 'u', worker: 1 }],
+    comboBots: Object.keys(docs).map((id) => ({ id, userId: 'u', worker: 1 })),
+    hedgeComboBots: [],
     hedgeDcaBots: [],
     getWorkerById: () => ({ postMessage: (m: any) => posts.push(m) }),
     getBot: async () => ok(docs.bot),
     botEventDb: { createData: async (e: any) => events.push(e) },
     pairsDb: { readData: async () => ok([]) },
     dcaBotDb: db,
-    comboBotDb: db,
+    comboBotDb: comboDb,
     recordChangeTrail: (t: any) => trails.push(t),
     // The queue: arguments arrive as JSON.
     callExternalBotService: async (
@@ -92,6 +122,7 @@ const harness = (kind?: 'signal') => {
   }
   ;(hedgeDCABotDb as any).readData = async () => ok(container)
   ;(hedgeDCABotDb as any).updateData = async () => ok(container)
+  ;(hedgeComboBotDb as any).readData = async () => ok(container)
   return { bot, events, posts, trails, saved, docs }
 }
 
@@ -118,6 +149,7 @@ describe('settings-change events', () => {
   afterEach(() => {
     ;(hedgeDCABotDb as any).readData = realRead
     ;(hedgeDCABotDb as any).updateData = realUpdate
+    ;(hedgeComboBotDb as any).readData = realComboRead
   })
 
   for (const [method, label] of [
@@ -131,22 +163,6 @@ describe('settings-change events', () => {
       expect(h.posts.map((p) => p.method)).to.deep.equal(['reloadBot'])
       expect(h.saved).to.have.length(1)
       expect(h.trails).to.have.length(1)
-    })
-
-    it(`§1.2 ${method}: one changed field of one block`, async () => {
-      const h = harness()
-      await h.bot[method](
-        {
-          id: 'bot',
-          ...settings(),
-          entryExecution: { mode: 'limit', repriceSec: 10 },
-        },
-        'u',
-        false,
-      )
-      expect(h.events.map((e) => e.description)).to.deep.equal([
-        `${label} settings were changed Entry execution: mode market -> limit`,
-      ])
     })
 
     it(`§2.2 ${method}: variables only, coin list only`, async () => {
@@ -171,6 +187,120 @@ describe('settings-change events', () => {
       ])
     })
   }
+
+  it('§1.2 changeDCABot: one changed field of one block', async () => {
+    const h = harness()
+    const entryExecution = { mode: 'limit', repriceSec: 10 }
+    await h.bot.changeDCABot(
+      { id: 'bot', ...settings(), entryExecution },
+      'u',
+      false,
+    )
+    expect(h.events.map((e) => e.description)).to.deep.equal([
+      'DCA bot settings were changed Entry execution: mode market -> limit',
+    ])
+  })
+
+  it('§2.5 changeComboBot: an execution block is not stored, so not listed', async () => {
+    const h = harness()
+    h.docs.bot.settings = asStored(settings())
+    const entryExecution = { mode: 'limit', repriceSec: 10 }
+    await h.bot.changeComboBot(
+      { id: 'bot', ...settings(), entryExecution },
+      'u',
+      false,
+    )
+    expect(h.events).to.have.length(0)
+    expect(h.trails.map((t) => t.changes)).to.deep.equal([[]])
+  })
+
+  it('§2.5 combo: only the real change is listed, on every save', async () => {
+    const h = harness()
+    for (const baseOrderSize of ['60', '70']) {
+      await h.bot.changeComboBot(
+        { id: 'bot', ...settings(), ...UNSTORED, baseOrderSize },
+        'u',
+        false,
+      )
+    }
+    expect(h.events.map((e) => e.description)).to.deep.equal([
+      'Combo bot settings were changed Base order size: 50 -> 60',
+      'Combo bot settings were changed Base order size: 60 -> 70',
+    ])
+    expect(h.events.map((e) => JSON.parse(e.metadata))).to.deep.equal([
+      { added: {}, deleted: {}, updated: { baseOrderSize: '60' } },
+      { added: {}, deleted: {}, updated: { baseOrderSize: '70' } },
+    ])
+    expect(h.trails.map((t) => t.changes)).to.deep.equal([
+      [{ path: 'baseOrderSize', before: '50', after: '60' }],
+      [{ path: 'baseOrderSize', before: '60', after: '70' }],
+    ])
+    // The save itself is untouched.
+    expect(h.saved[0].set.settings).to.include(UNSTORED)
+  })
+
+  it('§2.1 §2.5 combo: unstored fields alone write no event', async () => {
+    const h = harness()
+    await h.bot.changeComboBot(
+      { id: 'bot', ...settings(), ...UNSTORED },
+      'u',
+      false,
+    )
+    expect(h.events).to.have.length(0)
+    expect(h.trails.map((t) => t.changes)).to.deep.equal([[]])
+    expect(h.posts.map((p) => p.method)).to.deep.equal(['reloadBot'])
+  })
+
+  it('§1.3 §2.5 combo: a stored field set for the first time is listed', async () => {
+    const h = harness()
+    await h.bot.changeComboBot(
+      { id: 'bot', ...settings(), ...UNSTORED, maxDealsPerPair: '3' },
+      'u',
+      false,
+    )
+    expect(h.events.map((e) => e.description)).to.deep.equal([
+      'Combo bot settings were changed Max deals per pair: not set -> 3',
+    ])
+    expect(JSON.parse(h.events[0].metadata).added).to.deep.equal({
+      maxDealsPerPair: '3',
+    })
+    expect(h.trails[0].changes).to.deep.equal([
+      { path: 'maxDealsPerPair', before: null, after: '3' },
+    ])
+  })
+
+  it('§2.5 a hedge combo save lists only what each leg changed', async () => {
+    const h = harness()
+    await h.bot.changeHedgeComboBot(
+      {
+        id: 'h',
+        long: {
+          id: LEGS.long,
+          ...settings('LONG'),
+          ...UNSTORED,
+          baseOrderSize: '60',
+        },
+        short: { id: LEGS.short, ...settings('SHORT'), ...UNSTORED },
+      },
+      'u',
+      false,
+    )
+    expect(h.events.map((e) => [e.botId, e.description])).to.deep.equal([
+      [LEGS.long, 'Combo bot settings were changed Base order size: 50 -> 60'],
+    ])
+  })
+
+  it('§1.2 §3.1 a Signal Bot save names the changed execution field once', async () => {
+    const h = harness('signal')
+    const change = { entryExecution: { mode: 'limit', repriceSec: 10 } }
+    await hedgeSave(h, change, change, true)
+    expect(h.events.map((e) => [e.botId, e.description])).to.deep.equal([
+      [
+        LEGS.long,
+        'Signal Bot settings were changed Entry execution: mode market -> limit',
+      ],
+    ])
+  })
 
   it('§3.1 a Signal Bot save with the same change on both legs: one event', async () => {
     const h = harness('signal')

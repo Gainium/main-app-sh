@@ -209,6 +209,8 @@ import {
   convertDCABot,
   convertDCABotToArray,
   botChangeDescription,
+  onlyStoredSettings,
+  settingsAsSaved,
   getObjectsDiff,
   combineMaps,
   convertHedgeComboBotToArray,
@@ -7389,10 +7391,22 @@ class Bot<T extends UserSchema = UserSchema> {
           }
         }
       }
+      // The combo schema drops the fields it does not declare. A submitted
+      // setting the bot does not store is not a change. Spec 638 §2.5.
+      const savedSettings = saveBotRequest.data.settings
+      const storedPatch = onlyStoredSettings(
+        settings,
+        oldSettings.settings,
+        savedSettings,
+      )
       const changeText = [
         // As saved: what the save corrects (venue flags) is not a change.
         botChangeDescription(
-          { settings: set.$set.settings, vars, pairSource },
+          {
+            settings: settingsAsSaved(set.$set.settings, savedSettings),
+            vars,
+            pairSource,
+          },
           oldSettings,
         ),
         trail?.event?.extra,
@@ -7409,7 +7423,7 @@ class Bot<T extends UserSchema = UserSchema> {
           metadata: JSON.stringify(
             getObjectsDiff(
               { ...oldSettings.settings },
-              { ...oldSettings.settings, ...settings },
+              { ...oldSettings.settings, ...storedPatch },
             ),
           ),
           paperContext,
@@ -7424,7 +7438,7 @@ class Bot<T extends UserSchema = UserSchema> {
         actor: resolveChangeTrailActor(actor),
         changes: settingsChanges(
           oldSettings.settings as unknown as Record<string, unknown>,
-          settings as Record<string, unknown>,
+          storedPatch,
         ),
         ...(trail?.reason ? { reason: trail.reason } : {}),
         paperContext,
