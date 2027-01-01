@@ -2177,6 +2177,11 @@ export interface DCADealsSchema extends SchemaI {
     orderId?: string
     /** A manual add funds, not the base order's split. */
     funds?: boolean
+    /**
+     * Spec 543 — a take-profit split that sells nothing below the deal's
+     * minimum profit. Absent on a split saved before this was recorded.
+     */
+    minProfit?: boolean
   } | null
   /**
    * Spec 242 §4.3: a bot-driven limit / chasing close in progress — when it was

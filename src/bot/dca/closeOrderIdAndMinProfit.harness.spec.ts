@@ -401,7 +401,18 @@ const make = (
   const markets = () => bot.sent.filter((x: any) => x.type === 'MARKET')
   const resting = () =>
     orders.filter((x) => x.typeOrder === 'dealTP' && x.status === 'NEW')
-  return { bot, deal, orders, fire, signal, restart, timer, markets, resting }
+  return {
+    bot,
+    deal,
+    orders,
+    fire,
+    signal,
+    restart,
+    timer,
+    markets,
+    resting,
+    settle,
+  }
 }
 
 /** A limit close saved on the deal, as a restarting bot finds it. */
@@ -814,5 +825,100 @@ describe('limit close with a changed order id, and its minimum profit (spec 542)
     expect(
       h.bot.logs.some((l: string) => l.includes('D-TP') && /not found/.test(l)),
     ).to.equal(true)
+  })
+})
+
+describe('the last slice of a split close through the real close (spec 543)', () => {
+  const last = (execution: any = {}) => {
+    const h = make({ settings: MIN })
+    h.bot.market = ABOVE
+    h.bot.splitCloses = new Map([
+      [
+        DEAL_ID,
+        {
+          stage: 'tp',
+          side: 'SELL',
+          execution: {
+            mode: 'split',
+            slices: 2,
+            sliceIntervalSec: 5,
+            sliceMode: 'market',
+            ...execution,
+          },
+          triggerPrice: TRIGGER,
+          sizes: [QTY / 2, QTY / 2],
+          index: 1,
+          remaining: QTY / 2,
+          sliceStartedAt: Date.now(),
+          closeTrigger: DCACloseTriggerEnum.tp,
+          minProfit: true,
+        },
+      ],
+    ])
+    const marks = () => [
+      h.bot.splitCloses.size,
+      h.bot.splitFinalizing?.size ?? 0,
+      h.bot.closeReplacements?.size ?? 0,
+    ]
+    const send = async () => {
+      await h.bot.placeSplitSlice(DEAL_ID)
+      await h.settle()
+    }
+    return { ...h, marks, send }
+  }
+
+  it('§2.1 above the minimum it closes the deal once', async () => {
+    const h = last()
+    await h.send()
+    expect(h.markets()).to.have.length(1)
+    expect(h.bot.rebuilt).to.equal(0)
+    expect(h.marks()).to.deep.equal([0, 0, 0])
+  })
+
+  it('§2.1 below the minimum it waits, and the close does not give up', async () => {
+    const h = last()
+    h.bot.market = BELOW
+    await h.send()
+    expect(h.bot.sent).to.have.length(0)
+    expect(h.bot.rebuilt).to.equal(0)
+    expect(h.marks()).to.deep.equal([1, 0, 0])
+    clearTimeout(h.bot.splitCloses.get(DEAL_ID).timer)
+  })
+
+  for (const sliceMode of ['market', 'chase']) {
+    it(`§2.1 ${sliceMode}: the price falls after the split let go: given up, orders back`, async () => {
+      const h = last({ sliceMode })
+      const clear = h.bot.clearSplitClose.bind(h.bot)
+      h.bot.clearSplitClose = (...a: any[]) => {
+        clear(...a)
+        h.bot.market = BELOW
+      }
+      await h.send()
+      expect(h.bot.sent).to.have.length(0)
+      expect(h.bot.rebuilt).to.equal(1)
+      expect(h.marks()).to.deep.equal([0, 0, 0])
+      expect(h.deal.status).to.equal('open')
+    })
+  }
+
+  it('§2.1 a resting last slice goes to market only with the minimum', async () => {
+    const h = last({ sliceMode: 'limit', timeoutSec: 60 })
+    await h.send()
+    expect(h.resting()).to.have.length(1)
+    const expire = async () => {
+      const t = h.bot.restingTpTimers.get(DEAL_ID)
+      const run = t._onTimeout
+      clearTimeout(t)
+      await run()
+      await h.settle()
+    }
+    h.bot.market = BELOW
+    await expire()
+    expect(h.resting()).to.have.length(1)
+    expect(h.markets()).to.have.length(0)
+    h.bot.market = ABOVE
+    await expire()
+    expect(h.markets()).to.have.length(1)
+    expect(h.marks()).to.deep.equal([0, 0, 0])
   })
 })

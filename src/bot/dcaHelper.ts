@@ -1708,6 +1708,10 @@ function createDCABotHelper<
         sliceStartedAt: number
         timer?: NodeJS.Timeout
         closeTrigger?: DCACloseTriggerEnum
+        /** Spec 543 — no slice is sold below the deal's minimum profit. */
+        minProfit?: boolean
+        /** Waiting for the minimum profit, so the wait is logged once. */
+        belowMinProfit?: boolean
       }
     >
     /** Deals whose next `closeDealById` is the split's own final close. */
@@ -37110,6 +37114,12 @@ function createDCABotHelper<
         )
         return false
       }
+      // Decided by what started the split: a restart no longer knows it.
+      const minProfit = await this.signalCloseHasMinProfit(
+        findDeal,
+        closeTrigger,
+        stage === 'sl',
+      )
       // Nothing new rests on the deal while it is closed in slices, and its
       // DCA orders go: a split stop loss must not keep buying.
       this.allowToPlaceOrders.set(dealId, false)
@@ -37131,6 +37141,7 @@ function createDCABotHelper<
         remaining: sizes[0],
         sliceStartedAt: Date.now(),
         closeTrigger,
+        minProfit,
       })
       // Persist before the first slice goes out, so a restart in between
       // resumes the split instead of resting a full-size take profit.
@@ -37354,6 +37365,9 @@ function createDCABotHelper<
             : fresh.deal.closeTrigger === DCACloseTriggerEnum.manual
               ? DCACloseTriggerEnum.manual
               : DCACloseTriggerEnum.tp,
+        // Spec 543 §2.3 — only as saved: the trigger above is a guess, and a
+        // trailing close has no minimum.
+        minProfit: split.minProfit,
       })
       this.handleLog(
         `Deal ${dealId} split order resumed after restart: ${sizes.length} slices [${sizes.join(', ')}] left`,
@@ -37551,6 +37565,9 @@ function createDCABotHelper<
             remaining: st.remaining,
             ...(st.orderId ? { orderId: st.orderId } : {}),
             ...(entry && st === entry && entry.funds ? { funds: true } : {}),
+            ...(exit?.minProfit !== undefined
+              ? { minProfit: exit.minProfit }
+              : {}),
           }
         : null
       const ctx = over ? undefined : this.closeExecutionContext?.get(dealId)
@@ -37598,6 +37615,42 @@ function createDCABotHelper<
       this.persistExecutionState(dealId)
     }
 
+    /**
+     * Spec 543 §2.1 — true when the split must not sell now: its profit is
+     * below the minimum, or no price confirms it. Nothing is sent, the slice
+     * keeps its place and its quantity, and `again` runs in 5 s. Also true when
+     * the split ended while the price was read.
+     */
+    private async waitsForMinProfit(
+      dealId: string,
+      market: boolean,
+      again: () => unknown,
+    ): Promise<boolean> {
+      const st = this.splitCloses?.get(dealId)
+      const deal = this.getDeal(dealId)
+      if (!st?.minProfit || !deal) {
+        return false
+      }
+      const verdict = await this.minProfitVerdict(deal, market).catch(
+        () => 'unknown' as const,
+      )
+      if (this.splitCloses?.get(dealId) !== st) {
+        return true
+      }
+      if (verdict === 'met') {
+        st.belowMinProfit = false
+        return false
+      }
+      if (!st.belowMinProfit) {
+        st.belowMinProfit = true
+        this.handleLog(
+          `Deal ${dealId} split order: ${verdict === 'below' ? 'profit below the minimum' : 'minimum profit cannot be confirmed'}; paused`,
+        )
+      }
+      this.armSplitTimer(dealId, 5_000, () => void again())
+      return true
+    }
+
     /** Place the current slice, or the final close for the last one. */
     private async placeSplitSlice(dealId: string) {
       const st = this.splitCloses?.get(dealId)
@@ -37619,9 +37672,11 @@ function createDCABotHelper<
         })
       ) {
         if (e.onFloor === 'market') {
-          this.handleLog(
-            `Deal ${dealId} split order: price ${last} past the ${e.floorPerc}% floor; executing the rest at market`,
-          )
+          if (!st.belowMinProfit) {
+            this.handleLog(
+              `Deal ${dealId} split order: price ${last} past the ${e.floorPerc}% floor; executing the rest at market`,
+            )
+          }
           return this.finishSplitClose(dealId, true)
         }
         this.handleLog(
@@ -37632,6 +37687,14 @@ function createDCABotHelper<
       }
       if (st.index >= st.sizes.length - 1) {
         return this.finishSplitClose(dealId, e.sliceMode === 'market')
+      }
+      if (
+        st.minProfit &&
+        (await this.waitsForMinProfit(dealId, e.sliceMode === 'market', () =>
+          this.placeSplitSlice(dealId),
+        ))
+      ) {
+        return
       }
       const chase = e.sliceMode !== 'market'
       const fixed = e.sliceMode === 'limit'
@@ -37811,6 +37874,14 @@ function createDCABotHelper<
         return
       }
       if (timeoutMs > 0 && Date.now() - st.sliceStartedAt >= timeoutMs) {
+        if (
+          st.minProfit &&
+          (await this.waitsForMinProfit(dealId, true, () =>
+            this.repriceSplitSlice(dealId),
+          ))
+        ) {
+          return
+        }
         this.handleLog(
           `Deal ${dealId} split order: slice ${st.index + 1} timed out; executing it at market`,
         )
@@ -37853,7 +37924,9 @@ function createDCABotHelper<
       this.handleLog(
         `Deal ${dealId} split order: slice ${st.index + 1} was not accepted; closing the rest in one order`,
       )
-      return this.finishSplitClose(dealId, market)
+      const finish = (): Promise<void> =>
+        this.finishSplitClose(dealId, market, finish)
+      return finish()
     }
 
     /** A slice finished through a cancel that reported it fully executed. */
@@ -37891,9 +37964,14 @@ function createDCABotHelper<
 
     /**
      * The last slice: the deal's ordinary close, which books its result. A
-     * chasing last slice keeps the split's re-price, cap and timeout.
+     * chasing last slice keeps the split's re-price, cap and timeout. `again`
+     * is what runs after a wait for the minimum profit (spec 543).
      */
-    private async finishSplitClose(dealId: string, market: boolean) {
+    private async finishSplitClose(
+      dealId: string,
+      market: boolean,
+      again: () => unknown = () => this.placeSplitSlice(dealId),
+    ) {
       const st = this.splitCloses?.get(dealId)
       if (!st) {
         return
@@ -37904,68 +37982,27 @@ function createDCABotHelper<
         // The open slice filled meanwhile; its fill moves the split on.
         return
       }
+      if (st.minProfit) {
+        if (st.orderId) {
+          st.remaining = left
+          st.orderId = undefined
+        }
+        if (await this.waitsForMinProfit(dealId, market, again)) {
+          return
+        }
+      }
       const e = st.execution
       this.clearSplitClose(dealId)
       if (!market && e.sliceMode === 'limit') {
         // Last slice rests at the level like the others.
-        ;(this.splitFinalizing ??= new Set()).add(dealId)
-        try {
-          await this.closeDealById(
-            this.botId,
-            dealId,
-            CloseDCATypeEnum.closeByLimit,
-            undefined,
-            false,
-            false,
-            undefined,
-            `${st.triggerPrice}`,
-            undefined,
-            st.stage === 'sl',
-            st.closeTrigger,
-          )
-        } finally {
-          this.splitFinalizing?.delete(dealId)
-        }
+        await this.sendSplitFinalClose(dealId, st, false, `${st.triggerPrice}`)
         const timeoutMs = (e.timeoutSec ?? 0) * 1000
         if (timeoutMs > 0) {
-          ;(this.restingTpTimers ??= new Map()).set(
-            dealId,
-            setTimeout(() => {
-              this.restingTpTimers?.delete(dealId)
-              const deal = this.getDeal(dealId)
-              if (deal?.deal.status === DCADealStatusEnum.open) {
-                this.handleLog(
-                  `Deal ${dealId} split order: last slice timed out; executing the rest at market`,
-                )
-                ;(this.splitFinalizing ??= new Set()).add(dealId)
-                void this.closeDealById(
-                  this.botId,
-                  dealId,
-                  CloseDCATypeEnum.closeByMarket,
-                  undefined,
-                  true,
-                  false,
-                  undefined,
-                  undefined,
-                  undefined,
-                  st.stage === 'sl',
-                  st.closeTrigger,
-                ).finally(() => this.splitFinalizing?.delete(dealId))
-              }
-            }, timeoutMs),
-          )
+          this.armLastSliceTimeout(dealId, st, timeoutMs)
         }
         return
       }
       if (!market) {
-        const d = this.getDeal(dealId)
-        const minProfit =
-          !!d &&
-          (await this.signalCloseHasMinProfit(
-            d,
-            st.closeTrigger,
-            st.stage === 'sl',
-          ))
         ;(this.closeExecutionContext ??= new Map()).set(dealId, {
           execution: {
             mode: 'chase',
@@ -37976,11 +38013,32 @@ function createDCABotHelper<
           triggerPrice: st.triggerPrice,
           startedAt: Date.now(),
           book: e.sliceMode === 'chase',
-          minProfit,
+          minProfit: !!st.minProfit,
         })
         ;(this.closeReplacements ??= new Set()).add(dealId)
       }
+      await this.sendSplitFinalClose(dealId, st, market)
+    }
+
+    /**
+     * The split's own close. The split is already cleared, so below its
+     * minimum profit `closeDealById` gives the close up and puts the deal's
+     * orders back, as for any other running close (spec 542 §2.2).
+     */
+    private async sendSplitFinalClose(
+      dealId: string,
+      st: {
+        stage: 'tp' | 'sl'
+        closeTrigger?: DCACloseTriggerEnum
+        minProfit?: boolean
+      },
+      market: boolean,
+      price?: string,
+    ) {
       ;(this.splitFinalizing ??= new Set()).add(dealId)
+      if (st.minProfit) {
+        ;(this.closeReplacements ??= new Set()).add(dealId)
+      }
       try {
         await this.closeDealById(
           this.botId,
@@ -37991,15 +38049,60 @@ function createDCABotHelper<
           undefined,
           market,
           false,
-          undefined,
-          undefined,
+          st.minProfit,
+          price,
           undefined,
           st.stage === 'sl',
           st.closeTrigger,
         )
       } finally {
         this.splitFinalizing?.delete(dealId)
+        if (st.minProfit && (market || price)) {
+          // Only a chasing close reads the mark itself.
+          this.closeReplacements?.delete(dealId)
+        }
       }
+    }
+
+    /**
+     * A last slice resting at the level goes to market after its timeout. With
+     * a minimum profit it rests on until the market price makes it.
+     */
+    private armLastSliceTimeout(
+      dealId: string,
+      st: {
+        stage: 'tp' | 'sl'
+        closeTrigger?: DCACloseTriggerEnum
+        minProfit?: boolean
+      },
+      ms: number,
+    ) {
+      const timer = setTimeout(async () => {
+        const deal = this.getDeal(dealId)
+        if (deal?.deal.status !== DCADealStatusEnum.open) {
+          this.restingTpTimers?.delete(dealId)
+          return
+        }
+        if (st.minProfit) {
+          const verdict = await this.minProfitVerdict(deal, true).catch(
+            () => 'unknown' as const,
+          )
+          if (this.restingTpTimers?.get(dealId) !== timer) {
+            // Another close took the deal while the price was read.
+            return
+          }
+          if (verdict !== 'met') {
+            this.armLastSliceTimeout(dealId, st, 5_000)
+            return
+          }
+        }
+        this.restingTpTimers?.delete(dealId)
+        this.handleLog(
+          `Deal ${dealId} split order: last slice timed out; executing the rest at market`,
+        )
+        void this.sendSplitFinalClose(dealId, st, true)
+      }, ms)
+      ;(this.restingTpTimers ??= new Map()).set(dealId, timer)
     }
 
     /**
