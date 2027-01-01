@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.162.6] - 2027-01-01
+
+### Fixed
+
+- A DCA order that waits for the price to return to its level is no longer given up after a day, and the bot no longer says it stopped re-sending it.
+
 ## [1.162.5] - 2027-01-01
 
 ### Fixed
