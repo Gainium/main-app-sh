@@ -3080,6 +3080,12 @@ export type ChangeTrailAction =
 export type ChangeTrailOptions = {
   action?: ChangeTrailAction
   reason?: string
+  /**
+   * How the bot's own settings-change event is written (main-app spec 638):
+   * its title, a change made outside the bot's settings, or not at all. Not
+   * part of the change trail.
+   */
+  event?: { title?: string; extra?: string; skip?: boolean }
 }
 
 export type ChangeTrailChange = {

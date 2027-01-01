@@ -56,6 +56,10 @@ import {
   type SignalBotInput,
 } from './signal/signalLegSettings'
 import {
+  describeSignalSettingsChange,
+  signalLegEvents,
+} from './signal/signalChangeEvent'
+import {
   recordSignalRefusal,
   signalLogFilter,
   type SignalLogFilters,
@@ -204,7 +208,7 @@ import {
   convertComboBotToArray,
   convertDCABot,
   convertDCABotToArray,
-  getSettingsChangeDescription,
+  botChangeDescription,
   getObjectsDiff,
   combineMaps,
   convertHedgeComboBotToArray,
@@ -5679,6 +5683,14 @@ class Bot<T extends UserSchema = UserSchema> {
         id: input.id,
         long: leg(StrategyEnum.long, `${long._id}`),
         short: leg(StrategyEnum.short, `${short._id}`),
+        signalChange: describeSignalSettingsChange(
+          resolveSignalSettings(
+            null,
+            !!long.settings.futures,
+            stored.data.result.signalSettings,
+          ),
+          signalSettings,
+        ),
       },
       userId,
       paperContext,
@@ -7053,23 +7065,32 @@ class Bot<T extends UserSchema = UserSchema> {
           }
         }
       }
-      this.botEventDb.createData({
-        userId: saveBotRequest.data.userId,
-        botId: saveBotRequest.data._id,
-        botType: BotType.dca,
-        event: BOT_CHANGE_EVENT,
-        description: `DCA bot settings were changed ${getSettingsChangeDescription(
-          { ...settings },
-          { ...oldSettings.settings },
-        )}`,
-        metadata: JSON.stringify(
-          getObjectsDiff(
-            { ...oldSettings.settings },
-            { ...oldSettings.settings, ...settings },
-          ),
+      const changeText = [
+        // As saved: what the save corrects (venue flags) is not a change.
+        botChangeDescription(
+          { settings: set.$set.settings, vars, pairSource },
+          oldSettings,
         ),
-        paperContext,
-      })
+        trail?.event?.extra,
+      ]
+        .filter(Boolean)
+        .join(', ')
+      if (changeText && !trail?.event?.skip) {
+        this.botEventDb.createData({
+          userId: saveBotRequest.data.userId,
+          botId: saveBotRequest.data._id,
+          botType: BotType.dca,
+          event: BOT_CHANGE_EVENT,
+          description: `${trail?.event?.title ?? 'DCA bot settings were changed'} ${changeText}`,
+          metadata: JSON.stringify(
+            getObjectsDiff(
+              { ...oldSettings.settings },
+              { ...oldSettings.settings, ...settings },
+            ),
+          ),
+          paperContext,
+        })
+      }
       this.recordChangeTrail({
         userId: saveBotRequest.data.userId,
         botId: `${saveBotRequest.data._id}`,
@@ -7368,23 +7389,32 @@ class Bot<T extends UserSchema = UserSchema> {
           }
         }
       }
-      this.botEventDb.createData({
-        userId: saveBotRequest.data.userId,
-        botId: saveBotRequest.data._id,
-        botType: BotType.combo,
-        event: BOT_CHANGE_EVENT,
-        description: `Combo bot settings were changed ${getSettingsChangeDescription(
-          { ...settings },
-          { ...oldSettings.settings },
-        )}`,
-        metadata: JSON.stringify(
-          getObjectsDiff(
-            { ...oldSettings.settings },
-            { ...oldSettings.settings, ...settings },
-          ),
+      const changeText = [
+        // As saved: what the save corrects (venue flags) is not a change.
+        botChangeDescription(
+          { settings: set.$set.settings, vars, pairSource },
+          oldSettings,
         ),
-        paperContext,
-      })
+        trail?.event?.extra,
+      ]
+        .filter(Boolean)
+        .join(', ')
+      if (changeText && !trail?.event?.skip) {
+        this.botEventDb.createData({
+          userId: saveBotRequest.data.userId,
+          botId: saveBotRequest.data._id,
+          botType: BotType.combo,
+          event: BOT_CHANGE_EVENT,
+          description: `${trail?.event?.title ?? 'Combo bot settings were changed'} ${changeText}`,
+          metadata: JSON.stringify(
+            getObjectsDiff(
+              { ...oldSettings.settings },
+              { ...oldSettings.settings, ...settings },
+            ),
+          ),
+          paperContext,
+        })
+      }
       this.recordChangeTrail({
         userId: saveBotRequest.data.userId,
         botId: `${saveBotRequest.data._id}`,
@@ -7579,6 +7609,8 @@ class Bot<T extends UserSchema = UserSchema> {
       short: Partial<ComboBotSettings> & { id: string; vars?: BotVars | null }
       id: string
       sharedSettings?: HedgeBotSettings
+      /** Spec 638: what `changeSignalBot` changed on the container itself. */
+      signalChange?: string
     },
     userId: string,
     paperContext: boolean,
@@ -7726,19 +7758,41 @@ class Bot<T extends UserSchema = UserSchema> {
         })
       }
     }
+    // Spec 638: one Signal Bot save is one event. Compared before the saves.
+    const legChange = (strategy: StrategyEnum) => {
+      const old = bot.data.result.bots.find(
+        (b) => b.settings.strategy === strategy,
+      )
+      const {
+        id: _id,
+        vars,
+        ...settings
+      } = strategy === StrategyEnum.long ? long : short
+      return old ? botChangeDescription({ settings, vars }, old) : ''
+    }
+    const legEvents = signalBot
+      ? signalLegEvents(
+          legChange(StrategyEnum.long),
+          legChange(StrategyEnum.short),
+          input.signalChange,
+        )
+      : null
     await Promise.all(
-      bot.data.result.bots.map(
-        async (b) =>
-          await this.callExternalBotService(
-            BotType.dca,
-            'changeDCABot',
-            false,
-            b.settings.strategy === StrategyEnum.long ? long : short,
-            userId,
-            paperContext,
-            changed,
-          ),
-      ),
+      bot.data.result.bots.map(async (b) => {
+        const isLong = b.settings.strategy === StrategyEnum.long
+        return await this.callExternalBotService(
+          BotType.dca,
+          'changeDCABot',
+          false,
+          isLong ? long : short,
+          userId,
+          paperContext,
+          changed,
+          ...(legEvents
+            ? [undefined, { event: isLong ? legEvents.long : legEvents.short }]
+            : []),
+        )
+      }),
     )
 
     return await this.getBot(

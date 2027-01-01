@@ -1,6 +1,7 @@
 import { botDb, comboBotDb, dcaBotDb, globalVarsDb, pairDb } from '../db/dbInit'
 import { matchErrorRuleSubType } from './errorRulesCache'
 import {
+  type BotPairSource,
   BotType,
   BotVars,
   type ComboBotSettings,
@@ -29,6 +30,7 @@ import utils from '../utils'
 import { detailedDiff } from 'deep-object-diff'
 import { ProjectionFields } from 'mongoose'
 import { singlePositionSettingsError } from './dca/singlePosition'
+import { describeValueChange } from './settingsChangeText'
 const { mapToArray, mapToObject } = utils
 
 export const convertDCABot = (input: ClearDCABotSchema): ClearDCABotSchema => {
@@ -427,6 +429,26 @@ const botSettingsKeyToPropertyName = (
       return 'Single position per pair'
     case 'maxPositionEntries':
       return 'Max entries per position'
+    case 'entryExecution':
+      return 'Entry execution'
+    case 'dcaExecution':
+      return 'DCA execution'
+    case 'tpExecution':
+      return 'Take profit execution'
+    case 'slExecution':
+      return 'Stop loss execution'
+    case 'pair':
+      return 'Pairs'
+    case 'indicators':
+      return 'Indicators'
+    case 'indicatorGroups':
+      return 'Indicator groups'
+    case 'multiTp':
+      return 'TP targets'
+    case 'multiSl':
+      return 'SL targets'
+    case 'dcaCustom':
+      return 'Custom DCA orders'
     default:
       return key
   }
@@ -445,28 +467,61 @@ export const getSettingsChangeDescription = (
 ) => {
   const result: string[] = []
   Object.keys(settings).forEach((key: string) => {
-    if (
-      settings[key] !== oldSettings[key] &&
-      typeof oldSettings[key] !== 'undefined'
-    ) {
-      if (!Array.isArray(oldSettings[key])) {
-        // hodlNextBuy is a timestamp; daily timers only use its (UTC) date,
-        // with hodlAt applied in the user's timezone
-        const format = (value: unknown) =>
-          key === 'hodlNextBuy' && Number(value) > 0
-            ? (settings.hodlHourly ?? oldSettings.hodlHourly)
-              ? `${new Date(Number(value)).toISOString().slice(0, 16).replace('T', ' ')} UTC`
-              : new Date(Number(value)).toISOString().slice(0, 10)
-            : value
-        result.push(
-          `${botSettingsKeyToPropertyName(
-            key as keyof ClearDCABotSchema['settings'],
-          )}: ${format(oldSettings[key])} -> ${format(settings[key])}`,
-        )
-      }
+    // A key the save leaves undefined keeps its stored value.
+    if (settings[key] === undefined) return
+    // hodlNextBuy is a timestamp; daily timers only use its (UTC) date,
+    // with hodlAt applied in the user's timezone
+    const format = (value: unknown) =>
+      key === 'hodlNextBuy' && Number(value) > 0
+        ? (settings.hodlHourly ?? oldSettings.hodlHourly)
+          ? `${new Date(Number(value)).toISOString().slice(0, 16).replace('T', ' ')} UTC`
+          : new Date(Number(value)).toISOString().slice(0, 10)
+        : value
+    const change = describeValueChange(
+      key,
+      oldSettings[key],
+      settings[key],
+      format,
+    )
+    if (change) {
+      result.push(
+        `${botSettingsKeyToPropertyName(
+          key as keyof ClearDCABotSchema['settings'],
+        )}: ${change}`,
+      )
     }
   })
   return result.join(', ')
+}
+
+type BotChange = {
+  settings?: object
+  vars?: BotVars | null
+  pairSource?: BotPairSource | null
+}
+
+/** Everything a bot save changes, for its event. Empty = nothing changed. */
+export const botChangeDescription = (save: BotChange, stored: BotChange) => {
+  const bindings = (vars?: BotVars | null) =>
+    (vars?.paths ?? [])
+      .map((p) => `${p.path}=${p.variable}`)
+      .sort()
+      .join()
+  return [
+    getSettingsChangeDescription(
+      { ...save.settings } as Record<string, unknown>,
+      { ...stored.settings } as Record<string, unknown>,
+    ),
+    save.vars !== undefined && bindings(save.vars) !== bindings(stored.vars)
+      ? 'Global variables changed'
+      : '',
+    save.pairSource !== undefined &&
+    save.pairSource?.listId !== stored.pairSource?.listId
+      ? 'Followed coin list changed'
+      : '',
+  ]
+    .filter(Boolean)
+    .join(', ')
 }
 
 export const futuresPosition = 'Futures position'
