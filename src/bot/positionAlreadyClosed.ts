@@ -36,3 +36,16 @@ export function isPositionAlreadyClosedReason(text: string): boolean {
     (r) => haystack.indexOf(normalizeReason(r)) !== -1,
   )
 }
+
+/**
+ * The paper simulator's "no position to reduce". Kept out of
+ * {@link positionAlreadyClosedReasons}: the simulator answers from memory, so
+ * the caller must confirm it with a position read before it closes a deal.
+ */
+export function isPaperPositionGoneReason(text: string): boolean {
+  return (
+    normalizeReason(`${text ?? ''}`).indexOf(
+      normalizeReason('Reduce order is rejected'),
+    ) !== -1
+  )
+}

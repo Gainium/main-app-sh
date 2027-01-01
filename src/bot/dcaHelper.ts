@@ -192,7 +192,10 @@ import {
   looksLikeQtyFromPrice,
   repairRestoredDcaLadder,
 } from './dca/restoredLadderRepair'
-import { isPositionAlreadyClosedReason } from './positionAlreadyClosed'
+import {
+  isPaperPositionGoneReason,
+  isPositionAlreadyClosedReason,
+} from './positionAlreadyClosed'
 import {
   isAmbiguousOrderFailure,
   isPlacementReadBackMiss,
@@ -11593,6 +11596,30 @@ function createDCABotHelper<
     }
 
     /**
+     * Spec 635. The simulator refused a closing order of a paper deal because
+     * it has no position to reduce, and its stored positions agree. A position
+     * that is still there, or a read that fails, answers `false`.
+     */
+    private async paperPositionConfirmedGone(
+      symbol: string,
+      reason: string,
+    ): Promise<boolean> {
+      if (!this.data?.paperContext || !isPaperPositionGoneReason(reason)) {
+        return false
+      }
+      const probe = await this.readVenuePositionProbe(symbol, true)
+      return (
+        !!probe &&
+        reconcileDealAgainstVenue(
+          probe,
+          symbol,
+          this.isLong ? 'LONG' : 'SHORT',
+          !!this.hedge,
+        ).closeDeal
+      )
+    }
+
+    /**
      * Spec 285 §4.1. Does another DCA or combo bot of this user trade the
      * OPPOSITE direction on `symbol` on this account? Only then can this
      * bot's entries net against another bot's position, so only then is an
@@ -14818,6 +14845,11 @@ function createDCABotHelper<
                           findDeal.deal.symbol.symbol,
                         )
                       : null
+                    const paperPositionGone =
+                      await this.paperPositionConfirmedGone(
+                        findDeal.deal.symbol.symbol,
+                        result,
+                      )
                     if (
                       this.isNotionalReason(result) &&
                       count < this.slippageRetry &&
@@ -14844,8 +14876,9 @@ function createDCABotHelper<
                         count + 1,
                       )
                     } else if (
-                      this.isPositionAlreadyClosedReason(result) &&
-                      !heldAgainstSide
+                      (this.isPositionAlreadyClosedReason(result) &&
+                        !heldAgainstSide) ||
+                      paperPositionGone
                     ) {
                       // The exchange says there is no position left to reduce,
                       // so the closing order can never be placed. Without this
