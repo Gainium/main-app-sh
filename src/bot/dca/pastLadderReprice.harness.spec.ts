@@ -17,7 +17,7 @@ process.env.NODE_ENV = 'testing'
  *
  * Run: `npm test` (mocha) from core/.
  */
-import { describe, it, before, beforeEach, after } from 'mocha'
+import { describe, it, before, beforeEach, after, afterEach } from 'mocha'
 import { expect } from 'chai'
 import { createRequire } from 'module'
 import {
@@ -367,5 +367,88 @@ describe('spec 294: DCA orders past the deal ladder', () => {
       166.43,
     ])
     expect(res?.status).to.equal('NEW')
+  })
+
+  describe('spec 434 §2: a held level is not given up', () => {
+    const HOUR = 3600e3
+    const realNow = Date.now
+    let clock = 0
+    beforeEach(() => {
+      clock = Date.UTC(2026, 11, 29, 12)
+      Date.now = () => clock
+    })
+    afterEach(() => {
+      Date.now = realNow
+    })
+    /** A bot process started over the same Redis, as after a restart. */
+    const start = (market: { price: number }, band: number) => {
+      const bot = build(DCA, market, band)
+      bot.told = [] as any[][]
+      bot.logs = [] as string[]
+      bot.postUserNotice = async (...a: any[]) => {
+        bot.told.push(a)
+      }
+      bot.handleLog = (m: string) => {
+        bot.logs.push(`${m}`)
+      }
+      // The engine wants every level on the book and none of them rests.
+      const deal = bot.deals.get(DEAL)
+      deal.currentOrders = deal.initialOrders
+      bot.getOrdersByStatusAndDealId = () => []
+      return bot
+    }
+    const givenUpTold = (bots: any[]) =>
+      bots.flatMap((b) => b.told).filter((a) => a.includes('Order given up'))
+    const givenUpLogs = (bots: any[]) =>
+      bots.flatMap((b) => b.logs).filter((m) => /: givenUp$/.test(m))
+
+    it('refused below the minimum after every restart for more than 24 h, it stays held and is placed at its own price when the market returns', async () => {
+      const market = { price: 160 }
+      const bots: any[] = []
+      for (let h = 0; h <= 40; h += 5) {
+        const bot = start(market, 0.005)
+        bots.push(bot)
+        await bot.sendOrderToExchange(dcaOrder(166.43, 0.031), false)
+        expect(givenUpTold(bots), `told after ${h} h`).to.deep.equal([])
+        expect(
+          bot.venueCalls.map((r: any) => +r.price),
+          `restart at ${h} h: sent, moved to the market, refused`,
+        ).to.deep.equal([166.43, 160])
+        await bot.sendOrderToExchange(dcaOrder(166.43, 0.031), false)
+        expect(bot.venueCalls, `held after ${h} h`).to.have.length(2)
+        clock += 5 * HOUR
+      }
+      expect(givenUpLogs(bots)).to.deep.equal([])
+
+      // The price is back, for the process holding it and for a new one.
+      market.price = 166.5
+      for (const bot of [bots[bots.length - 1], start(market, 0.005)]) {
+        bot.venueCalls.length = 0
+        const res = await bot.sendOrderToExchange(
+          dcaOrder(166.43, 0.031),
+          false,
+        )
+        expect(bot.venueCalls.map((r: any) => +r.price)).to.deep.equal([166.43])
+        expect(+bot.venueCalls[0].quantity, 'size unchanged').to.equal(0.031)
+        expect(res?.status).to.equal('NEW')
+      }
+    })
+
+    it('not changing: a level refused below the minimum at its own price is given up after 24 h and told once', async () => {
+      // Worth 3.33 USDT at its own price, the market above it: never moved.
+      const market = { price: 170 }
+      const bots: any[] = []
+      for (let h = 0; h <= 30; h += 5) {
+        const bot = start(market, 0.005)
+        bots.push(bot)
+        await bot.sendOrderToExchange(dcaOrder(166.43, 0.02), false)
+        clock += 5 * HOUR
+      }
+      expect(givenUpLogs(bots)).to.have.length(1)
+      expect(givenUpTold(bots)).to.have.length(1)
+      const last = bots[bots.length - 1]
+      expect(last.venueCalls, 'not sent once given up').to.deep.equal([])
+      expect(notices(last)).to.deep.equal([])
+    })
   })
 })

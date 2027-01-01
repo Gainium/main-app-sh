@@ -14564,12 +14564,15 @@ class MainBot<T extends IMainBot> {
                   at: Date.now(),
                 },
               })
-              // Spec 434: one more refusal on this order's give-up clock.
-              refusalGaveUp = await this.noteRefusalForGiveUp(
-                order,
-                `${request.reason ?? ''}`,
-                refusalSubType,
-              )
+              // Spec 434: one more refusal on this order's give-up clock. A
+              // level held past the ladder waits on the price: not counted.
+              if (heldPastLadderAt === undefined) {
+                refusalGaveUp = await this.noteRefusalForGiveUp(
+                  order,
+                  `${request.reason ?? ''}`,
+                  refusalSubType,
+                )
+              }
               // The market for the pair is closed: written off under this
               // id, but kept by level and placed again later. Spec 248.
               if (refusalGaveUp) {
