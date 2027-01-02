@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.162.26] - 2027-01-02
+
+### Fixed
+
+- A restart no longer restores a DCA deal from before funds were added to it
+
 ## [1.162.25] - 2027-01-02
 
 ### Fixed
