@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.162.22] - 2027-01-02
+
+### Fixed
+
+- When a grid bot restarts, an old order whose cancellation the exchange confirms a moment late is now recorded as cancelled. It could keep showing as open.
+
 ## [1.162.21] - 2027-01-02
 
 ### Fixed
