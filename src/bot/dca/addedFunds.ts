@@ -34,6 +34,8 @@ export type AddedFundsMatch<R> = {
   repeats: R[]
   /** Entries with no id and no row they could have come from. */
   unknown: FundsEntry[]
+  /** Entries with an id and no order of that id left to pair with. */
+  missing: FundsEntry[]
 }
 
 const apart = (a: number, b: number) =>
@@ -109,5 +111,6 @@ export function matchAddedFunds<R extends AddedRow>(
     unbooked: settled.filter((r) => !booked.has(r)),
     repeats: [...repeats.values()],
     unknown: left,
+    missing: funds.filter((e) => e.id && !byId.has(e)),
   }
 }

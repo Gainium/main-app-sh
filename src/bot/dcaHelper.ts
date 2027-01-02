@@ -25736,7 +25736,13 @@ function createDCABotHelper<
             // `processFilledOrder` is still queued for its own `updateDeal`,
             // which adds it to the ledger. Counting it here as well booked it
             // twice on a reload.
-            this.updateDealBalances(d, true)
+            if (this.keepsStoredLedger(d)) {
+              this.handleLog(
+                `Deal ${d.deal._id}: balances not rebuilt, an added funds entry matches no order`,
+              )
+            } else {
+              this.updateDealBalances(d, true)
+            }
             const comboLevels = this.combo ? this.recountComboLevels(d) : null
             const completeLevels =
               (this.getOrdersByStatusAndDealId({
@@ -45691,6 +45697,37 @@ function createDCABotHelper<
       )
     }
 
+    /** The deal's added-funds entries against its added-funds orders. */
+    private matchDealFunds(deal: ExcludeDoc<Deal>) {
+      return matchAddedFunds(
+        deal.funds ?? [],
+        this.getOrdersByStatusAndDealId({ dealId: `${deal._id}` }).filter(
+          (o) =>
+            o.typeOrder === TypeOrderEnum.dealRegular && isAddFundsOrder(o),
+        ),
+      )
+    }
+
+    /**
+     * Spec `645`: a rebuild reads the orders, so funds whose order is not
+     * there would leave the ledger. A ledger that is lost anyway is rebuilt.
+     */
+    private keepsStoredLedger({ deal }: FullDeal<ExcludeDoc<Deal>>) {
+      const { initialBalances: initial, currentBalances: current } = deal
+      if (
+        this.combo ||
+        !deal.funds?.length ||
+        ![initial?.base, initial?.quote, current?.base, current?.quote].every(
+          Number.isFinite,
+        ) ||
+        (current.base === 0 && current.quote === 0)
+      ) {
+        return false
+      }
+      const { unknown, missing } = this.matchDealFunds(deal)
+      return unknown.length + missing.length > 0
+    }
+
     /**
      * Main-app spec `589`: pairs `deal.funds` with the deal's added-funds
      * orders and returns the orders that ended with a fill and have no entry.
@@ -45712,13 +45749,12 @@ function createDCABotHelper<
       const rows = this.getOrdersByStatusAndDealId({ dealId }).filter(
         (o) => o.typeOrder === TypeOrderEnum.dealRegular,
       )
-      const { funds, unbooked, repeats, unknown } = matchAddedFunds(
-        before,
-        rows.filter(isAddFundsOrder),
-      )
-      if (unknown.length) {
+      const { funds, unbooked, repeats, unknown, missing } =
+        this.matchDealFunds(deal)
+      const unmatched = unknown.length + missing.length
+      if (unmatched) {
         this.handleLog(
-          `Deal ${dealId}: ${unknown.length} added funds entries match no order, left as they are`,
+          `Deal ${dealId}: ${unmatched} added funds entries match no order, left as they are`,
         )
       }
       if (!repeats.length) {
@@ -45772,12 +45808,12 @@ function createDCABotHelper<
       // be the ones of halfway. Each start rebuilt them by booking repeats; with
       // none to book, nothing else does. Entries without an order are not in
       // the orders, so those deals keep what is stored.
-      const rebuild = !unknown.length
+      const rebuild = !unmatched
       if (rebuild) {
         await this.updateDealBalances(full, true)
       } else {
         this.handleLog(
-          `Deal ${dealId}: balances not rebuilt, ${unknown.length} added funds entries match no order`,
+          `Deal ${dealId}: balances not rebuilt, ${unmatched} added funds entries match no order`,
         )
       }
       const now = {

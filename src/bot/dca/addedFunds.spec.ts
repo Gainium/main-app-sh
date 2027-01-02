@@ -95,6 +95,28 @@ describe('added funds: entries and orders', () => {
     expect(ids(m.unbooked)).to.eql(['o1'])
   })
 
+  it('spec 645: an entry with an id and no order of it is missing', () => {
+    const e = { price: 7, qty: 7, id: 'gone' }
+    // An ordinary id is never matched by value to another order.
+    const m = matchAddedFunds([e, { price: 8, qty: 8 }], [row(1, 7, 7)])
+    expect(m.missing).to.eql([e])
+    expect(m.unknown).to.eql([{ price: 8, qty: 8 }])
+    expect(m.funds).to.eql([e, { price: 8, qty: 8 }])
+    expect(ids(m.unbooked)).to.eql(['o1'])
+  })
+
+  it('spec 645: nothing is missing when each entry has its order', () => {
+    const m = matchAddedFunds(
+      [
+        { price: 5, qty: 1, id: 'a1' },
+        { price: 10, qty: 3 },
+      ],
+      [row(1, 9, 2), row(2, 10, 3)],
+    )
+    expect(m.missing).to.eql([])
+    expect(m.unknown).to.eql([])
+  })
+
   it('a cancelled order counts for what it filled, an open one does not', () => {
     const m = matchAddedFunds(
       [],
