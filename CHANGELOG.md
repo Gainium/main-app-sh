@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.162.27] - 2027-01-02
+
+### Changed
+
+- Reverted an earlier change
+
 ## [1.162.26] - 2027-01-02
 
 ### Fixed
