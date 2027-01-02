@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.162.20] - 2027-01-02
+
+### Fixed
+
+- When a bot replaced a take profit that had already sold a part, the new one was sent at the old size. It now sells only what the deal still holds
+
 ## [1.162.19] - 2027-01-01
 
 ### Fixed
