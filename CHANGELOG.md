@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.162.29] - 2027-01-02
+
+### Fixed
+
+- A bot restart no longer drops funds added to a deal shortly before it: a deal whose saved copy is older than the added funds is loaded from the database
+- An open spot deal whose stored cost no longer matches its balances gets the right cost at a restart, so its value and % result are right again
+
 ## [1.162.28] - 2027-01-02
 
 ### Fixed
