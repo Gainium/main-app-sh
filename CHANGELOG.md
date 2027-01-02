@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.162.24] - 2027-01-02
+
+### Fixed
+
+- When an exchange reports an order as new only after its cancellation was confirmed, the bot no longer treats that order as open. Before, the next take profit update could cancel the old order again and leave the current take profit on the exchange next to its replacement.
+
 ## [1.162.23] - 2027-01-02
 
 ### Fixed
