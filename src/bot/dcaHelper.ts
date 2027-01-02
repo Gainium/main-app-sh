@@ -6116,24 +6116,32 @@ function createDCABotHelper<
      *
      * Written to `order` itself: the deal's current orders hold the same
      * object, and a later re-plan finds the order to cancel by price and size.
+     *
+     * Spec `641`: `replaced` is the take profit cancelled for this one, when it
+     * had sold a part. The size then follows what the deal still holds, down as
+     * well as up. `newlySold` is what its cancel added to the deal's sold part,
+     * taken off the plan when the order cannot be sized again. Returns false
+     * when the rest is too small to sell.
      */
     private async coverFillsSincePlan(
       symbol: string,
       dealId: string,
       order: Grid,
       filledAtPlan: number,
-    ): Promise<void> {
+      replaced?: { id: string; newlySold: number },
+    ): Promise<boolean> {
       if (
-        order.sl ||
         order.tpSlTarget ||
-        (this.entryFilledQty(dealId) <= filledAtPlan &&
-          !this.queuedEntryFills(dealId).orders.length)
+        (!replaced &&
+          (order.sl ||
+            (this.entryFilledQty(dealId) <= filledAtPlan &&
+              !this.queuedEntryFills(dealId).orders.length)))
       ) {
-        return
+        return true
       }
       const live = this.getDeal(dealId)
       if (!live) {
-        return
+        return true
       }
       const sized = await this.getTPOrder(
         symbol,
@@ -6144,17 +6152,43 @@ function createDCABotHelper<
         dealId,
         live.deal,
         false,
-        false,
+        !!order.sl,
         order.price,
       )
       const grids = [sized ?? []].flat()
+      if (replaced) {
+        const planned = order.qty
+        if (grids.length === 1) {
+          order.qty = grids[0].qty
+          const ed = await this.getExchangeInfo(symbol)
+          if (ed && order.qty * order.price < ed.quoteAsset.minAmount) {
+            // The rest is worth less than the smallest order at the planned
+            // price. Spec `043` §4.2 raises the price then, in every plan.
+            order.price = grids[0].price
+          }
+        } else if (!sized) {
+          order.qty = this.math.round(
+            planned - replaced.newlySold,
+            await this.baseAssetPrecision(symbol),
+            true,
+          )
+        }
+        const sellable = sized ? grids.length > 0 : order.qty > 0
+        if (!sellable || order.qty !== planned) {
+          this.handleLog(
+            `Deal ${dealId}: ${replaced.id} had sold a part when it was cancelled. ${order.newClientOrderId} ${sellable ? `sized ${order.qty} instead of ${planned}` : 'not sent, the rest is too small to sell'}`,
+          )
+        }
+        return sellable
+      }
       if (grids.length !== 1 || !(grids[0].qty > order.qty)) {
-        return
+        return true
       }
       this.handleLog(
         `Deal ${dealId}: a DCA order filled after ${order.newClientOrderId} was planned. Take profit sized ${grids[0].qty} instead of ${order.qty}`,
       )
       order.qty = grids[0].qty
+      return true
     }
     /**
      * Spec `449`. A take profit can sell more than the ledger holds when the
@@ -31251,6 +31285,10 @@ function createDCABotHelper<
                 // the deal was closed on those 6,012, and `buyRemainder` then
                 // market-sold the remaining 159,944 TURBO 3.06% under the
                 // 0.0010254 take-profit it had been waiting for.
+                const before = this.getDeal(dealId)
+                const soldBefore = before
+                  ? this.soldInTpHistory(before.deal)
+                  : 0
                 const result = await this.cancelOrderOnExchange(
                   tp[0],
                   true,
@@ -31262,8 +31300,40 @@ function createDCABotHelper<
                   this.endMethod(_id)
                   return
                 }
-              }
-              if (
+                // Spec `641`. `order` was sized before this cancel. Book what
+                // the old order sold, as the re-size cancel above does, and
+                // size the new one from what the deal holds now.
+                const live = this.getDeal(dealId)
+                if (this.botType === BotType.dca && live) {
+                  if (result && this.recordRebuildTpFill(live, result)) {
+                    this.saveDeal(live, { tpHistory: live.deal.tpHistory })
+                  }
+                  const sellable = await this.coverFillsSincePlan(
+                    symbol,
+                    dealId,
+                    order,
+                    entryFilledAtPlan,
+                    +(result || tp[0]).executedQty > 0
+                      ? {
+                          id: tp[0].clientOrderId,
+                          newlySold: Math.max(
+                            0,
+                            this.soldInTpHistory(live.deal) - soldBefore,
+                          ),
+                        }
+                      : undefined,
+                  )
+                  if (!sellable) {
+                    continue
+                  }
+                  if (acResizeTo !== undefined) {
+                    acResizeTo = Math.min(acResizeTo, order.qty)
+                  }
+                  if (acResizedFrom !== undefined) {
+                    acResizedFrom = Math.min(acResizedFrom, order.qty)
+                  }
+                }
+              } else if (
                 tp.length > 0 &&
                 restingTpQty > order.qty &&
                 !settings.useMultiTp
