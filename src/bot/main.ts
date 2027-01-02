@@ -72,6 +72,8 @@ import {
 import { isFillEvidenceFree, statesQuantity } from './fillEvidence'
 import { marketReference, placementStampsOf } from './orderSlippage'
 import {
+  acknowledgementPredatesCancel,
+  confirmedCancelTime,
   executionReportRewindsOrder,
   executionReportUnfillsOrder,
   heldExecutionAheadOfAnswer,
@@ -1524,6 +1526,12 @@ class MainBot<T extends IMainBot> {
    * the order. In memory only, capped by count. Spec `383`.
    */
   protected spentClientOrderIds?: Set<string>
+  /**
+   * When the venue confirmed the cancel of an order, by EXCHANGE order id. An
+   * acknowledgement of that order dated no later is stale and is ignored. In
+   * memory only, capped by count. Spec `090` §6.
+   */
+  protected confirmedCancels?: Map<string, number>
   /**
    * The coalescer for the burst of placements currently running, or null.
    * Installed by a burst loop around its own orders and removed in that loop's
@@ -4007,6 +4015,31 @@ class MainBot<T extends IMainBot> {
       const oldest = ids.values().next().value
       if (oldest !== undefined) {
         ids.delete(oldest)
+      }
+    }
+  }
+
+  /**
+   * Record that the venue confirmed the cancel of `orderId` at `at`. Only for a
+   * confirmed cancel, never for one that failed or left the order open.
+   * Spec `090` §6.2.
+   */
+  protected noteConfirmedCancel(
+    orderId: string | number | undefined,
+    at: number,
+  ) {
+    const id = `${orderId ?? ''}`
+    if (!id || id === noExchangeOrderId) {
+      return
+    }
+    // `??=`: a bot built off the prototype has no field initialisers.
+    const cancels = (this.confirmedCancels ??= new Map())
+    cancels.delete(id)
+    cancels.set(id, at)
+    if (cancels.size > writtenOffIdsCap) {
+      const oldest = cancels.keys().next().value
+      if (oldest !== undefined) {
+        cancels.delete(oldest)
       }
     }
   }
@@ -10360,6 +10393,31 @@ class MainBot<T extends IMainBot> {
       )
       return null
     }
+    // The same rewind over a cancelled row whose `updateTime` is not the time
+    // of the cancel, so the rule above cannot date it. Applied, it puts a dead
+    // order back among the live ones, and the next re-size cancels that one
+    // and leaves the real take profit resting. Spec 090 §6.
+    const cancelledAt = this.confirmedCancels?.get(`${msg.orderId}`)
+    if (
+      process &&
+      acknowledgementPredatesCancel(cancelledAt, {
+        status: msg.orderStatus,
+        updateTime,
+        executedQty: base,
+      })
+    ) {
+      this.handleLog(
+        `Order ${orderId} report ${msg.orderStatus} at ${updateTime} is for an order confirmed cancelled at ${cancelledAt}. Ignoring it`,
+      )
+      return null
+    }
+    // The report's own time replaces the one taken from our cancel's answer.
+    if (
+      process &&
+      (msg.orderStatus === 'CANCELED' || msg.orderStatus === 'EXPIRED')
+    ) {
+      this.noteConfirmedCancel(msg.orderId, updateTime)
+    }
     // The venue told us what this trade cost. websocket-connector has always
     // forwarded `commission`/`commissionAsset` on both `executionReport` and
     // `ORDER_TRADE_UPDATE`, and this converter has always thrown them away —
@@ -15506,6 +15564,7 @@ class MainBot<T extends IMainBot> {
             ? `${order.orderId}`
             : order.clientOrderId,
         })
+      const sentAt = Date.now()
       let request = lookupFailed
         ? this.exchange.returnBad()(new Error(lookupFailed.reason))
         : byExchangeId && order.orderId === noExchangeOrderId
@@ -15632,6 +15691,20 @@ class MainBot<T extends IMainBot> {
         )
       }
       if (request.status === StatusEnum.ok) {
+        // Spec `090` §6.2. Read from the ANSWER: a re-size below marks the row
+        // CANCELED even when the venue still says the order is open.
+        const cancelledAt = confirmedCancelTime(
+          request.data,
+          sentAt,
+          Date.now(),
+        )
+        const cancelledId = request.data.orderId || order.orderId
+        if (
+          cancelledAt !== null &&
+          !this.confirmedCancels?.has(`${cancelledId}`)
+        ) {
+          this.noteConfirmedCancel(cancelledId, cancelledAt)
+        }
         if (this.orders) {
           // Spec `220`. Taken before the copy below overwrites `order`: the
           // fills already known for this order. That is the row as it was

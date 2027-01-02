@@ -15,6 +15,8 @@ process.env.NODE_ENV = 'testing'
 import { describe, it } from 'mocha'
 import { expect } from 'chai'
 import {
+  acknowledgementPredatesCancel,
+  confirmedCancelTime,
   executionReportRewindsOrder,
   executionReportUnfillsOrder,
   heldExecutionAheadOfAnswer,
@@ -210,5 +212,99 @@ describe('§4.1 a placement answer behind the streamed row (spec 193)', () => {
     expect(
       heldExecutionAheadOfAnswer(streamed, { executedQty: 'undefined' }),
     ).to.equal(null)
+  })
+})
+
+describe('§6.2 when a cancel was confirmed (spec 090)', () => {
+  const SENT = 1_000_000
+  const ANSWERED = 1_001_000
+  const at = (answer: Parameters<typeof confirmedCancelTime>[0]) =>
+    confirmedCancelTime(answer, SENT, ANSWERED)
+
+  it('is nothing unless the answer says the order ended', () => {
+    for (const status of ['NEW', 'PARTIALLY_FILLED', 'FILLED', undefined]) {
+      expect(at({ status, updateTime: SENT + 1 }), `${status}`).to.equal(null)
+    }
+    expect(at(null)).to.equal(null)
+    expect(at(undefined)).to.equal(null)
+  })
+
+  it("is the venue's own time when that falls inside the request", () => {
+    for (const status of ['CANCELED', 'EXPIRED']) {
+      expect(at({ status, updateTime: SENT + 400 }), status).to.equal(
+        SENT + 400,
+      )
+    }
+    expect(
+      at({ status: 'CANCELED', updateTime: -1, transactTime: SENT + 300 }),
+    ).to.equal(SENT + 300)
+    expect(
+      at({ status: 'CANCELED', updateTime: SENT - 9, transactTime: SENT + 5 }),
+    ).to.equal(SENT + 5)
+  })
+
+  it('is our clock at the answer when the venue states some other time', () => {
+    for (const updateTime of [SENT - 1, ANSWERED + 1, -1, NaN, undefined]) {
+      expect(
+        at({ status: 'CANCELED', updateTime, transactTime: SENT - 500 }),
+        `${updateTime}`,
+      ).to.equal(ANSWERED)
+    }
+  })
+})
+
+describe('§6 an acknowledgement dated before the cancel (spec 090)', () => {
+  const CANCELLED = 1_001_000
+  const ack = { status: 'NEW', updateTime: CANCELLED - 900, executedQty: 0 }
+
+  it('is stale at or before the cancel, and not after it', () => {
+    expect(acknowledgementPredatesCancel(CANCELLED, ack)).to.equal(true)
+    expect(
+      acknowledgementPredatesCancel(CANCELLED, {
+        ...ack,
+        updateTime: CANCELLED,
+      }),
+    ).to.equal(true)
+    expect(
+      acknowledgementPredatesCancel(CANCELLED, {
+        ...ack,
+        updateTime: CANCELLED + 1,
+      }),
+    ).to.equal(false)
+  })
+
+  it('§6.3 is never a report of any other status, or with a fill', () => {
+    for (const status of [
+      'PARTIALLY_FILLED',
+      'FILLED',
+      'CANCELED',
+      'EXPIRED',
+    ]) {
+      expect(
+        acknowledgementPredatesCancel(CANCELLED, { ...ack, status }),
+        status,
+      ).to.equal(false)
+    }
+    expect(
+      acknowledgementPredatesCancel(CANCELLED, { ...ack, executedQty: 0.01 }),
+    ).to.equal(false)
+  })
+
+  it('§6.3 accepts the report when anything cannot be read', () => {
+    for (const bad of [undefined, null, NaN, 0, -1]) {
+      expect(acknowledgementPredatesCancel(bad, ack), `cancel ${bad}`).to.equal(
+        false,
+      )
+      expect(
+        acknowledgementPredatesCancel(CANCELLED, { ...ack, updateTime: bad }),
+        `report ${bad}`,
+      ).to.equal(false)
+    }
+    for (const executedQty of [undefined, null, NaN]) {
+      expect(
+        acknowledgementPredatesCancel(CANCELLED, { ...ack, executedQty }),
+        `executed ${executedQty}`,
+      ).to.equal(false)
+    }
   })
 })

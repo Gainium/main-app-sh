@@ -101,6 +101,60 @@ export function executionReportUnfillsOrder(
   )
 }
 
+const isCancelled = (status: string | null | undefined): boolean =>
+  status === 'CANCELED' || status === 'EXPIRED'
+
+/**
+ * When the venue confirmed a cancel, read from its answer to the cancel
+ * request; `null` when the answer does not say the order ended.
+ *
+ * Spec `090` §6.2. Venues fill the answer's times differently: some state the
+ * cancel's own time, some the order's creation or last-fill time, some `-1`. A
+ * time is the cancel's own only if it falls while the request was in flight;
+ * otherwise our clock at the answer is used. All times are epoch ms.
+ */
+export function confirmedCancelTime(
+  answer:
+    | (DatedOrderState & { transactTime?: number | null })
+    | null
+    | undefined,
+  sentAt: number,
+  answeredAt: number,
+): number | null {
+  if (!isCancelled(answer?.status)) {
+    return null
+  }
+  const own = [answer?.updateTime, answer?.transactTime]
+    .map((t) => datedAt(t))
+    .filter((t): t is number => t !== null && t >= sentAt && t <= answeredAt)
+  return own.length ? Math.max(...own) : answeredAt
+}
+
+/**
+ * Whether `report` acknowledges an order the venue has already confirmed
+ * cancelled at `cancelledAt`.
+ *
+ * Spec `090` §6. {@link executionReportRewindsOrder} dates the cancel by the
+ * row's `updateTime`, which several venues leave at the order's creation time.
+ * `cancelledAt` must belong to the SAME exchange order id as the report: a
+ * client id can be used again by a new order (spec `383`). Anything executed,
+ * undated or dated later is not this, and is applied as before.
+ */
+export function acknowledgementPredatesCancel(
+  cancelledAt: number | null | undefined,
+  report: DatedOrderState & { executedQty?: number | null },
+): boolean {
+  const endedAt = datedAt(cancelledAt)
+  const reportAt = datedAt(report.updateTime)
+  return (
+    report.status === 'NEW' &&
+    report.executedQty === 0 &&
+    endedAt !== null &&
+    reportAt !== null &&
+    reportAt <= endedAt
+  )
+}
+
 /** The execution figures of an order row. Matches `Order` structurally. */
 export type ExecutedOrderState = {
   executedQty?: string | null
