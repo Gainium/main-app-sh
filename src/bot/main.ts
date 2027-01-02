@@ -8076,6 +8076,8 @@ class MainBot<T extends IMainBot> {
     skipRedis = false,
     dealIds: string[] = [],
     dbDealIds: string[] = [],
+    /** A snapshot row of those deals to keep if Mongo has none. Spec 644. */
+    keepRow?: (order: Order) => boolean,
   ): Promise<ClearOrderSchema[]> {
     const id = this.startMethod('loadOrders main')
     // The Redis order snapshot is a COLD-START shortcut only, hence the same
@@ -8123,8 +8125,14 @@ class MainBot<T extends IMainBot> {
         // Merging only Mongo's OPEN rows left the cancelled rows live in
         // memory, and the restart check placed them again.
         const fromDb = await this.loadDealOrdersFromDb(query, dbDealIds)
+        const inDb = new Set(fromDb?.rows.map((o) => o.clientOrderId))
         const restored = orders
-          .filter((o) => !fromDb || !fromDb.dealIds.has(`${o.dealId}`))
+          .filter(
+            (o) =>
+              !fromDb ||
+              !fromDb.dealIds.has(`${o.dealId}`) ||
+              (!inDb.has(o.clientOrderId) && !!keepRow?.(o)),
+          )
           .map((o) => ({ ...o, _id: o._id }))
         if (fromDb) {
           restored.push(...fromDb.rows)
