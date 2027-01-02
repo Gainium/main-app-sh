@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.162.28] - 2027-01-02
+
+### Fixed
+
+- Reloading a DCA bot no longer drops added funds from a deal's balances when the order that added them is not in the database
+
 ## [1.162.27] - 2027-01-02
 
 ### Changed
