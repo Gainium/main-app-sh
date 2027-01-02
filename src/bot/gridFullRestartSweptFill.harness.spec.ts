@@ -64,7 +64,24 @@ type Swept = {
   streamed?: 'only' | 'too'
 }
 
+/**
+ * Spec 231 §4.3. An order whose accepted cancel is answered as still open.
+ * With one set, the order book, the cancel path and the user stream are the
+ * bot's own; only the venue and the database are fakes.
+ */
+type Late = {
+  side: Side
+  price: number
+  /** The venue's answers to the cancels of this order, in turn. */
+  cancels: ('NEW' | 'gone' | 'denied')[]
+  /** What an order lookup says. Default: CANCELED. */
+  lookup?: 'NEW' | 'CANCELED' | 'FILLED'
+  /** When the user stream reports it cancelled. Default: never. */
+  report?: 'during the sweep' | 'after the confirm' | 'after the start'
+}
+
 type Opts = {
+  late?: Late
   market: Market
   /** The last fill the bot knows of. Its level is the empty one. */
   last: { side: Side; price: number }
@@ -85,6 +102,9 @@ let Main_: any
 
 const restart = async (o: Opts) => {
   const rows = new Map<string, Order>()
+  // The real user-stream handler takes grid ids only.
+  const rowId = (side: Side, level: number) =>
+    `${o.late ? 'GRID-RO' : 'R'}-${side}-${level}`
   const row = (over: Partial<Order>) =>
     ({
       symbol: PAIR,
@@ -132,7 +152,7 @@ const restart = async (o: Opts) => {
     ['SELL', above(o.last.price)],
   ] as [Side, number[]][]) {
     for (const l of levels) {
-      const id = `R-${side}-${l}`
+      const id = rowId(side, l)
       rows.set(
         id,
         row({
@@ -374,6 +394,112 @@ const restart = async (o: Opts) => {
       return x
     },
   })
+  const cancelAnswers: string[] = []
+  const pauses: number[] = []
+  const late = o.late
+  if (late) {
+    const lateId = rowId(late.side, late.price)
+    for (const own of [
+      'setOrder',
+      'getOrderFromMap',
+      'getOrdersByStatusAndDealId',
+      'cancelOrderOnExchange',
+    ]) {
+      delete bot[own]
+    }
+    const report = () =>
+      bot.accountCallback({
+        eventType: 'executionReport',
+        eventTime: NOW,
+        orderTime: NOW,
+        symbol: PAIR,
+        newClientOrderId: lateId,
+        originalClientOrderId: lateId,
+        orderStatus: 'CANCELED',
+        totalTradeQuantity: '0',
+        totalQuoteTradeQuantity: '0',
+        quantity: '1',
+        price: `${late.price}`,
+        orderId: `V-${lateId}`,
+        side: late.side,
+        orderType: 'LIMIT',
+      })
+    bot.reportLate = report
+    const answers = [...late.cancels]
+    Object.assign(bot, {
+      orderStatuses: ['NEW', 'PARTIALLY_FILLED'],
+      ordersKeys: new Set(),
+      orderStatusMap: new Map(),
+      orderDealMap: new Map(),
+      canceledMap: new Map(),
+      unknownOrderInFlight: new Map(),
+      processedOrders: new Map(),
+      partiallyFilledFilledSet: new Set(),
+      orderQueue: [],
+      lockProcessQueueMethod: false,
+      sharedStream: { addOrder: () => undefined, removeOrder: () => undefined },
+      botEventDb: { createData: async () => undefined },
+      cbFunctions: { sort: () => 0 },
+      sleepBeforeCancelRetry: async (ms: number) => {
+        pauses.push(ms)
+        if (late.report === 'after the confirm') {
+          if (pauses.length === 1) await report()
+          // The order queue works through it on its own time.
+          await new Promise((done) => setTimeout(done, 20))
+        }
+      },
+      exchange: {
+        returnBad: () => (e: Error) => ({
+          status: StatusEnum.notok,
+          reason: e.message,
+          data: null,
+        }),
+        cancelOrder: async ({ newClientOrderId: id }: any) => {
+          const x = rows.get(id)
+          if (id !== lateId) {
+            // The venue's report of the order cancelled before this one.
+            if (late.report === 'during the sweep' && cancelAnswers.length) {
+              await report()
+            }
+            return {
+              status: StatusEnum.ok,
+              data: { ...x, status: 'CANCELED' },
+            }
+          }
+          const answer = answers.shift()
+          cancelAnswers.push(`${answer}`)
+          if (answer === 'gone' || answer === 'denied') {
+            return {
+              status: StatusEnum.notok,
+              reason:
+                answer === 'gone'
+                  ? 'Order was never placed, already canceled, or filled.'
+                  : 'Invalid API-key, IP, or permissions for action.',
+              data: null,
+            }
+          }
+          return { status: StatusEnum.ok, data: { ...x, status: answer } }
+        },
+        getOrder: async ({ newClientOrderId: id }: any) => ({
+          status: StatusEnum.ok,
+          data: {
+            ...rows.get(id),
+            status: late.lookup ?? 'CANCELED',
+            executedQty: late.lookup === 'FILLED' ? '1' : '0',
+            updateTime: NOW - 60 * 1000,
+          },
+        }),
+      },
+    })
+    bot.ordersDb.updateData = async ({ clientOrderId: id }: any, u: any) => {
+      const was = rows.get(id)
+      // `orderWriteFilter`: a finished row is not written over.
+      if (was && !['FILLED', 'CANCELED'].includes(was.status)) {
+        rows.set(id, { ...was, ...u })
+      }
+      return { status: StatusEnum.ok }
+    }
+  }
   const limitOrders = Grid_.prototype.limitOrders
   bot.limitOrders = (...a: any[]) => {
     rebuilds++
@@ -382,6 +508,7 @@ const restart = async (o: Opts) => {
   await bot.start()
   // The ladder and the queue behind it are not awaited by start().
   for (let i = 0; i < 40; i++) await new Promise((r) => setTimeout(r, 2))
+  if (late?.report === 'after the start') await bot.reportLate()
   const resting = (side: Side) =>
     [...rows.values()]
       .filter((x) => x.status === 'NEW' && x.side === side)
@@ -396,6 +523,10 @@ const restart = async (o: Opts) => {
     feeCharged,
     rebuilds,
     sentDuringSweep,
+    cancelAnswers,
+    pauses,
+    lateRow: late ? rows.get(rowId(late.side, late.price))?.status : undefined,
+    heldOld: late ? [...bot.orders.keys()].filter((k) => !/^N-/.test(k)) : [],
     BUY: resting('BUY'),
     SELL: resting('SELL'),
   }
@@ -565,6 +696,103 @@ describe('grid full restart: a fill found by the sweep (spec 535)', function () 
     const r = await restart({ market: LONG, last: lastBuy, swept: [] })
     ladderAround(r, 140)
     bookedOnce(r, [])
+  })
+
+  // Specs/231 §4.3: a restart or start sweep and a cancel answered as open.
+  describe('a cancel the venue answers as still open (spec 231 §4.3)', () => {
+    const order = { side: 'BUY' as Side, price: 120 }
+    const run = (late: Omit<Late, 'side' | 'price'>, over = {}) =>
+      restart({
+        market: LONG,
+        last: lastBuy,
+        swept: [],
+        late: { ...order, ...late },
+        ...over,
+      })
+    const sameLadder = async (r: Result) => {
+      const plain = await restart({ market: LONG, last: lastBuy, swept: [] })
+      expect(r.sent, 'ladder sent').to.deep.equal(plain.sent)
+      expect(r.heldOld, 'old orders still tracked').to.deep.equal([])
+      expect(r.sentDuringSweep).to.equal(0)
+      expect(r.rebuilds).to.equal(1)
+      bookedOnce(r, [])
+    }
+
+    it('reported cancelled while the sweep runs: the row ends CANCELED, no second cancel', async () => {
+      const r = await run({ cancels: ['NEW'], report: 'during the sweep' })
+      expect(r.cancelAnswers).to.deep.equal(['NEW'])
+      expect(r.lateRow).to.equal('CANCELED')
+      await sameLadder(r)
+    })
+
+    it('reported after the sweep: the second cancel has the row CANCELED already', async () => {
+      const r = await run({
+        cancels: ['NEW', 'gone'],
+        report: 'after the start',
+      })
+      expect(r.cancelAnswers).to.deep.equal(['NEW', 'gone'])
+      expect(r.lateRow).to.equal('CANCELED')
+      expect(r.pauses).to.deep.equal([])
+      await sameLadder(r)
+    })
+
+    it('answered as open twice: waits for the report before the ladder', async () => {
+      const r = await run({
+        cancels: ['NEW', 'NEW'],
+        lookup: 'NEW',
+        report: 'after the confirm',
+      })
+      expect(r.cancelAnswers).to.deep.equal(['NEW', 'NEW'])
+      expect(r.pauses.length).to.be.within(1, 11)
+      expect(r.lateRow).to.equal('CANCELED')
+      await sameLadder(r)
+    })
+
+    it('no report in time: the venue is asked once more', async () => {
+      const r = await run({ cancels: ['NEW', 'NEW'] })
+      expect(r.lateRow).to.equal('CANCELED')
+      await sameLadder(r)
+    })
+
+    it('never confirmed: the wait is bounded and the ladder does not count it', async () => {
+      const r = await run({ cancels: ['NEW', 'NEW'], lookup: 'NEW' })
+      expect(r.pauses.reduce((a, b) => a + b, 0)).to.equal(3000)
+      await sameLadder(r)
+    })
+
+    it('the second cancel refused: no error on the bot, the ladder does not count it', async () => {
+      const r = await run({ cancels: ['NEW', 'denied'], lookup: 'NEW' })
+      expect(r.cancelAnswers).to.deep.equal(['NEW', 'denied'])
+      await sameLadder(r)
+    })
+
+    it('found filled by the second cancel: the ladder is placed from it, booked once', async () => {
+      const r = await run({
+        side: 'SELL',
+        price: 150,
+        cancels: ['NEW', 'gone'],
+        lookup: 'FILLED',
+      } as Late)
+      expect(r.lateRow).to.equal('FILLED')
+      expect(r.sent).to.not.include('SELL 150')
+      ladderAround(r, 150)
+      bookedOnce(r, ['GRID-RO-SELL-150'])
+    })
+
+    it('a start by the user: the row ends CANCELED, the same ladder', async () => {
+      const r = await run(
+        { cancels: ['NEW', 'gone'], report: 'after the start' },
+        { userStart: true },
+      )
+      const plain = await restart({
+        market: LONG,
+        last: lastBuy,
+        swept: [],
+        userStart: true,
+      })
+      expect(r.lateRow).to.equal('CANCELED')
+      expect(r.sent).to.deep.equal(plain.sent)
+    })
   })
 
   describe('§3 the fill the ladder is placed from', () => {

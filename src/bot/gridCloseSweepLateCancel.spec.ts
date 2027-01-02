@@ -148,6 +148,7 @@ const buildBot = (answers: Record<string, string[]>) => {
     }
     async countBalances() {}
     async primeCancelBatch() {}
+    async sleepBeforeCancelRetry() {}
     clearCancelBatch() {}
     sendEndProcess() {}
     updateProgress() {}
@@ -219,11 +220,61 @@ describe('a grid close sweep keeps a cancel the venue confirms late (spec 231)',
     expect(cancelCalls).to.deep.equal(ids)
   })
 
-  it('§4.3 outside a close sweep (start/reload) an answer of NEW still drops the order as before', async () => {
-    const { bot, cancelCalls } = buildBot({ [ids[1]]: ['NEW'] })
+  it('§4.3 a start sweep: an answer of NEW keeps the order tracked until the venue reports it', async () => {
+    const { bot, routed, cancelCalls, unknownLookups } = buildBot({
+      [ids[1]]: ['NEW', 'NEW'],
+    })
+    let waits = 0
+    bot.sleepBeforeCancelRetry = async () => {
+      waits++
+      expect(bot.ordersKeys.has(ids[1]), 'still tracked').to.equal(true)
+      await bot.accountCallback(streamCanceled(ids[1]))
+      // What the order queue does with the report.
+      bot.deleteOrder(ids[1])
+    }
     await bot.cancelAllOrder()
-    expect(bot.orders.has(ids[1])).to.equal(false)
+    expect(cancelCalls).to.deep.equal([...ids, ids[1]])
+    expect(routed).to.deep.equal([ids[1]])
+    expect(waits).to.equal(1)
+    expect(unknownLookups).to.deep.equal([])
+  })
+
+  it('§4.3 a start sweep: never confirmed, the venue is asked and the order is dropped before the ladder', async () => {
+    const { bot, unknownLookups } = buildBot({ [ids[1]]: ['NEW', 'NEW'] })
+    await bot.cancelAllOrder()
+    expect(unknownLookups).to.deep.equal([ids[1]])
+    expect(bot.orders.size).to.equal(0)
+  })
+
+  it('§4.3 a start sweep: a part filled meanwhile is asked about, and not dropped', async () => {
+    const { bot, unknownLookups } = buildBot({ [ids[1]]: ['NEW', 'NEW'] })
+    let waits = 0
+    bot.sleepBeforeCancelRetry = async () => {
+      if (waits++) return
+      bot.setOrder({
+        ...bot.orders.get(ids[1]),
+        status: 'PARTIALLY_FILLED',
+        executedQty: '0.01',
+      })
+    }
+    await bot.cancelAllOrder()
+    expect(unknownLookups).to.deep.equal([ids[1]])
+    expect([...bot.orders.keys()]).to.deep.equal([ids[1]])
+  })
+
+  it('§4.3 a start sweep with no such answer neither waits nor asks', async () => {
+    const { bot, cancelCalls, unknownLookups } = buildBot({})
+    bot.sleepBeforeCancelRetry = async () => expect.fail('waited')
+    await bot.cancelAllOrder()
     expect(cancelCalls).to.deep.equal(ids)
+    expect(unknownLookups).to.deep.equal([])
+  })
+
+  it('§4.3 a close sweep does not wait and drops nothing unconfirmed', async () => {
+    const { bot } = buildBot({ [ids[1]]: ['NEW', 'NEW'] })
+    bot.sleepBeforeCancelRetry = async () => expect.fail('waited')
+    await bot.cancelAllOrder(true, true, true)
+    expect([...bot.orders.keys()]).to.deep.equal([ids[1]])
   })
 
   it('§4.4 terminal answers inside a close sweep are deleted and written as before', async () => {

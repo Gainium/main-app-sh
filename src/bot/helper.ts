@@ -206,6 +206,10 @@ const FILL_SETTLE_MS = 60 * 1000
 
 const { sleep } = utils
 
+/** How long a start waits for late cancel reports, ms. Spec `231` §4.3. */
+const unconfirmedCancelWait = 3000
+const unconfirmedCancelStep = 250
+
 /**
  * Spec 313 §4.3. Per bot id, the bot object whose close chase
  * (`processSellAtStop`) is the live one in this process. A reposition timer
@@ -3753,13 +3757,50 @@ function createBotHelper<
       return a.orderTime - b.orderTime
     }
     /**
-     * Spec `231`. Set for the duration of a close sweep (`closing` below):
-     * a cancel the venue accepted but still answers as NEW keeps the order
-     * tracked until the venue's own report finishes it.
+     * Spec `231`. Set for the duration of a cancel sweep: a cancel the venue
+     * accepted but still answers as NEW keeps the order tracked until the
+     * venue's own report finishes it.
      */
-    protected closingSweep = false
+    protected cancelSweep = false
     protected override keepsUnconfirmedCancelTracked(_order: Order): boolean {
-      return this.closingSweep
+      return this.cancelSweep
+    }
+    /**
+     * Spec `231` §4.3. Before a start or restart places its ladder: give the
+     * venue's reports for cancels it still answers as open a moment to arrive,
+     * then ask it about each one left. An order it still calls open is dropped,
+     * as the ladder must not count it as a resting level.
+     */
+    private async settleUnconfirmedCancels(ids: string[]) {
+      const resting = () =>
+        ids
+          .map((id) => this.getOrderFromMap(id))
+          .filter(
+            (o): o is Order =>
+              !!o && ['NEW', 'PARTIALLY_FILLED'].includes(o.status),
+          )
+      for (
+        let waited = 0;
+        waited < unconfirmedCancelWait && resting().length;
+        waited += unconfirmedCancelStep
+      ) {
+        await this.sleepBeforeCancelRetry(unconfirmedCancelStep)
+      }
+      for (const { clientOrderId: id, symbol } of resting()) {
+        if (!this.sweepKeyRefusal) {
+          const real = await this._handleUnknownOrder(id, symbol)
+          if (real?.status === 'FILLED') {
+            await this.handleUnknownOrder(real)
+          }
+        }
+        const held = this.getOrderFromMap(id)
+        if (held?.status === 'NEW' && !(+held.executedQty > 0)) {
+          this.handleLog(
+            `Cancel of ${id} was accepted but the exchange never confirmed it. No longer tracked`,
+          )
+          this.deleteOrder(id)
+        }
+      }
     }
     /**
      * Cancel all orders<br />
@@ -3840,7 +3881,7 @@ function createBotHelper<
         // Spec `231`. Cancels the venue accepted but whose answer still said
         // NEW: they stay tracked, and are asked again once the loop is done.
         const unconfirmed: string[] = []
-        this.closingSweep = closing
+        this.cancelSweep = true
         try {
           for (const order of newOrders) {
             i++
@@ -3856,7 +3897,7 @@ function createBotHelper<
             if (cancel?.status === 'FILLED') {
               await this.handleUnknownOrder(cancel)
             }
-            if (closing && cancel?.status === 'NEW') {
+            if (cancel?.status === 'NEW') {
               unconfirmed.push(order.clientOrderId)
             }
             await this.countBalances(lastPrice)
@@ -3873,7 +3914,9 @@ function createBotHelper<
           // Spec `231` §4.2. Still held as resting means the venue's report
           // has not arrived; a second cancel makes the venue state it
           // ("already cancelled" goes to the unknown-order lookup) before the
-          // caller closes the user stream.
+          // caller closes the user stream or places a new ladder. Ahead of a
+          // ladder a refusal is not the user's problem: the first cancel was
+          // accepted.
           for (const id of unconfirmed) {
             if (this.sweepKeyRefusal) {
               break
@@ -3885,13 +3928,20 @@ function createBotHelper<
             this.handleLog(
               `Cancel of ${id} was accepted but the exchange still reports it open. Cancelling again to confirm`,
             )
-            const again = await this.cancelOrderOnExchange(held, setErrors)
+            const again = await this.cancelOrderOnExchange(
+              held,
+              closing && setErrors,
+            )
             if (again?.status === 'FILLED') {
               await this.handleUnknownOrder(again)
             }
           }
+          if (!closing && unconfirmed.length) {
+            await this.settleUnconfirmedCancels(unconfirmed)
+            await this.countBalances(lastPrice)
+          }
         } finally {
-          this.closingSweep = false
+          this.cancelSweep = false
           this.clearCancelBatch()
           keyRefusal = this.sweepKeyRefusal ?? null
           this.sweepKeyRefusal = null
@@ -5831,7 +5881,7 @@ function createBotHelper<
       let keyRefusal: string | null = null
       // Spec 231: a cancel the venue accepted but still answers NEW stays
       // tracked, so the next pass asks again instead of losing the order.
-      this.closingSweep = true
+      this.cancelSweep = true
       this.sweepKeyRefusal = null
       try {
         for (const order of resting) {
@@ -5857,7 +5907,7 @@ function createBotHelper<
           await this.bookPartialClose(final)
         }
       } finally {
-        this.closingSweep = false
+        this.cancelSweep = false
         keyRefusal = this.sweepKeyRefusal ?? null
         this.sweepKeyRefusal = null
       }
