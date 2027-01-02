@@ -245,8 +245,6 @@ describe('a restart after a take-profit edit (spec 378)', () => {
       expect(q[0].$or).to.deep.equal([
         { _id: { $nin: [QUIET] } },
         { 'settings.changed': true },
-        // Spec 644: only a deal with more added funds than the snapshot.
-        { _id: QUIET, 'funds.0': { $exists: true } },
       ])
     })
   })

@@ -704,11 +704,6 @@ import {
 import { RunWithDelay } from '../utils/delay'
 import { dcaTpRestartFilter, dcaTpSnapshotStale } from './dca/tpSnapshotStale'
 import {
-  addFundsRestartFilter,
-  addFundsSnapshotStale,
-  isBookedFundsRow,
-} from './dca/addFundsSnapshotStale'
-import {
   isMultiTarget,
   reduceRestartFilter,
   reduceSnapshotStale,
@@ -4699,13 +4694,6 @@ function createDCABotHelper<
         // ...and reads every row of the deals loaded from Mongo above because
         // the snapshot was older (main-app spec 047 §2.3.7).
         [...this.snapshotStaleDeals],
-        // ...but keeps the order of funds the stored deal counts when Mongo no
-        // longer has it: balances rebuilt without it lose the coins. Spec 644.
-        (o) =>
-          !this.combo &&
-          deals.some(
-            (d) => `${d._id}` === `${o.dealId}` && isBookedFundsRow(d, o),
-          ),
       )
       orders
         .filter(
@@ -49945,14 +49933,13 @@ function createDCABotHelper<
     /**
      * Extra Mongo conditions (ORed) for the restored deals whose stored copy
      * may be newer than the Redis snapshot. On a DCA deal, a take-profit edit
-     * the snapshot may lack (spec 378), funds added to it (spec 644), or a
-     * reduce of a multi-target deal (spec 474); Combo overrides both hooks.
+     * the snapshot may lack (spec 378), or a reduce of a multi-target deal
+     * (spec 474); Combo overrides both hooks.
      */
     protected snapshotStaleDealFilter(): Record<string, unknown>[] {
       const deals = [...this.deals.values()].map((d) => d.deal)
       return [
         ...dcaTpRestartFilter(deals),
-        ...addFundsRestartFilter(deals),
         ...reduceRestartFilter(deals.filter((d) => this.multiTargetDeal(d))),
       ]
     }
@@ -49965,8 +49952,8 @@ function createDCABotHelper<
     /**
      * Why the stored copy of a restored deal must win over the snapshot, or
      * `null` to keep the snapshot. On a DCA deal, take-profit settings that
-     * differ from the snapshot's (spec 378), added funds the snapshot lacks
-     * (spec 644), or, with several targets, a reduce it lacks (spec 474).
+     * differ from the snapshot's (spec 378), or, with several targets, a
+     * reduce the snapshot lacks (spec 474).
      */
     protected snapshotStaleReason(
       snapshot: ExcludeDoc<Deal>,
@@ -49974,7 +49961,6 @@ function createDCABotHelper<
     ): string | null {
       return (
         dcaTpSnapshotStale(snapshot, stored) ??
-        addFundsSnapshotStale(snapshot, stored) ??
         (this.multiTargetDeal(snapshot)
           ? reduceSnapshotStale(snapshot, stored)
           : null)
