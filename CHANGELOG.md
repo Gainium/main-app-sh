@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.162.21] - 2027-01-02
+
+### Fixed
+
+- When the exchange refuses to sell the coins a closed spot long deal has left, the deal now records how many are unsold and the user is told, also when the sale was sent after the close
+
 ## [1.162.20] - 2027-01-02
 
 ### Fixed
