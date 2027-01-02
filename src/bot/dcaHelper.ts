@@ -780,6 +780,7 @@ import {
   belowMinimumLateFillMessage,
   unfilledRemainderMessage,
 } from './dca/closeSweepShortfall'
+import { refusedRemainderLeft } from './dca/refusedRemainder'
 import {
   closeFoundLessPositionMessage,
   netPositionSize,
@@ -6207,6 +6208,9 @@ function createDCABotHelper<
      * not fit; what the take profit did buy of it (the excess, on the lot
      * grid) is booked, and `booked` says how much per order. The rest is
      * left to the order's later report, as a late fill.
+     * Spec `642` §1.1: on a spot LONG too. There the take profit's size does
+     * not count the part, but it can still sell some of it, e.g. when an
+     * earlier take profit was part sold while this one was being placed.
      */
     private oversoldPartFills(dealId: string, excess: number, step: number) {
       const none = {
@@ -6218,11 +6222,7 @@ function createDCABotHelper<
       if (this.combo || !Number.isFinite(excess) || excess <= 0) {
         return none
       }
-      const slice =
-        !this.futures &&
-        !this.isLong &&
-        Number.isFinite(step) &&
-        step > 0
+      const slice = !this.futures && Number.isFinite(step) && step > 0
       const booked = this.dealUpdateOrders.get(dealId)
       const rows = this.getOrdersByStatusAndDealId({
         dealId,
@@ -9169,6 +9169,107 @@ function createDCABotHelper<
       } catch (e) {
         this.handleWarn(
           `reportCloseShortfall failed for deal ${deal._id}: ${
+            (e as Error)?.message ?? e
+          }`,
+        )
+      }
+    }
+
+    /**
+     * Spec `642` §1.2. A closed spot LONG deal's sale of `qty` leftover coins
+     * was refused for balance. Nothing sends it again, so record on the deal
+     * how many of its coins are unsold and tell the user. Errors are logged
+     * and never break the sweep.
+     */
+    private async recordRefusedRemainder(
+      reason: string,
+      deal: ExcludeDoc<Deal>,
+      qty: number,
+      price: number,
+    ) {
+      if (
+        !this.isLong ||
+        this.futures ||
+        this.combo ||
+        deal.status !== DCADealStatusEnum.closed ||
+        !this.isErrorNotEnoughBalance(reason)
+      ) {
+        return
+      }
+      try {
+        const dealId = `${deal._id}`
+        const { symbol, baseAsset, quoteAsset } = deal.symbol
+        // The close's own stamp can still be on its way to the DB.
+        const { settled } = await this.pendingDealWrites({
+          deal,
+        } as FullDeal<ExcludeDoc<Deal>>)
+        await settled
+        const [stored, read, ed, fee, precision] = await Promise.all([
+          this.dealsDb.readData({ _id: dealId } as any),
+          this.ordersDb.readData(
+            { botId: this.botId, dealId },
+            undefined,
+            {},
+            true,
+          ),
+          this.getExchangeInfo(symbol),
+          this.getUserFee(symbol),
+          this.baseAssetPrecision(symbol),
+        ])
+        const prior = Math.max(
+          +(stored.data?.result?.unsoldBase ?? 0) || 0,
+          +(deal.unsoldBase ?? 0) || 0,
+        )
+        const left = this.math.round(
+          refusedRemainderLeft({
+            prior,
+            qty,
+            orders:
+              read.status === StatusEnum.notok ? undefined : read.data?.result,
+            fee,
+            baseAsset,
+            quoteAsset,
+            feeByAsset: !!deal.flags?.includes(DCADealFlags.feeByAsset),
+          }),
+          precision,
+          true,
+        )
+        if (
+          // Already recorded, and the user already told.
+          left <= prior ||
+          // Below the pair's minimums nothing can be sent for it: dust.
+          left < (ed?.baseAsset.minAmount ?? 0) ||
+          left * price < (ed?.quoteAsset.minAmount ?? 0)
+        ) {
+          return
+        }
+        deal.unsoldBase = left
+        if (this.shouldProceed()) {
+          const written = this.dealsDb
+            .updateData({ _id: dealId } as any, { $set: { unsoldBase: left } })
+            .then((res) => {
+              if (res.status === StatusEnum.notok) {
+                this.handleWarn(
+                  `Cannot save the unsold base of deal ${dealId}: ${res.reason}`,
+                )
+              }
+            })
+          this.trackDealWrite(dealId, written)
+          await written
+        }
+        await this.reportCloseShortfall(
+          deal,
+          unfilledRemainderMessage({
+            dealId,
+            symbol,
+            baseAsset,
+            side: 'SELL',
+            left,
+          }),
+        )
+      } catch (e) {
+        this.handleWarn(
+          `recordRefusedRemainder failed for deal ${deal._id}: ${
             (e as Error)?.message ?? e
           }`,
         )
@@ -16753,6 +16854,12 @@ function createDCABotHelper<
                   result,
                   dealData,
                   sellQty,
+                )
+                await this.recordRefusedRemainder(
+                  result,
+                  dealData,
+                  sellQty,
+                  price,
                 )
                 // Spec `225`. The deal is already closed, so unlike `closeDeal`
                 // (spec `157`) there is no deal to keep open: sell the coins

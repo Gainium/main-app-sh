@@ -127,6 +127,9 @@ function makeDcaBot(
     async baseAssetPrecision() {
       return 3
     }
+    isErrorNotEnoughBalance(reason: string) {
+      return /insufficient|not enough balance/i.test(reason)
+    }
     getOrderId(prefix: string) {
       return `${prefix}-${sent.length}`
     }
