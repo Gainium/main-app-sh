@@ -263,3 +263,31 @@ describe('spec 372: quote tolerance scaled to the deal', () => {
     expect(r.kind).to.equal('agrees')
   })
 })
+
+/** Spec `643` §1.2.2: at close the quote has to match too. */
+describe('spec 643: an exact match, without the price-rounding slack', () => {
+  const exact = (ledger: Parameters<typeof input>[0], rows: Row[]) =>
+    findUnbookedEntryFills({ ...input(ledger, rows), stableQuote: true, exact: true })
+
+  it('a missing DCA order that matches on both sides is named', () => {
+    const r = exact(booked(BO, SO_2), [BO, SO_1, SO_2])
+    expect(r.kind).to.equal('unbooked')
+    if (r.kind !== 'unbooked') return
+    expect(r.fills.map((o) => o.clientOrderId)).to.deep.equal(['D-RO-367a'])
+  })
+
+  it('the same order 0.01 quote off is unexplained; without exact it is named', () => {
+    const ledger = booked(BO, SO_2)
+    ledger.quote += 0.01
+    expect(exact(ledger, [BO, SO_1, SO_2]).kind).to.equal('unexplained')
+    expect(
+      findUnbookedEntryFills(input(ledger, [BO, SO_1, SO_2])).kind,
+    ).to.equal('unbooked')
+  })
+
+  it('a quote-only drift is still a drift, not a warning', () => {
+    const ledger = booked(BO, SO_1, SO_2)
+    ledger.quote += 0.01
+    expect(exact(ledger, [BO, SO_1, SO_2]).kind).to.equal('quoteDrift')
+  })
+})

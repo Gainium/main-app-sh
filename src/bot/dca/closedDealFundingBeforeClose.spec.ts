@@ -207,6 +207,7 @@ const build = (o: Opts) => {
     // Skips the reopen section.
     closeAfterTpFilled = true
     allowedMethods = new Set(['checkClosedDeals', 'sendDealClosedAlert'])
+    partiallyFilledFilledSet = new Set<string>()
     data: any = {
       exchange: ExchangeEnum.binanceUsdm,
       status: 'open',
@@ -301,8 +302,21 @@ const build = (o: Opts) => {
         quoteAsset: { minAmount: 1, name: 'USDT' },
       }
     }
+    /** The buy that opened the deal: its balances hold what this bought. */
     getOrdersByStatusAndDealId() {
-      return []
+      return [
+        {
+          clientOrderId: 'D-BO-entry',
+          dealId: DEAL_ID,
+          typeOrder: 'dealStart',
+          status: 'FILLED',
+          side: 'BUY',
+          origQty: `${QTY}`,
+          executedQty: `${QTY}`,
+          price: `${ENTRY}`,
+          updateTime: T0,
+        },
+      ]
     }
     async getPendingReduceFunds() {
       return { base: 0, quote: 0 }

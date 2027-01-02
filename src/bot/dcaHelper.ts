@@ -332,7 +332,11 @@ import {
   runningRemainderReason,
   type CapRow,
 } from './dca/overCloseCap'
-import { findUnbookedEntryFills, ledgerFromFills } from './dca/ledgerReplay'
+import {
+  findUnbookedEntryFills,
+  isLedgerRow,
+  ledgerFromFills,
+} from './dca/ledgerReplay'
 import { USD_PEGGED } from './feeAssetPrice'
 import {
   isDatedCanceledRegularFill,
@@ -2452,8 +2456,10 @@ function createDCABotHelper<
             } as any,
           )
         }
-        this.setDeal(fullDeal, false)
-        this.emit('bot deal update', deal)
+        // Spec `643` §1.1: `fullDeal` was read before the write. Any save since
+        // then put a new entry in its place, and putting this one back would
+        // drop what was booked on the new one. The new one has the change.
+        this.emit('bot deal update', this.getDeal(dealId)?.deal ?? deal)
       } catch (e) {
         // Never let bookkeeping break the order path — this is an explanation,
         // and an order that cannot be placed is worse than one that cannot be
@@ -2521,8 +2527,10 @@ function createDCABotHelper<
             ? { $set: { orderBlocked: next } }
             : { $unset: { orderBlocked: 1 } }) as any,
         )
-        this.setDeal(fullDeal, false)
-        this.emit('bot deal update', deal)
+        // Spec `643` §1.1: `fullDeal` was read before the write. Any save since
+        // then put a new entry in its place, and putting this one back would
+        // drop what was booked on the new one. The new one has the change.
+        this.emit('bot deal update', this.getDeal(dealId)?.deal ?? deal)
       } catch (e) {
         // Never let an explanation break the order path.
         this.handleWarn(
@@ -6097,6 +6105,185 @@ function createDCABotHelper<
         { orders, base: 0, quote: 0 },
       )
     }
+    /**
+     * Spec `643` §1.2. Before a spot deal's profit is booked: entry fills its
+     * orders show and its balances lack are added to the balances. Only when
+     * the difference is exactly one or more FILLED DCA orders; any other
+     * difference is reported and left alone. An order counts here even when it
+     * is marked booked, because a booking can be lost after it was made.
+     *
+     * It never makes the close sell or buy more: if coins would still be held
+     * with the orders counted, the balances stay as they are.
+     */
+    private async countLostEntryFills(
+      findDeal: FullDeal<ExcludeDoc<Deal>>,
+      tpOrder: Order,
+      closing: {
+        /** The closing fill is in the balances already (specs 324, 417). */
+        fillInLedger: boolean
+        /** What the close still has to move the balances by. */
+        ledgerQty: number
+        ledgerValue: number
+        qty: number
+        price: number
+        /** Take profits that sold part of the deal, booked by this close. */
+        soldBefore: string[]
+        profitBase?: boolean
+      },
+    ): Promise<void> {
+      const { deal } = findDeal
+      const dealId = `${deal._id}`
+      if (
+        this.combo ||
+        this.futures ||
+        this.coinm ||
+        deal.status !== DCADealStatusEnum.open ||
+        // A merged deal's balances also hold what its parts brought in.
+        deal.parent ||
+        !deal.initialBalances ||
+        !deal.currentBalances ||
+        // A lost ledger is rebuilt whole at commit (spec 024).
+        (deal.currentBalances.base === 0 && deal.currentBalances.quote === 0)
+      ) {
+        return
+      }
+      const tpSign = tpOrder.side === OrderSideEnum.buy ? 1 : -1
+      const read = () => {
+        const all = this.getOrdersByStatusAndDealId({
+          dealId,
+          status: ['FILLED', 'CANCELED'],
+        })
+        if (
+          all.some(
+            (o) => isAddFundsOrder(o) && this.bookingFills?.has(o.clientOrderId),
+          )
+        ) {
+          // Half booked: the balances can be on either side of it.
+          return
+        }
+        const queued = this.queuedEntryFills(dealId)
+        const counted = this.ledgerCountedFills?.get(dealId)
+        // What this close books itself, and what nothing has booked yet.
+        const notYet = new Set([
+          tpOrder.clientOrderId,
+          ...closing.soldBefore,
+          ...queued.orders
+            .map((o) => o.clientOrderId)
+            .filter((id) => !counted?.has(id)),
+        ])
+        const pendingAdds = new Set(
+          (deal.pendingAddFunds ?? []).map((f) => f.id),
+        )
+        const held = deal.currentBalances
+        const inLedger = closing.fillInLedger ? +tpOrder.executedQty : 0
+        const found = findUnbookedEntryFills({
+          initial: deal.initialBalances,
+          // Compared as it was before the closing fill.
+          ledger: {
+            base: held.base - inLedger * tpSign,
+            quote: held.quote + inLedger * +tpOrder.price * tpSign,
+          },
+          rows: all.filter(
+            (o) =>
+              o.typeOrder !== TypeOrderEnum.fee &&
+              !notYet.has(o.clientOrderId) &&
+              !(o.addFundsId && pendingAdds.has(o.addFundsId)),
+          ),
+          handled: () => false,
+          time: (o) => +o.updateTime || 0,
+          stableQuote: USD_PEGGED.has(`${deal.symbol?.quoteAsset ?? ''}`),
+          exact: true,
+        })
+        return { found, held, queued, all }
+      }
+      let now = read()
+      if (!now || now.found.kind === 'agrees') {
+        return
+      }
+      const report = ({ found }: NonNullable<typeof now>, why: string) =>
+        this.handleWarn(
+          `Deal ${dealId} balances differ from its filled orders at close by base ${'gap' in found ? found.gap.base : 0}, quote ${'gap' in found ? found.gap.quote : 0}, ${why}. Left as is`,
+        )
+      if (now.found.kind === 'quoteDrift') {
+        this.handleDebug(
+          `Deal ${dealId} balances differ from its filled orders at close by quote ${now.found.gap.quote} only, within price rounding`,
+        )
+        return
+      }
+      if (now.found.kind === 'unexplained') {
+        report(now, 'and no set of filled DCA orders explains it')
+        return
+      }
+      const after = (r: NonNullable<typeof now>) => {
+        const fixed = ledgerFromFills(
+          r.held,
+          r.found.kind === 'unbooked' ? r.found.fills : [],
+        )
+        const base = fixed.base + r.queued.base + closing.ledgerQty * tpSign
+        const quote =
+          fixed.quote + r.queued.quote - closing.ledgerValue * tpSign
+        return { fixed, base, quote }
+      }
+      const ed = await this.getExchangeInfo(deal.symbol.symbol)
+      if (!ed) {
+        report(now, 'and the pair could not be read to check what is left')
+        return
+      }
+      const kept = await this.profitSplitKeptAtClose(
+        deal,
+        after(now).base,
+        { qty: closing.qty, price: closing.price },
+        +tpOrder.price,
+      )
+      const comm = closing.profitBase
+        ? await this.getCommDeal(deal, now.all.filter(isLedgerRow))
+        : 0
+      // Read again: a queued fill can be booked during the waits above. From
+      // here to the write nothing is awaited.
+      now = read()
+      if (!now || now.found.kind !== 'unbooked') {
+        return
+      }
+      const { fixed, base, quote } = after(now)
+      const { initialBalances: start } = deal
+      // The same measure, and the same minimums, as the sale of a remainder.
+      const left =
+        (this.isLong ? base : start.base - base) -
+        (closing.profitBase
+          ? base - start.base + (quote - start.quote) / +tpOrder.price - comm
+          : 0) -
+        kept
+      const ids = now.found.fills.map((o) => o.clientOrderId).join(', ')
+      if (
+        reachesMinimumLot(left, ed.baseAsset.minAmount) &&
+        left * deal.avgPrice >
+          closeOrderQuoteMinimum(
+            this.data?.exchange,
+            this.hedge,
+            ed.quoteAsset.minAmount,
+          )
+      ) {
+        report(
+          now,
+          `which is ${ids}, but ${left} ${deal.symbol.baseAsset} would still be held with it counted`,
+        )
+        return
+      }
+      const booked = this.dealUpdateOrders.get(dealId) ?? new Set<string>()
+      const marks = now.found.fills.map(
+        (o) =>
+          `${o.clientOrderId} (${booked.has(o.clientOrderId) ? '' : 'not '}marked booked)`,
+      )
+      for (const o of now.found.fills) {
+        booked.add(o.clientOrderId)
+        this.ordersInBetweenUpdates.delete(o.clientOrderId)
+      }
+      this.dealUpdateOrders.set(dealId, booked)
+      deal.currentBalances = fixed
+      this.handleLog(
+        `Deal ${dealId}: ${marks.length} filled DCA order(s) missing from its balances at close, counted now: ${marks.join(', ')}. Balances from base ${now.held.base}, quote ${now.held.quote} to base ${fixed.base}, quote ${fixed.quote}`,
+      )
+    }
     /** Spec `466`: what the deal's DCA orders have filled so far. */
     private entryFilledQty(dealId: string): number {
       return this.getOrdersByStatusAndDealId({
@@ -6702,6 +6889,17 @@ function createDCABotHelper<
             base: 0,
             quote: 0,
             booked: new Map(),
+          }
+          if (this.botType === BotType.dca) {
+            await this.countLostEntryFills(findDeal, tpOrder, {
+              fillInLedger,
+              ledgerQty,
+              ledgerValue,
+              qty,
+              price,
+              soldBefore: filledTp.map((d) => d.id),
+              profitBase,
+            })
           }
           const preLedger = findDeal.deal.currentBalances
           // Spec `238`: the position includes fills still queued for booking.

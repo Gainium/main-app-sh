@@ -159,6 +159,11 @@ export type UnbookedEntryFillsInput<T extends LedgerRow> = {
   time: (o: T) => number
   /** The deal is quoted in a USD stablecoin (spec `372` §4.1). */
   stableQuote?: boolean
+  /**
+   * Spec `643`: quote has to match as closely as base, with no slack for the
+   * price rounding spec `372` allows.
+   */
+  exact?: boolean
 }
 
 export type UnbookedEntryFills<T> =
@@ -185,6 +190,7 @@ export const findUnbookedEntryFills = <
   handled,
   time,
   stableQuote = false,
+  exact = false,
 }: UnbookedEntryFillsInput<T>): UnbookedEntryFills<T> => {
   const sides = [initial.base, initial.quote, ledger.base, ledger.quote]
   if (!sides.every(Number.isFinite)) {
@@ -196,7 +202,16 @@ export const findUnbookedEntryFills = <
     base: rebuilt.base - ledger.base,
     quote: rebuilt.quote - ledger.quote,
   }
-  const tol = ledgerTolerance(rebuilt)
+  // Rounding grows with the amounts added up, not with what is left of them: a
+  // short that sold everything is rebuilt as 0 base.
+  const tol = ledgerTolerance(
+    exact
+      ? {
+          base: Math.max(Math.abs(initial.base), Math.abs(rebuilt.base)),
+          quote: Math.max(Math.abs(initial.quote), Math.abs(rebuilt.quote)),
+        }
+      : rebuilt,
+  )
   const turnover = ledgerRows.reduce(
     (acc, o) => acc + Math.abs(signedFill(o).quote),
     0,
@@ -222,10 +237,12 @@ export const findUnbookedEntryFills = <
         !handled(o.clientOrderId),
     )
     .sort((a, b) => time(b) - time(a))
-  const fills = findUnbookedFills(gap, candidates, tol, {
-    share: SUBSET_QUOTE_SHARE,
-    floor,
-  })
+  const fills = findUnbookedFills(
+    gap,
+    candidates,
+    tol,
+    exact ? undefined : { share: SUBSET_QUOTE_SHARE, floor },
+  )
   if (fills === null) {
     return { kind: 'unexplained', gap }
   }
