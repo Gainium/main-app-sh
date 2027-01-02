@@ -327,6 +327,7 @@ import {
 import { matchAddedFunds } from './dca/addedFunds'
 import { sweepBaseFeesPaid } from './dca/sweepBaseFee'
 import { executedFillQty } from './dca/executedFill'
+import { dealCostFromBalances, isDealCostStale } from './dca/dealCost'
 import {
   overCloseCap,
   runningRemainderReason,
@@ -703,6 +704,11 @@ import {
 } from '../db/dbInit'
 import { RunWithDelay } from '../utils/delay'
 import { dcaTpRestartFilter, dcaTpSnapshotStale } from './dca/tpSnapshotStale'
+import {
+  addFundsRestartFilter,
+  addFundsSnapshotStale,
+  isBookedFundsRow,
+} from './dca/addFundsSnapshotStale'
 import {
   isMultiTarget,
   reduceRestartFilter,
@@ -4694,6 +4700,13 @@ function createDCABotHelper<
         // ...and reads every row of the deals loaded from Mongo above because
         // the snapshot was older (main-app spec 047 §2.3.7).
         [...this.snapshotStaleDeals],
+        // ...but keeps the order of funds the stored deal counts when Mongo no
+        // longer has it: balances rebuilt without it lose the coins. Spec 644.
+        (o) =>
+          !this.combo &&
+          deals.some(
+            (d) => `${d._id}` === `${o.dealId}` && isBookedFundsRow(d, o),
+          ),
       )
       orders
         .filter(
@@ -22345,6 +22358,21 @@ function createDCABotHelper<
      */
 
     @IdMute(mutex, (dealId) => `updateUsage${dealId}`)
+    /** What the deal has spent, from its balances (spec 646 §1.3). */
+    private async dealCost(deal: ExcludeDoc<Deal>) {
+      const leverage = await this.getLeverageMultipler(deal)
+      const profitBase = !!(await this.profitBase(deal))
+      return dealCostFromBalances({
+        initialBalances: deal.initialBalances,
+        currentBalances: deal.currentBalances,
+        profitTotal: deal.profit.total,
+        profitBase,
+        long: this.isLong,
+        futures: this.futures,
+        coinm: this.coinm,
+        leverage,
+      })
+    }
     async updateUsage(
       dealId: string,
       reset = false,
@@ -22396,13 +22424,6 @@ function createDCABotHelper<
           pending.quote -
           reduceFundsQuote -
           pendingReduce.quote
-        const base = (await this.profitBase(findDeal.deal))
-          ? findDeal.deal.profit.total
-          : 0
-
-        const quote = !(await this.profitBase(findDeal.deal))
-          ? findDeal.deal.profit.total
-          : 0
         const rate = await this.getUsdRate(
           findDeal.deal.symbol.symbol,
           this.futures
@@ -22424,34 +22445,9 @@ function createDCABotHelper<
             : long
               ? totalQuote
               : 0) / leverage
-        const currentBase =
-          (!reset
-            ? this.futures
-              ? this.coinm
-                ? long
-                  ? findDeal.deal.currentBalances.base
-                  : findDeal.deal.initialBalances.base -
-                    (findDeal.deal.currentBalances.base - base)
-                : 0
-              : long
-                ? 0
-                : findDeal.deal.initialBalances.base -
-                  (findDeal.deal.currentBalances.base - base)
-            : 0) / leverage
-        const currentQuote =
-          (!reset
-            ? this.futures
-              ? this.coinm
-                ? 0
-                : !long
-                  ? findDeal.deal.currentBalances.quote
-                  : findDeal.deal.initialBalances.quote -
-                    (findDeal.deal.currentBalances.quote - quote)
-              : long
-                ? findDeal.deal.initialBalances.quote -
-                  (findDeal.deal.currentBalances.quote - quote)
-                : 0
-            : 0) / leverage
+        const { base: currentBase, quote: currentQuote } = reset
+          ? { base: 0, quote: 0 }
+          : await this.dealCost(findDeal.deal)
         // Spec `034`: "the ladder is spent" asked of the ladder, not of the
         // two level counters. `levels.complete` counts add-funds fills and, on
         // an indicator ladder, `levels.all` does not — so the two met after
@@ -25195,6 +25191,72 @@ function createDCABotHelper<
     }
 
     /**
+     * Spec 646: correct, on a cold restart, an open spot deal whose stored cost
+     * is not the one its balances give. A cold restart recalculates neither, so
+     * the deal's value and % loss stayed wrong until its next fill.
+     *
+     * Writes `usage` alone; sends, cancels and re-prices nothing. A deal that
+     * sold a part, or has a fill waiting to be booked, is left to those paths.
+     */
+    private async restoreDealCost(d: FullDeal<ExcludeDoc<Deal>>) {
+      if (
+        this.combo ||
+        this.futures ||
+        !d.deal.initialBalances ||
+        !d.deal.currentBalances ||
+        !d.deal.usage?.current ||
+        !d.deal.usage.max
+      ) {
+        return
+      }
+      const long = this.isLong
+      const side = long ? 'quote' : 'base'
+      const rate = await this.getUsdRate(d.deal.symbol.symbol, side)
+      const cost = (await this.dealCost(d.deal))[side]
+      const { deal } = d
+      const stored = deal.usage.current[side]
+      if (
+        deal.status !== DCADealStatusEnum.open ||
+        !isDealCostStale(stored, cost)
+      ) {
+        return
+      }
+      const dealId = `${deal._id}`
+      const exitSide = long ? OrderSideEnum.sell : OrderSideEnum.buy
+      if (
+        [
+          deal.tpHistory,
+          deal.tpFilledHistory,
+          deal.tpSlTargetFilled,
+          deal.reduceFunds,
+        ].some((sold) => sold?.length) ||
+        this.getOrdersByStatusAndDealId({ dealId }).some(
+          (o) => o.side === exitSide && executedFillQty(o) > 0,
+        ) ||
+        this.queuedEntryFills(dealId).orders.length
+      ) {
+        return
+      }
+      const usdRate = rate > 0 ? rate : (deal.usage.currentUsd ?? 0) / stored
+      if (!(usdRate > 0) || !isFinite(usdRate)) {
+        return
+      }
+      const max = Math.max(deal.usage.max[side], cost)
+      const usage = {
+        max: { ...deal.usage.max, [side]: max },
+        current: { ...deal.usage.current, [side]: cost },
+        maxUsd: max * usdRate,
+        currentUsd: cost * usdRate,
+        relative: cost / max,
+      }
+      this.handleLog(
+        `Deal ${dealId} stored cost is not that of its balances, set ${cost} (was ${stored})`,
+      )
+      deal.usage = usage
+      this.saveDeal(d, { usage })
+    }
+
+    /**
      * Confirm, on a cold restart, a deal entry the order map holds FILLED while
      * its Mongo row does not: the FILLED write died with the process. Asks the
      * venue by client order id. A venue answer that is not FILLED replaces the
@@ -25719,6 +25781,9 @@ function createDCABotHelper<
           // Spec 414: same point, same rule (places nothing).
           await this.restoreCoinmAverage(d)
           await this.refreshAddFundsDisplayAvg(d)
+          if (serviceRestart) {
+            await this.restoreDealCost(d)
+          }
           if (!serviceRestart && this.botType === BotType.dca) {
             // A fill the checks above are booking writes the ledger when it
             // is done, over a rebuild made meanwhile.
@@ -49969,13 +50034,14 @@ function createDCABotHelper<
     /**
      * Extra Mongo conditions (ORed) for the restored deals whose stored copy
      * may be newer than the Redis snapshot. On a DCA deal, a take-profit edit
-     * the snapshot may lack (spec 378), or a reduce of a multi-target deal
-     * (spec 474); Combo overrides both hooks.
+     * the snapshot may lack (spec 378), funds added to it (spec 644), or a
+     * reduce of a multi-target deal (spec 474); Combo overrides both hooks.
      */
     protected snapshotStaleDealFilter(): Record<string, unknown>[] {
       const deals = [...this.deals.values()].map((d) => d.deal)
       return [
         ...dcaTpRestartFilter(deals),
+        ...addFundsRestartFilter(deals),
         ...reduceRestartFilter(deals.filter((d) => this.multiTargetDeal(d))),
       ]
     }
@@ -49988,8 +50054,8 @@ function createDCABotHelper<
     /**
      * Why the stored copy of a restored deal must win over the snapshot, or
      * `null` to keep the snapshot. On a DCA deal, take-profit settings that
-     * differ from the snapshot's (spec 378), or, with several targets, a
-     * reduce the snapshot lacks (spec 474).
+     * differ from the snapshot's (spec 378), added funds the snapshot lacks
+     * (spec 644), or, with several targets, a reduce it lacks (spec 474).
      */
     protected snapshotStaleReason(
       snapshot: ExcludeDoc<Deal>,
@@ -49997,6 +50063,7 @@ function createDCABotHelper<
     ): string | null {
       return (
         dcaTpSnapshotStale(snapshot, stored) ??
+        addFundsSnapshotStale(snapshot, stored) ??
         (this.multiTargetDeal(snapshot)
           ? reduceSnapshotStale(snapshot, stored)
           : null)
