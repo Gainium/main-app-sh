@@ -449,13 +449,45 @@ describe('quote-profit spot SHORT closed by a take profit cut to the free quote 
     expect(flagged(sets)).to.equal(false)
   })
 
-  it('§4.2 a quote balance that covers the rest stamps nothing', async () => {
-    const { bot, deal, sets, saved, warnings } = makeShortBot({
+  it('a quote balance that covers the rest: stamped, no shortfall claimed (spec 399 §1.1.5)', async () => {
+    const { bot, deal, sent, sets, saved, warnings } = makeShortBot({
       answer: 'refused',
       free: 100,
     })
     await bot.closeDeal(BOT_ID, DEAL_ID, { ...CUT })
     expect(deal.status).to.equal('closed')
+    expect(sent).to.deep.equal([])
+    expect(stamped(saved, sets)).to.deep.equal([OWED])
+    expect(warnings).to.have.length(1)
+    expect(warnings[0]).to.contain(`${OWED} ALT not bought back`)
+    expect(warnings[0]).to.contain('the account has 100 USDT free')
+    expect(warnings[0]).to.contain('below the exchange minimum')
+    expect(warnings[0]).to.not.match(/USDT short|refused/)
+  })
+
+  it('a covered rest of 1% of the sale or less is only logged (spec 399 §1.1.5)', async () => {
+    const { bot, deal, sets, saved, warnings, logs } = makeShortBot({
+      answer: 'refused',
+      free: 100,
+    })
+    const qty = `${3930 - 39}`
+    await bot.closeDeal(BOT_ID, DEAL_ID, {
+      ...CUT,
+      executedQty: qty,
+      origQty: qty,
+    })
+    expect(deal.status).to.equal('closed')
+    expect(stamped(saved, sets)).to.deep.equal([])
+    expect(warnings).to.deep.equal([])
+    expect(logs.join()).to.contain('Short close unstamped')
+  })
+
+  it('a rest with an unreadable balance stamps nothing (spec 399 §1.1.4)', async () => {
+    const { bot, sets, saved, warnings } = makeShortBot({
+      answer: 'refused',
+      free: 'unreadable',
+    })
+    await bot.closeDeal(BOT_ID, DEAL_ID, { ...CUT })
     expect(stamped(saved, sets)).to.deep.equal([])
     expect(warnings).to.deep.equal([])
   })

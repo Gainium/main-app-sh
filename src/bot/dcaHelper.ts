@@ -1669,6 +1669,8 @@ function createDCABotHelper<
         trailTp?: boolean
         /** Spec 542 — never sold below the take profit's minimum profit. */
         minProfit?: boolean
+        /** Spec 493 §1.5 — the last slice of a split close. */
+        splitFinal?: boolean
       }
     >
     /** Spec 242 §4.3.1 — last book read per symbol, reused for 1 s. */
@@ -6869,7 +6871,9 @@ function createDCABotHelper<
           let unsoldBase: number | undefined
           // Spec `369`: a spot SHORT's remainder the account could not pay to
           // buy back (`unsoldBase` is then that remainder).
-          let unaffordableShort: { need: number; free: number } | undefined
+          let unaffordableShort:
+            | { need: number; free: number; belowMinimum?: boolean }
+            | undefined
           // Spec `442`: the balance the stamp checks below read, for the
           // decision log written when a spot SHORT closes unstamped.
           let shortStampCheck: { need: number; free: number } | undefined
@@ -7177,12 +7181,18 @@ function createDCABotHelper<
               findDeal.deal,
             )
             shortStampCheck = { need, free }
-            if (Number.isFinite(free) && free < need) {
+            // Spec `399` §1.1.5: coins the account could pay for are owed all
+            // the same. Up to 1% of the sale is the price moving while a
+            // market buy filled.
+            if (
+              Number.isFinite(free) &&
+              (free < need || preRemainder > 0.01 * (preRemainder + qty))
+            ) {
               this.handleLog(
                 `Deal ${dealId}: ${preRemainder} ${findDeal.deal.symbol.baseAsset} of the short left under the order minimum at close, ${free} ${sweepEd.quoteAsset.name} free of ${need} needed`,
               )
               unsoldBase = preRemainder
-              unaffordableShort = { need, free }
+              unaffordableShort = { need, free, belowMinimum: true }
             }
           }
           // Spec `375` §1.2. A profit-in-base spot SHORT is never swept (its
@@ -7777,6 +7787,7 @@ function createDCABotHelper<
                     unbought: unsoldBase,
                     need: unaffordableShort.need,
                     free: unaffordableShort.free,
+                    belowMinimum: unaffordableShort.belowMinimum,
                   })
                 : unsoldRemainderMessage({
                     dealId,
@@ -13400,11 +13411,11 @@ function createDCABotHelper<
     }
 
     /**
-     * Spec `493`. The quantity a spot SHORT market close buys when its own sale
-     * proceeds do not pay for all it sold and what they leave out is too small
-     * for the D-SR sweep of `closeDeal`: everything the deal owes, if the
-     * account's free quote covers it and the taker fee. Undefined keeps the
-     * capped size.
+     * Spec `493`. The quantity a full spot SHORT close, at market or by limit,
+     * buys when its own sale proceeds do not pay for all it sold and what they
+     * leave out is too small for the D-SR sweep of `closeDeal`: everything the
+     * deal owes, if the account's free quote covers it and the taker fee.
+     * Undefined keeps the capped size.
      */
     private async fullShortBuyBack(c: {
       dealId: string
@@ -13412,10 +13423,14 @@ function createDCABotHelper<
       precision: number
       fee: number
       price: number
+      /** §1.8: the highest price the order can rest at. */
+      payUpTo: number
       avgPrice: number
       uncapped: number
       capped: number
       owed: number
+      /** §1.9: this close has just cancelled a buy order of its own. */
+      cancelledBuy: boolean
     }): Promise<number | undefined> {
       const { baseAsset, quoteAsset } = c.symbol
       const rest = c.owed - c.capped
@@ -13450,10 +13465,22 @@ function createDCABotHelper<
       ) {
         return
       }
-      const free = Number(
-        (await this.closeSweepBaseBalance(quoteAsset.name))?.free,
-      )
-      const cost = qty * c.price * (1 + c.fee)
+      const cost = qty * c.payUpTo * (1 + c.fee)
+      let balance = await this.closeSweepBaseBalance(quoteAsset.name)
+      // §1.9. The quote of the buy order this close has just cancelled can
+      // still read as locked.
+      for (
+        let wait = 0;
+        c.cancelledBuy &&
+        wait < this.quoteReleaseWaits &&
+        Number(balance?.free) < cost &&
+        Number(balance?.free) + Number(balance?.locked) >= cost;
+        wait++
+      ) {
+        await this.sleepForClosingFill(this.quoteReleasePollMs)
+        balance = await this.closeSweepBaseBalance(quoteAsset.name)
+      }
+      const free = Number(balance?.free)
       if (!(free >= cost)) {
         return
       }
@@ -13462,6 +13489,11 @@ function createDCABotHelper<
       )
       return qty
     }
+
+    /** Spec `493` §1.9: re-reads of a quote balance still locked. */
+    protected quoteReleaseWaits = 4
+    /** Spec `493` §1.9: pause before each of those re-reads. */
+    protected quoteReleasePollMs = 500
 
     async prepareTpOrder(
       findDeal: FullDeal<ExcludeDoc<Deal>>,
@@ -13483,6 +13515,9 @@ function createDCABotHelper<
       // Spec `475`. The price a limit close is sent at, when it is not the
       // market's. A spot SHORT buy-back is paid for at this price.
       limitPrice?: number,
+      // Spec `493`. Set only by `closeDealById`: `byLimit` for a full close by
+      // limit, `cancelledBuy` when it has just cancelled a buy order.
+      fullClose?: { byLimit: boolean; cancelledBuy: boolean },
     ) {
       const symbol = await this.getExchangeInfo(findDeal.deal.symbol.symbol)
       const priceRequest = freshPrice
@@ -13599,11 +13634,11 @@ function createDCABotHelper<
                 this.math.round(quote / payPrice, precision, true),
               )
               const dealId = `${findDeal.deal._id}`
-              // Spec `493`. Only a full market close, and not the resend after
-              // a fee-sizing refusal (§1.6).
+              // Spec `493`. Only a full close, and not the resend after a
+              // fee-sizing refusal (§1.6).
               const fullQty =
                 !this.combo &&
-                marketClose &&
+                (marketClose || !!fullClose?.byLimit) &&
                 dcaShortCarry &&
                 !forceFullFeeSizing &&
                 !(await this.profitBase(findDeal.deal))
@@ -13613,6 +13648,8 @@ function createDCABotHelper<
                       precision,
                       fee,
                       price: payPrice,
+                      payUpTo: Math.max(payPrice, limitPrice ?? 0),
+                      cancelledBuy: !!fullClose?.cancelledBuy,
                       avgPrice: findDeal.deal.avgPrice,
                       uncapped: tpOrder.qty,
                       capped: cappedQty,
@@ -14334,6 +14371,8 @@ function createDCABotHelper<
       marketClose = false,
       // Spec `475` — see `prepareTpOrder`.
       limitPrice?: number,
+      // Spec `493` — see `prepareTpOrder`.
+      fullClose?: { byLimit: boolean; cancelledBuy: boolean },
     ) {
       if (!this.combo) {
         return this.prepareTpOrder(
@@ -14345,6 +14384,7 @@ function createDCABotHelper<
           marketClose,
           true,
           limitPrice,
+          fullClose,
         )
       }
       const dealId = findDeal.deal._id
@@ -14837,6 +14877,17 @@ function createDCABotHelper<
             dealId,
             true,
           ).then(() => this.allowToPlaceOrders.delete(dealId))
+        // Spec `493` §1.9. A cancelled order that did not fill leaves the order
+        // map, so this is read before the sweep. A re-placement has cancelled
+        // the previous close order already.
+        const cancelledBuy =
+          !this.futures &&
+          !this.isLong &&
+          (!!this.closeReplacements?.has(dealId) ||
+            this.getOrdersByStatusAndDealId({
+              dealId,
+              status: ['NEW', 'PARTIALLY_FILLED'],
+            }).some((o) => o.side === 'BUY'))
         let swept: Order[] | void
         if (fastClose) {
           swept = await closeSell()
@@ -14927,12 +14978,19 @@ function createDCABotHelper<
           // market, not at the fixed take-profit price.
           const marketClose =
             forceMarket || closeType !== CloseDCATypeEnum.closeByLimit
+          // Spec `493` §1.5: the last slice of a split close by limit, and its
+          // re-placements, keep the cap.
+          const splitFinal =
+            !!this.splitFinalizing?.has(dealId) ||
+            (!!this.closeReplacements?.has(dealId) &&
+              !!this.closeExecutionContext?.get(dealId)?.splitFinal)
           const tpOrder = await this.prepareComboCloseAfterSweep(
             findDeal,
             slSource,
             sl,
             marketClose,
             !marketClose && +price > 0 ? +price : undefined,
+            { byLimit: !marketClose && !splitFinal, cancelledBuy },
           )
           // Spec `501` §6: each of these ends the deal without an order, so at
           // its fees alone. A pair the exchange removed cannot be sized.
@@ -38389,6 +38447,7 @@ function createDCABotHelper<
           startedAt: Date.now(),
           book: e.sliceMode === 'chase',
           minProfit: !!st.minProfit,
+          splitFinal: true,
         })
         ;(this.closeReplacements ??= new Set()).add(dealId)
       }

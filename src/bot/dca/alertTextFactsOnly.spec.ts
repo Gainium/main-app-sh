@@ -40,6 +40,17 @@ describe('spec 386 bot alerts state recorded facts, not causes', () => {
     expect(t).to.not.contain('USDT short')
   })
 
+  it('spec 399 §1.1.5 a rest too small to order is not called refused or short', () => {
+    const t = unaffordableShortRemainderMessage({
+      ...short,
+      free: 12.5,
+      belowMinimum: true,
+    })
+    expect(t).to.contain('the account has 12.5 USDT free')
+    expect(t).to.contain('below the exchange minimum for an order')
+    expect(t).to.not.match(/USDT short|refused/)
+  })
+
   it('§1.1 both short remainder texts say the coins are owed by our records', () => {
     for (const t of [
       unaffordableShortRemainderMessage(short),

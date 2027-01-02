@@ -111,6 +111,8 @@ export const unaffordableShortRemainderMessage = (p: {
   unbought: number
   need: number
   free: number
+  /** Spec `399` §1.1.5: too small for an order, so none was sent. */
+  belowMinimum?: boolean
 }) =>
   `Deal ${p.dealId} (${p.symbol}) closed with ${fmt(p.unbought)} ${
     p.baseAsset
@@ -120,7 +122,11 @@ export const unaffordableShortRemainderMessage = (p: {
     // Spec `399`: a refusal for balance with no readable balance.
     // Spec `524` §3.4: a balance that covers it is not a shortfall.
     p.free >= p.need
-      ? `the account has ${fmt(p.free)} ${p.quoteAsset} free, but the buy-back order was refused`
+      ? `the account has ${fmt(p.free)} ${p.quoteAsset} free, but ${
+          p.belowMinimum
+            ? 'the amount is below the exchange minimum for an order'
+            : 'the buy-back order was refused'
+        }`
       : Number.isFinite(p.free)
         ? `the account has ${fmt(Math.max(p.free, 0))} ${p.quoteAsset} free, ${fmt(
             p.need - Math.max(p.free, 0),

@@ -3,7 +3,8 @@ process.env.NODE_ENV = 'testing'
 /**
  * Spec `493`: a spot SHORT closed at a loss, with profit in quote, buys back
  * every coin it sold when the rest would be under the exchange minimum and the
- * account can pay. Figures are illustrative, ids synthetic.
+ * account can pay, whether it closes at market or by limit. Figures are
+ * illustrative, ids synthetic.
  *
  * Drives the REAL `closeDealById` -> `prepareTpOrder` -> `getTPOrder` over a
  * minimal base class. The venue send and the balance read are stubbed.
@@ -48,6 +49,15 @@ const CHEAP: Case = {
   sold: 4.5,
   at: 0.75,
   market: 0.8,
+  minQty: 4,
+  minQuote: 0.5,
+}
+
+/** Sold in two entries, closed by limit: 2.5% is left, under the minimum of 4. */
+const SMALL_LOSS: Case = {
+  sold: 45.7,
+  at: 0.744,
+  market: 0.7571,
   minQty: 4,
   minQuote: 0.5,
 }
@@ -123,8 +133,20 @@ const entry = (c: Case): any => ({
 
 let Helper: any
 
-/** `free` is the account's free quote; undefined is a balance not read. */
-const makeBot = (c: Case, free: number | undefined, profitBase = false) => {
+interface Balance {
+  free: number
+  locked: number
+}
+
+/**
+ * `free` is the account's free quote; undefined is a balance not read. A list
+ * answers one read each, the last one from then on.
+ */
+const makeBot = (
+  c: Case,
+  free: number | undefined | Balance[],
+  profitBase = false,
+) => {
   const deal = makeDeal(c)
   const orders = [entry(c)]
   const reads: string[] = []
@@ -235,12 +257,16 @@ const makeBot = (c: Case, free: number | undefined, profitBase = false) => {
     updateDealBalances() {}
     async closeSweepBaseBalance(asset: string) {
       reads.push(asset)
+      if (Array.isArray(free)) {
+        return free[Math.min(reads.length, free.length) - 1]
+      }
       return free === undefined ? undefined : { free, locked: 0 }
     }
     getOrderId(prefix: string) {
       return `${prefix}-493`
     }
     async clearDealTimer() {}
+    async sleepForClosingFill() {}
     saveDeal() {
       return Promise.resolve()
     }
@@ -441,11 +467,41 @@ describe('a spot SHORT closed at a loss buys back all it sold (spec 493)', () =>
       expect(reads).to.deep.equal([])
     })
 
-    it('a limit close stays capped', async () => {
+    it('a resting take profit stays capped', async () => {
+      const { bot, deal, reads } = makeBot(DEAR, 300)
+      const order = await prepare(bot, deal, false, true, false)
+      expect(order.qty).to.be.closeTo(capped(DEAR), 1e-9)
+      expect(reads).to.deep.equal([])
+    })
+
+    it('a limit close with a rest large enough for the second order', async () => {
+      const c = { ...DEAR, sold: 0.001, market: 56000 }
+      const { bot, sent, reads } = makeBot(c, 300)
+      await close(bot, CloseDCATypeEnum.closeByLimit, `${c.market}`)
+      expect(+sent[0].qty).to.be.closeTo(capped(c), 1e-9)
+      expect(reads).to.deep.equal([])
+    })
+
+    it('the last slice of a split close by limit, and its re-placement', async () => {
       const { bot, sent, reads } = makeBot(DEAR, 300)
-      await close(bot, CloseDCATypeEnum.closeByLimit, `${DEAR.market}`)
+      bot.splitCloses = new Map([
+        [
+          DEAL_ID,
+          {
+            execution: { mode: 'split', sliceMode: 'chase', timeoutSec: 0 },
+            stage: 'tp',
+            triggerPrice: DEAR.market,
+          },
+        ],
+      ])
+      await bot.finishSplitClose(DEAL_ID, false)
       expect(sent).to.have.length(1)
-      expect(+sent[0].qty).to.be.closeTo(capped(DEAR), 1e-9)
+      bot.closeReplacements.add(DEAL_ID)
+      await close(bot, CloseDCATypeEnum.closeByLimit)
+      expect(sent).to.have.length(2)
+      for (const o of sent) {
+        expect(+o.qty).to.be.closeTo(capped(DEAR), 1e-9)
+      }
       expect(reads).to.deep.equal([])
     })
 
@@ -462,6 +518,128 @@ describe('a spot SHORT closed at a loss buys back all it sold (spec 493)', () =>
       expect(sent).to.have.length(1)
       expect(+sent[0].qty).to.be.at.most(capped(DEAR) + 1e-9)
       expect(reads).to.deep.equal([])
+    })
+  })
+
+  describe('§1.8 a full close by limit', () => {
+    const byLimit = CloseDCATypeEnum.closeByLimit
+
+    for (const [name, c] of [
+      ['a dear coin', DEAR],
+      ['a cheap coin', CHEAP],
+      ['a small loss', SMALL_LOSS],
+    ] as const) {
+      it(`${name}: buys back all it sold`, async () => {
+        const { bot, sent, reads } = makeBot(c, 300)
+        await close(bot, byLimit)
+        expect(sent).to.have.length(1)
+        expect(sent[0].side).to.equal('BUY')
+        expect(+sent[0].qty).to.equal(c.sold)
+        expect(reads).to.deep.equal(['USD'])
+      })
+
+      it(`${name}: too little free quote, or none readable, keeps the cap`, async () => {
+        for (const free of [raised(c), undefined]) {
+          const { bot, sent } = makeBot(c, free)
+          await close(bot, byLimit)
+          expect(sent).to.have.length(1)
+          expect(+sent[0].qty).to.be.closeTo(capped(c), 2e-6 * c.sold)
+        }
+      })
+    }
+
+    it('at a price of its own, buys back all it sold', async () => {
+      const { bot, sent } = makeBot(DEAR, 300)
+      await close(bot, byLimit, `${DEAR.market}`)
+      expect(+sent[0].qty).to.equal(DEAR.sold)
+    })
+
+    it('a limit above the market has to be affordable at the limit', async () => {
+      const limit = DEAR.market * 1.1
+      const short = makeBot(DEAR, cost(DEAR) + 0.01)
+      await close(short.bot, byLimit, `${limit}`)
+      expect(+short.sent[0].qty).to.be.closeTo(capped(DEAR), 1e-9)
+      const enough = makeBot(DEAR, cost({ ...DEAR, market: limit }) + 0.01)
+      await close(enough.bot, byLimit, `${limit}`)
+      expect(+enough.sent[0].qty).to.equal(DEAR.sold)
+    })
+
+    it('a chase re-placement and the market fallback keep the full size', async () => {
+      const { bot, sent } = makeBot(SMALL_LOSS, 300)
+      await close(bot, byLimit)
+      bot.closeReplacements = new Set([DEAL_ID])
+      await close(bot, byLimit)
+      bot.closeReplacements.add(DEAL_ID)
+      await bot.closeDealById(BOT_ID, DEAL_ID, byLimit, true, true)
+      expect(sent.map((o: any) => +o.qty)).to.deep.equal([
+        SMALL_LOSS.sold,
+        SMALL_LOSS.sold,
+        SMALL_LOSS.sold,
+      ])
+    })
+  })
+
+  describe('§1.9 quote still locked by an order just cancelled', () => {
+    const c = SMALL_LOSS
+    const locked = { free: 2.76, locked: 33.72 }
+    const released = { free: 36.48, locked: 0 }
+    /** The take profit the close cancels. */
+    const restingBuy = {
+      clientOrderId: 'D-TP-resting',
+      dealId: DEAL_ID,
+      side: 'BUY',
+      status: 'NEW',
+      typeOrder: 'dealTP',
+      price: '0.7',
+      origQty: '45.7',
+      executedQty: '0',
+    }
+
+    for (const closeType of [
+      CloseDCATypeEnum.closeByLimit,
+      CloseDCATypeEnum.closeByMarket,
+    ]) {
+      it(`${closeType}: is read again until it is free`, async () => {
+        const { bot, orders, sent, reads } = makeBot(c, [
+          locked,
+          locked,
+          released,
+        ])
+        orders.push(restingBuy)
+        await close(bot, closeType)
+        expect(+sent[0].qty).to.equal(c.sold)
+        expect(reads).to.have.length(3)
+      })
+
+      it(`${closeType}: money locked by other orders is not waited for`, async () => {
+        const { bot, sent, reads } = makeBot(c, [locked, released])
+        await close(bot, closeType)
+        expect(+sent[0].qty).to.be.closeTo(capped(c), 2e-6 * c.sold)
+        expect(reads).to.have.length(1)
+      })
+    }
+
+    it('a re-placement, whose previous order is already cancelled, waits too', async () => {
+      const { bot, sent, reads } = makeBot(c, [locked, released])
+      bot.closeReplacements = new Set([DEAL_ID])
+      await close(bot, CloseDCATypeEnum.closeByLimit)
+      expect(+sent[0].qty).to.equal(c.sold)
+      expect(reads).to.have.length(2)
+    })
+
+    it('stops after a bounded number of reads and keeps the cap', async () => {
+      const { bot, orders, sent, reads } = makeBot(c, [locked])
+      orders.push(restingBuy)
+      await close(bot, CloseDCATypeEnum.closeByLimit)
+      expect(+sent[0].qty).to.be.closeTo(capped(c), 2e-6 * c.sold)
+      expect(reads).to.have.length(5)
+    })
+
+    it('is not read again when free and locked together do not pay', async () => {
+      const { bot, orders, reads } = makeBot(c, [{ free: 1, locked: 5 }])
+      orders.push(restingBuy)
+      await close(bot, CloseDCATypeEnum.closeByLimit)
+      expect(reads).to.have.length(1)
     })
   })
 

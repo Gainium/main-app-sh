@@ -133,6 +133,9 @@ const buildBot = () => {
     async cancelAllOrder() {
       return []
     }
+    getOrdersByStatusAndDealId() {
+      return []
+    }
     async prepareComboCloseAfterSweep() {
       return {
         qty: 1,
