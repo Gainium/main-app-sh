@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.162.23] - 2027-01-02
+
+### Fixed
+
+- A spot deal's profit counts every DCA order that filled. Recording that a deal could not place an order no longer drops a fill booked at the same moment, and a deal now checks its balances against its filled orders before it closes.
+
 ## [1.162.22] - 2027-01-02
 
 ### Fixed
